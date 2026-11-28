@@ -2119,7 +2119,8 @@ function hostInBrowser(): void {
       <DialogPortal>
         <DialogOverlay class="fixed inset-0 z-50 bg-overlay" />
         <DialogContent
-          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
+          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] @container/shortcut-card -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
+          data-workbench-shortcut-card
         >
           <div class="px-4 pt-4">
             <DialogTitle class="text-sm font-medium">{{ t("workbench.desktop.shortcut.title") }}</DialogTitle>
@@ -2141,7 +2142,7 @@ function hostInBrowser(): void {
             </p>
           </div>
           <footer
-            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 sm:flex-row sm:justify-end"
+            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 @[20rem]/shortcut-card:flex-row @[20rem]/shortcut-card:justify-end"
           >
             <button
               type="button"
@@ -2174,7 +2175,7 @@ function hostInBrowser(): void {
       <DialogPortal>
         <DialogOverlay class="fixed inset-0 z-50 bg-overlay" />
         <DialogContent
-          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
+          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] @container/properties-card -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
           data-workbench-icon-properties
         >
           <div v-if="propertiesIcon" class="px-4 pt-4">
@@ -2207,7 +2208,7 @@ function hostInBrowser(): void {
             </dl>
           </div>
           <footer
-            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 sm:flex-row sm:justify-end"
+            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 @[20rem]/properties-card:flex-row @[20rem]/properties-card:justify-end"
           >
             <template v-if="propertiesIcon?.path">
               <button
