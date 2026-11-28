@@ -45,6 +45,8 @@
     "report": {
       "cpuTrend": "CPU 趋势",
       "memoryTrend": "内存趋势",
+      "networkTrend": "网络接收",
+      "sentTrend": "发送",
       "unanswered": "主机还没有送来读数。"
     },
     "network": {

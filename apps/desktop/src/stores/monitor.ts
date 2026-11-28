@@ -144,6 +144,19 @@ export const useMonitorStore = defineStore("monitor", () => {
    */
   const cpuHistory = ref<number[]>([]);
   const memoryHistory = ref<number[]>([]);
+  /**
+   * The report window's network chart: the chosen interface's two directions, at the report's own
+   * length.
+   *
+   * Kept apart from `histories` rather than read out of it for two reasons that are both about
+   * what the numbers mean. The panel's ring is half as long, so the report would draw two minutes
+   * where its siblings draw four — three charts side by side at two different spans is a picture
+   * that lies about one of them. And the panel's ring is keyed by interface and survives a switch
+   * of the picker, which is right for a picker and wrong for a chart whose whole claim is "this
+   * interface, since you opened this page".
+   */
+  const receivedHistory = ref<number[]>([]);
+  const transmittedHistory = ref<number[]>([]);
   /** The interface somebody picked, or null for "whichever is busiest". */
   const picked = ref<string | null>(null);
 
@@ -319,6 +332,23 @@ export const useMonitorStore = defineStore("monitor", () => {
     return (name !== null && histories.value[name]) || [];
   });
 
+  /**
+   * Which interface the report's network chart is about, from a set of rates alone.
+   *
+   * The same answer `interfaceName` gives, worked out from the rates rather than from the sample —
+   * which matters because `absorb` runs before the new sample is assigned, so during that call the
+   * computed would still be looking at the previous answer's interface list.
+   */
+  function chosenRate(rates: readonly InterfaceRate[]): InterfaceRate | null {
+    if (picked.value !== null) {
+      const chosen = rates.find((rate) => rate.name === picked.value);
+      if (chosen) {
+        return chosen;
+      }
+    }
+    return busiestInterface(rates);
+  }
+
   /** Starts asking for samples. Called by everything that draws one; five callers are still one poll. */
   function start(): void {
     watching += 1;
@@ -412,6 +442,17 @@ export const useMonitorStore = defineStore("monitor", () => {
       if (cpuPercent.value !== null) {
         cpuHistory.value = [...cpuHistory.value, cpuPercent.value].slice(-MONITOR_REPORT_HISTORY);
       }
+      // The network chart joins on the same interval the rates were measured over, and only then:
+      // a point per answer with no rates behind it would draw a gap as if it were idle.
+      //
+      // The interface is resolved from the rates themselves rather than from `interfaceName`: at
+      // this moment `sample` is still the previous answer, so the computed's fallback to "the first
+      // interface the host listed" would be reading the wrong sample's list.
+      const chosen = chosenRate(rates.value);
+      if (chosen) {
+        receivedHistory.value = [...receivedHistory.value, chosen.received].slice(-MONITOR_REPORT_HISTORY);
+        transmittedHistory.value = [...transmittedHistory.value, chosen.transmitted].slice(-MONITOR_REPORT_HISTORY);
+      }
     } else {
       // Nothing to measure against: the readings that need two samples restart rather than being
       // carried over a gap they did not see.
@@ -468,6 +509,8 @@ export const useMonitorStore = defineStore("monitor", () => {
     histories.value = {};
     cpuHistory.value = [];
     memoryHistory.value = [];
+    receivedHistory.value = [];
+    transmittedHistory.value = [];
     roundTrips.value = [];
     processes.value = [];
     previousTicks = null;
@@ -670,6 +713,8 @@ export const useMonitorStore = defineStore("monitor", () => {
     roundTrips,
     cpuHistory,
     memoryHistory,
+    receivedHistory,
+    transmittedHistory,
     retry,
     interfaces,
     interfaceName,

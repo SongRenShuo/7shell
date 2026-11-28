@@ -45,6 +45,8 @@
     "report": {
       "cpuTrend": "CPU trend",
       "memoryTrend": "Memory trend",
+      "networkTrend": "Network received",
+      "sentTrend": "sent",
       "unanswered": "The host has not sent a reading yet."
     },
     "network": {
