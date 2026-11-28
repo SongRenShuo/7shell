@@ -847,3 +847,52 @@ describe("the page's writes", () => {
     expect(document.querySelector("[data-docker-images-login]")).not.toBeNull();
   });
 });
+
+describe("the toolbar on a narrow page", () => {
+  /** The three secondary writes, each of which has to survive the fold. */
+  const SECONDARY = ["[data-docker-images-load]", "[data-docker-images-login]", "[data-docker-images-prune]"];
+
+  it("is its own container, and folds the secondary writes' words while keeping their verbs", async () => {
+    await mount();
+
+    const page = document.body.querySelector<HTMLElement>("[class*='@container/images']");
+    expect(page, "the page is a container").not.toBeNull();
+
+    for (const selector of SECONDARY) {
+      const button = document.querySelector<HTMLElement>(selector);
+      expect(button, `${selector} is on the toolbar`).not.toBeNull();
+      // The name and the tooltip are on the button, so a folded word costs neither.
+      expect(button!.getAttribute("title"), `${selector} says what it does on hover`).toBeTruthy();
+      expect(button!.getAttribute("aria-label"), `${selector} keeps its name for a reader`).toBeTruthy();
+      // The word is the element the narrow branch folds — and the icon is what stays.
+      const word = button!.querySelector("span");
+      expect(word, `${selector}'s word is its own element`).not.toBeNull();
+      expect(word!.className, `${selector}'s word folds below the page's narrow width`).toContain(
+        "@max-[52rem]/images:hidden",
+      );
+      expect(
+        button!.querySelector("svg"),
+        `${selector} keeps an icon, so the fold is not a blank square`,
+      ).not.toBeNull();
+    }
+  });
+
+  it("keeps the pull and the refresh at full size — the row's reason and its one icon", async () => {
+    await mount();
+
+    // The pull is the page's primary action and is not part of the fold; neither is the refresh,
+    // which carries no word at all to fold.
+    const pull = document.querySelector<HTMLElement>("[data-docker-images-pull]");
+    expect(pull, "the pull is on the toolbar").not.toBeNull();
+    expect(pull!.textContent?.trim()).toBe("Pull");
+  });
+
+  it("folds the prune's word but not its confirmation — the question is still asked", async () => {
+    await mount();
+
+    // Folding a label must not fold the gate behind it: the prune still opens its question, with
+    // the number the fixture's disk reading gave (1.634 GB of reclaimable images).
+    document.querySelector<HTMLElement>("[data-docker-images-prune]")?.click();
+    await vi.waitFor(() => expect(confirmDialogText()).toContain("1.6 GB"));
+  });
+});

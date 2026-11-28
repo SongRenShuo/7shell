@@ -68,20 +68,41 @@ const itemClass = computed(
 </script>
 
 <template>
-  <aside class="flex w-[220px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border p-1.5">
+  <!--
+    The rail's two shapes, both drawn from this one list.
+
+    At the width the reference manager keeps, the rail is 220px with a word and a count on every
+    row. On a narrow pane — the desktop window dragged small, or the pane sharing the tab with the
+    sidebar and the monitor panel — the same rows become an icon strip: the width comes from the
+    pane's own container query (`@container/container-pane` on `ContainerPane.vue`), and the word
+    goes only from the drawing. Every row keeps its name on the element, so the pointer's tooltip
+    and a screen reader still say which page it is, and the count stays under its icon rather than
+    beside it: a count is a reading, and a reading that vanished on a small screen would be the
+    rail lying about how much is on the page.
+  -->
+  <aside
+    class="flex w-[220px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border p-1.5 @max-[48rem]/container-pane:w-14"
+  >
     <nav :aria-label="props.label" class="flex flex-col gap-0.5">
       <button
         v-for="item in props.items"
         :key="item.id"
         type="button"
-        :class="itemClass(item)"
+        :class="
+          cn(
+            itemClass(item),
+            '@max-[48rem]/container-pane:flex-col @max-[48rem]/container-pane:gap-0.5 @max-[48rem]/container-pane:px-1',
+          )
+        "
         :aria-current="item.id === props.activeId ? 'page' : undefined"
         :aria-disabled="item.disabled || undefined"
+        :aria-label="item.label"
+        :title="item.label"
         :data-side-nav-item="item.id"
         @click="!item.disabled && emit('select', item.id)"
       >
         <component :is="item.icon" :size="14" class="shrink-0" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate text-left">{{ item.label }}</span>
+        <span class="min-w-0 flex-1 truncate text-left @max-[48rem]/container-pane:hidden">{{ item.label }}</span>
         <span
           v-if="badgeText(item) !== null"
           data-side-nav-badge

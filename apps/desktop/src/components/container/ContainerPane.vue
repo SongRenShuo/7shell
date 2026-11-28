@@ -357,7 +357,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="relative flex min-h-0 flex-1 flex-col">
+  <!--
+    The pane is its own container. It is drawn in the desktop's Docker window — whatever size that
+    was dragged to — and in the workspace's tab beside the sidebar and the monitor panel, so the
+    width it gets is never the window's. What answers to it is the 220px rail: below the pane's own
+    narrow width the rail keeps its icons, its marks and its counts and gives up only its words,
+    which is what leaves the list beside it the room the list is read in.
+  -->
+  <section class="@container/container-pane relative flex min-h-0 flex-1 flex-col">
     <!--
       The tab already names the session and its kind, so the strip carries only what the page alone
       can offer: a runtime with namespaces has the picker, and the desktop's containers page has the

@@ -30,7 +30,7 @@
  * would give back — read first, so the question carries a number rather than a promise — and falls
  * back to the plain sentence when that reading was refused.
  */
-import { ArrowUpFromLine, Ellipsis, LogIn, PackagePlus, RotateCw, Tag } from "@lucide/vue";
+import { ArrowUpFromLine, Ellipsis, LogIn, PackagePlus, RefreshCcw, RotateCw, Tag, Trash2 } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -593,18 +593,32 @@ async function removeImage(): Promise<void> {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col">
-    <!-- The page head: the reference's own measure — the page's name bold, the 300px search, the
-         writes and the primary action at the far end. It wraps rather than clipping: this row
-         carries more verbs than the window's other pages, and an entry that fell off the edge
-         would be an entry nobody could press. -->
+  <!--
+    The page is its own container. The images page is drawn in the desktop's Docker window and in
+    the workspace's tab beside the sidebar and the monitor panel, so the width it gets is never the
+    window's — and its toolbar is where the difference shows first, because it carries more verbs
+    than any other page.
+  -->
+  <div class="@container/images flex min-h-0 flex-1 flex-col">
+    <!--
+      The page head: the reference's own measure — the page's name bold, the search, the writes and
+      the primary action at the far end. Two things keep it usable at any width:
+
+      - It wraps rather than clipping. This row carries more verbs than the window's other pages,
+        and an entry that fell off the edge would be an entry nobody could press.
+      - Below the page's own narrow width the secondary verbs keep their icons, their titles and
+        their names and give up only their words. Seven labelled controls on one line is a row that
+        wraps into three at 900px; the words are what goes, so the row stays one line and nothing
+        leaves it. What is *not* folded: the pull — the page's primary action — and the search,
+        which are what the row exists for.
+    -->
     <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
       <h2 class="shrink-0 text-lg font-bold leading-none">{{ t("container.rail.images") }}</h2>
       <input
         v-model="text"
         type="text"
         spellcheck="false"
-        class="h-7 w-[300px] rounded-sm border border-border bg-background px-2.5 text-xs focus:outline-none"
+        class="h-7 w-[300px] max-w-full rounded-sm border border-border bg-background px-2.5 text-xs focus:outline-none @max-[40rem]/images:w-40"
         :placeholder="t('container.images.filter')"
         :aria-label="t('container.images.filter')"
       />
@@ -625,27 +639,40 @@ async function removeImage(): Promise<void> {
         @click="loadArchive()"
       >
         <PackagePlus :size="11" />
-        {{ loadingArchive ? t("container.image.loading") : t("container.image.load") }}
+        <span class="@max-[52rem]/images:hidden">{{
+          loadingArchive ? t("container.image.loading") : t("container.image.load")
+        }}</span>
       </button>
       <button
         type="button"
         data-docker-images-login
         class="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] transition-colors hover:bg-accent"
         :title="t('container.registry.title')"
+        :aria-label="t('container.registry.title')"
         @click="loginOpen = true"
       >
         <LogIn :size="11" />
-        {{ t("container.registry.short") }}
+        <span class="@max-[52rem]/images:hidden">{{ t("container.registry.short") }}</span>
       </button>
+      <!--
+        Prune carries an icon for the same reason the others do: under the page's narrow width the
+        word goes, and a button whose whole content went with it would be a blank square. The icon
+        was missing here before the width mattered — a lone word is a perfectly good button at full
+        size, and it stops being one the moment the row has to fold.
+      -->
       <button
         type="button"
         data-docker-images-prune
-        class="rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-60"
+        class="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-60"
         :disabled="pruneBusy"
         :title="t('container.image.prune')"
+        :aria-label="t('container.image.prune')"
         @click="openPrune()"
       >
-        {{ pruneBusy ? t("container.loadingActions.pruning") : t("container.image.prune") }}
+        <Trash2 :size="11" />
+        <span class="@max-[52rem]/images:hidden">{{
+          pruneBusy ? t("container.loadingActions.pruning") : t("container.image.prune")
+        }}</span>
       </button>
       <!--
         The one sweep: every image the engine can question, checked a few at a time. The label
@@ -662,14 +689,21 @@ async function removeImage(): Promise<void> {
         :aria-label="t('container.desktop.images.checkUpdate')"
         @click="checkAllUpdates()"
       >
-        {{
-          checkAllRunning
-            ? t("container.desktop.images.checkingProgress", {
-                done: String(checkAllDone),
-                total: String(checkAllTotal),
-              })
-            : t("container.desktop.images.checkUpdate")
-        }}
+        <RefreshCcw :size="11" />
+        <!--
+          The count is a reading, not decoration: it stays while running, because a sweep whose
+          progress folded away would be a button that looked idle halfway through.
+        -->
+        <span :class="checkAllRunning ? undefined : '@max-[52rem]/images:hidden'">
+          {{
+            checkAllRunning
+              ? t("container.desktop.images.checkingProgress", {
+                  done: String(checkAllDone),
+                  total: String(checkAllTotal),
+                })
+              : t("container.desktop.images.checkUpdate")
+          }}
+        </span>
       </button>
       <WbButton variant="primary" data-docker-images-pull @click="openPull()">
         {{ t("container.image.pull") }}

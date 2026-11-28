@@ -7,7 +7,7 @@
  * that a count of eleven is drawn as "10+" when the rail clips at ten.
  */
 import { type App, createApp, defineComponent, h } from "vue";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import WbSideNav, { type SideNavItem } from "@/components/container/WbSideNav.vue";
 
@@ -112,4 +112,31 @@ it("keeps the reference measure: the rail is 220px wide", () => {
 it("names itself for a screen reader", async () => {
   const nav = host.querySelector("nav");
   expect(nav?.getAttribute("aria-label")).toBe("Docker");
+});
+
+describe("the rail on a narrow pane", () => {
+  it("folds to an icon strip when the pane, not the window, is narrow", () => {
+    // The rail answers to `@container/container-pane` on the pane, because the Docker page is also
+    // drawn in the workspace's tab beside the sidebar and the monitor panel — the window can be
+    // wide while this rail is squeezed. Below 48rem of the pane the 220px rail becomes a 56px
+    // strip: the width class is on the aside, and the word leaves the drawing only.
+    expect(host.querySelector("aside")?.className).toContain("@max-[48rem]/container-pane:w-14");
+    expect(row("containers").className, "the icon sits above its count").toContain(
+      "@max-[48rem]/container-pane:flex-col",
+    );
+    const label = row("containers").querySelector("span.truncate");
+    expect(label?.textContent?.trim(), "the word is still in the drawing").toBe("Containers");
+    expect(label?.className, "the word is the only thing that folds").toContain("@max-[48rem]/container-pane:hidden");
+  });
+
+  it("keeps the count and the name when the word folds", () => {
+    // Two things must not fold with the word: the count, because a reading that vanished on a
+    // narrow pane would be the rail lying about how much is on the page, and the name, because the
+    // pointer's tooltip and a screen reader still have to say which page a square is.
+    const badge = row("containers").querySelector("[data-side-nav-badge]");
+    expect(badge, "the count stays under the icon").not.toBeNull();
+    expect(badge?.className, "and is never folded away").not.toContain("container-pane:hidden");
+    expect(row("containers").getAttribute("aria-label")).toBe("Containers");
+    expect(row("containers").getAttribute("title")).toBe("Containers");
+  });
 });
