@@ -154,18 +154,34 @@ const diskRows = computed(() =>
 
 <template>
   <!--
+    The report is its own container, and each of its three roots declares it: the skeleton, the
+    unanswered state and the readings are alternatives of one page, and a page drawn at 700px is
+    700px whichever of the three it is. It is drawn in the workspace's tab and in the desktop's
+    monitor window, and in both the width it gets is what is left after the sidebar, the monitor
+    panel and the assistant — never the window's.
+
+    So the five tiles and the two charts answer to the report's own width (44rem for five across,
+    60rem for two side by side) rather than to `md:` on the window: the same window draws this page
+    at two very different widths depending on how many panels are open beside it.
+  -->
+  <!--
     The first read: the shape of what is coming, before the host has said anything. The skeleton
     mirrors the band, the two charts and the share bars — the first screen only, since the sections
     below it are the same page either way.
   -->
-  <div v-if="showSkeleton" class="min-h-0 flex-1 space-y-5 overflow-hidden" data-report-skeleton aria-hidden="true">
+  <div
+    v-if="showSkeleton"
+    class="@container/report min-h-0 flex-1 space-y-5 overflow-hidden"
+    data-report-skeleton
+    aria-hidden="true"
+  >
     <div class="space-y-2">
       <div class="skeleton h-4 w-44"></div>
-      <div class="grid grid-cols-2 gap-2 md:grid-cols-5">
+      <div class="grid grid-cols-2 gap-2 @[44rem]/report:grid-cols-5">
         <div v-for="tile in 5" :key="tile" class="skeleton h-16"></div>
       </div>
     </div>
-    <div class="grid gap-5 md:grid-cols-2">
+    <div class="grid gap-5 @[60rem]/report:grid-cols-2">
       <div v-for="chart in 2" :key="chart" class="skeleton h-32"></div>
     </div>
     <div class="space-y-2">
@@ -175,7 +191,7 @@ const diskRows = computed(() =>
   </div>
 
   <!-- No reading and none arriving: one sentence, and the retry that asks the host again now. -->
-  <div v-else-if="showUnanswered" class="state-empty min-h-0 flex-1" data-report-unanswered>
+  <div v-else-if="showUnanswered" class="@container/report state-empty min-h-0 flex-1" data-report-unanswered>
     <p>{{ t("inspect.report.unanswered") }}</p>
     <button
       type="button"
@@ -188,7 +204,7 @@ const diskRows = computed(() =>
     </button>
   </div>
 
-  <div v-else class="min-h-0 flex-1 space-y-5 overflow-auto">
+  <div v-else class="@container/report min-h-0 flex-1 space-y-5 overflow-auto">
     <!--
       The band: the host's name and the readings a first screen anchors on, with the usage tiers
       painted where a reading is one — a load average and an uptime are not usages, and wear none.
@@ -198,7 +214,7 @@ const diskRows = computed(() =>
         <h3 class="min-w-0 truncate font-mono text-sm font-semibold">{{ orUnknown(sample?.hostname) }}</h3>
         <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ orUnknown(sample?.os) }}</span>
       </div>
-      <div class="mt-2 grid grid-cols-2 gap-2 md:grid-cols-5">
+      <div class="mt-2 grid grid-cols-2 gap-2 @[44rem]/report:grid-cols-5">
         <StatTile
           data-report-tile-cpu
           :label="t('monitor.cpu')"
@@ -229,7 +245,7 @@ const diskRows = computed(() =>
       space between them was measured. The memory chart wears the tier its latest reading earns;
       the processor chart keeps the series colour, the way the container overview draws the pair.
     -->
-    <section class="grid gap-5 md:grid-cols-2" data-report-charts>
+    <section class="grid gap-5 @[60rem]/report:grid-cols-2" data-report-charts>
       <SparkArea
         class="[&>svg]:h-auto [&>svg]:w-full"
         data-report-chart-cpu
@@ -328,7 +344,7 @@ const diskRows = computed(() =>
     </section>
 
     <!-- The readings behind the band's two tiles, and the swap gauge once a swap exists. -->
-    <section class="grid gap-5 md:grid-cols-2" data-report-memory>
+    <section class="grid gap-5 @[60rem]/report:grid-cols-2" data-report-memory>
       <div>
         <h3 class="mb-1.5 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
           {{ t("monitor.memory") }}

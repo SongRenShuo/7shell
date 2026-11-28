@@ -225,7 +225,14 @@ watch(rows, (current) => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-2">
+  <!--
+    The page is its own container: the process table is drawn in the workspace's tab beside whatever
+    the sidebar, the monitor panel and the assistant have already taken, and that width is never the
+    window's. The one place that answers to it is the detail view, whose two-column split becomes a
+    stack below this page's own wide width — five `rem` columns and the environment beside them is a
+    split that needs room, and a split given none draws two slivers.
+  -->
+  <div class="@container/processes flex min-h-0 flex-1 flex-col gap-2">
     <p
       v-if="monitor.processFailure"
       class="shrink-0 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2"
@@ -432,7 +439,7 @@ watch(rows, (current) => {
 
         <p v-else-if="opening || !detail" class="text-xs text-muted-foreground">{{ t("common.status.loading") }}</p>
 
-        <div v-else class="flex flex-col gap-4 lg:flex-row" @contextmenu="openDetailMenu">
+        <div v-else class="flex flex-col gap-4 @[56rem]/processes:flex-row" @contextmenu="openDetailMenu">
           <dl class="grid min-w-0 flex-1 grid-cols-[7rem_1fr] gap-x-4 gap-y-1 text-xs">
             <dt class="text-muted-foreground">PID</dt>
             <dd class="font-mono">{{ detail.pid }}</dd>
