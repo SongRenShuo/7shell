@@ -33,9 +33,9 @@ use sevenshell_types::{
     SyncDownloadOutcome, SyncInspectOutcome, SyncReceipt, SyncSelection, SyncServiceStatus, SyncUploadReceipt,
     TabGroupMode, TabLayout, TabMaxWidth, TabPlacement, TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle,
     TerminalCustomScheme, TerminalEncoding, TerminalHighlightMode, TerminalHighlightRule, TerminalPanelPlacement,
-    TerminalSchemeBackground, TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings, TextFile, ThemeMode, ThemePalette,
-    TrashEmptyOutcome, TrashEntry, TrashMoveOutcome, TrashMoveRequest, TunnelFailure, UpdateCheck, UpdateProgress,
-    UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, VolumeSummary,
+    TerminalSchemeBackground, TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings, TextFile, ThemeMode,
+    ThemePalette, TrashEmptyOutcome, TrashEntry, TrashMoveOutcome, TrashMoveRequest, TunnelFailure, UpdateCheck,
+    UpdateProgress, UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, VolumeSummary,
 };
 
 /// Fails on any key that is not camelCase, however deep it sits.
