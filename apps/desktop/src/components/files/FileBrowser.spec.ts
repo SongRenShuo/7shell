@@ -73,6 +73,9 @@ async function render(
     shellPath: "/home/user",
     entries: [...entries],
     loading: false,
+    // The direct mode: the fixture says nothing about a backend, so this is the browser that has no
+    // trash. The trash's own wording is asserted by overriding this in the cases that are about it.
+    trash: false,
     failure: null,
     ...browserOverrides,
   };
@@ -484,6 +487,27 @@ describe("selecting rows", () => {
     expect(confirmDialog().textContent).toContain("Delete these 2 items?");
     // The question names what it takes: two rows at once, and the button counts them too.
     expect(confirmDialog().textContent).toContain("This cannot be undone");
+  });
+
+  /**
+   * The same gesture, on a browser whose delete lands in the trash.
+   *
+   * The question changes in the two ways that matter: it says where the entries are going, and it
+   * stops threatening — a restorable delete asked in the colour of a mistake would be the panel
+   * saying something it is not about to do. The warning icon is what `danger` draws, so it is the
+   * evidence that the tone changed and not just the sentence.
+   */
+  it("asks where the rows are going, and does not threaten, when the delete goes to the trash", async () => {
+    await render(many, {}, { trash: true });
+    usePreferencesStore().filesDeleteMode = "trash";
+
+    await clickRow(0);
+    await clickRow(2, "ctrl");
+    await press("Delete");
+
+    expect(confirmDialog().textContent).toContain("Move these 2 items to the trash?");
+    expect(confirmDialog().textContent).toContain("You can restore them");
+    expect(confirmDialog().textContent, "a restorable delete is not a warning").not.toContain("This cannot be undone");
   });
 
   it("renames where the name is written, and only when there is one row", async () => {

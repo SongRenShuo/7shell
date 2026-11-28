@@ -508,6 +508,16 @@ const filterShortcut = computed(() =>
 );
 
 const browser = computed(() => files.browser(props.handle));
+
+/**
+ * Whether a delete in this panel lands in the trash.
+ *
+ * The store's answer rather than a second derivation here: `removeMany` is where the delete actually
+ * chooses, and a panel that decided again could word the menu one way while the store acted another.
+ * It is reactive because the setting can change under an open panel — somebody switching the mode in
+ * the settings should find the menu already saying what the next delete will do.
+ */
+const toTrash = computed(() => files.usesTrash(props.handle));
 /** What this browser can paste: the clipboard is only meaningful on the connection it came from. */ const pasteable =
   computed(() => {
     const clip = files.clipboard;
@@ -1602,21 +1612,41 @@ async function remove(entries: readonly SftpEntry[]): Promise<void> {
  * A folder is not a file and the question does not pretend otherwise — "everything under it" is in
  * the sentence, because that is the part somebody has to have read before answering. The button
  * repeats the name rather than saying "OK".
+ *
+ * The words and the tone both follow the one decision the store makes. A delete that lands in the
+ * trash is "move to trash", it says the entry can be brought back, and it is not asked in the colour
+ * of a mistake — there is nothing unrecoverable to be warned about. A direct delete keeps the old
+ * wording, which is right for it: that one really cannot be undone.
  */
 const removalAction = computed(() => {
   const entries = removal.value ?? [];
+  const trash = toTrash.value;
   if (entries.length > 1) {
-    return t("files.delete.items", { count: entries.length });
+    return trash
+      ? t("files.delete.trash.items", { count: entries.length })
+      : t("files.delete.items", { count: entries.length });
   }
-  return entries[0]?.kind === "directory" ? t("files.delete.folder") : t("files.delete.file");
+  const one = entries[0];
+  if (trash) {
+    return one?.kind === "directory" ? t("files.delete.trash.folder") : t("files.delete.trash.file");
+  }
+  return one?.kind === "directory" ? t("files.delete.folder") : t("files.delete.file");
 });
 
 const removalMessage = computed(() => {
   const entries = removal.value ?? [];
+  const trash = toTrash.value;
   if (entries.length > 1) {
-    return t("files.delete.itemsMessage", { count: entries.length });
+    return trash
+      ? t("files.delete.trash.itemsMessage", { count: entries.length })
+      : t("files.delete.itemsMessage", { count: entries.length });
   }
   const one = entries[0];
+  if (trash) {
+    return one?.kind === "directory"
+      ? t("files.delete.trash.folderMessage", { name: one.name })
+      : t("files.delete.trash.fileMessage", { name: one?.name ?? "" });
+  }
   return one?.kind === "directory"
     ? t("files.delete.folderMessage", { name: one.name })
     : t("files.delete.fileMessage", { name: one?.name ?? "" });
@@ -1716,6 +1746,7 @@ function openEntryMenu(event: MouseEvent, entry: SftpEntry): void {
         supportsSshOnly: supportsPermissions.value,
         supportsPacked: supportsPacked.value,
         supportsCopy: supportsCopy.value,
+        toTrash: toTrash.value,
       },
     ),
   );
@@ -2597,7 +2628,7 @@ function openAreaMenu(event: MouseEvent): void {
       :message="removalMessage"
       :details="removalDetails"
       :confirm-label="removalAction"
-      danger
+      :danger="!toTrash"
       :loading="busy"
       @confirm="remove(removal)"
       @update:open="removal = null"

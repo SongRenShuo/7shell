@@ -117,6 +117,8 @@ import type {
   TerminalEncoding,
   TrashEmptyOutcome,
   TrashEntry,
+  TrashMoveOutcome,
+  TrashMoveRequest,
   UploadAnswer,
   UploadOutcome,
   WorkbenchPowerOutcome,
@@ -582,6 +584,16 @@ export const backend = {
      * SFTP channel's, not a command somebody typed.
      */
     trashList: (handle: string): Promise<TrashEntry[]> => forward("trash_list", () => desktop.trashList(handle)),
+    /**
+     * Moves paths into the machine's trash instead of deleting them.
+     *
+     * What a delete does when the setting says the trash: each path is answered on its own, because
+     * one path on another filesystem fails a rename the rest do not have to be dragged down by. Only
+     * an SFTP browser has a trash to move into — every other backend refuses this rather than
+     * pretending, which is why the caller decides whether to ask at all.
+     */
+    trashMove: (handle: string, entries: readonly TrashMoveRequest[]): Promise<TrashMoveOutcome[]> =>
+      forward("trash_move", () => desktop.trashMove(handle, entries)),
     trashRestore: (handle: string, id: string): Promise<string> =>
       forward("trash_restore", () => desktop.trashRestore(handle, id)),
     trashRemove: (handle: string, sessionId: string, id: string, acknowledged: boolean): Promise<void> =>

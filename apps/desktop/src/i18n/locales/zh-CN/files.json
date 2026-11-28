@@ -86,7 +86,8 @@
       "copy": "复制",
       "cut": "剪切",
       "paste": "粘贴",
-      "remove": "删除"
+      "remove": "删除",
+      "trash": "移到回收站"
     },
     "copy": {
       "done": "已复制 {count} 项"
@@ -104,7 +105,15 @@
       "items": "删除 {count} 项",
       "fileMessage": "删除“{name}”？此操作无法撤销。",
       "folderMessage": "删除“{name}”及其下的全部内容？此操作无法撤销。",
-      "itemsMessage": "删除选中的这 {count} 项？此操作无法撤销。"
+      "itemsMessage": "删除选中的这 {count} 项？此操作无法撤销。",
+      "trash": {
+        "file": "移到回收站",
+        "folder": "把文件夹移到回收站",
+        "items": "把 {count} 项移到回收站",
+        "fileMessage": "把“{name}”移到回收站？之后可从回收站还原。",
+        "folderMessage": "把“{name}”及其下的全部内容移到回收站？之后可从回收站还原。",
+        "itemsMessage": "把选中的这 {count} 项移到回收站？之后可从回收站还原。"
+      }
     },
     "cancel": "取消",
     "bookmark": {

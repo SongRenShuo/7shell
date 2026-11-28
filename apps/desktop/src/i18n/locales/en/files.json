@@ -86,7 +86,8 @@
       "copy": "Copy",
       "cut": "Cut",
       "paste": "Paste",
-      "remove": "Delete"
+      "remove": "Delete",
+      "trash": "Move to trash"
     },
     "copy": {
       "done": "Copied {count} item(s)"
@@ -104,7 +105,15 @@
       "items": "Delete {count} items",
       "fileMessage": "Delete “{name}”? This cannot be undone.",
       "folderMessage": "Delete “{name}” and everything under it? This cannot be undone.",
-      "itemsMessage": "Delete these {count} items? This cannot be undone."
+      "itemsMessage": "Delete these {count} items? This cannot be undone.",
+      "trash": {
+        "file": "Move to trash",
+        "folder": "Move folder to trash",
+        "items": "Move {count} items to trash",
+        "fileMessage": "Move “{name}” to the trash? You can restore it from the trash.",
+        "folderMessage": "Move “{name}” and everything under it to the trash? You can restore it from the trash.",
+        "itemsMessage": "Move these {count} items to the trash? You can restore them from the trash."
+      }
     },
     "cancel": "Cancel",
     "bookmark": {
