@@ -427,12 +427,21 @@ pool that rides a second connection when the first is one slot from full.
 - Shortcuts: a right-click on the desktop adds a path shortcut, the icons can be removed from their
   own menu, and the layout is remembered per session in the window's own storage (9d3178e).
 - A trash, over the freedesktop layout the machine already keeps (`~/.local/share/Trash`) and
-  entirely through the session's own file channel — nothing is installed and nothing runs. Deleting
-  in the file browser now lands in the trash by default, with a direct-delete choice beside it in
-  the settings (0472f31, 823defa, 98a716e, 80fc692). An entry can be put back where it came from,
-  deleted for good, or the whole trash emptied behind a confirmation and the policy matrix; an
-  entry whose sidecar cannot be paired is listed and deletable but not restorable, because putting
-  it back would be a guess that writes somewhere.
+  entirely through the session's own file channel — nothing is installed and nothing runs. An entry
+  can be put back where it came from, deleted for good, or the whole trash emptied behind a
+  confirmation and the policy matrix; an entry whose sidecar cannot be paired is listed and
+  deletable but not restorable, because putting it back would be a guess that writes somewhere
+  (0472f31, 823defa, 98a716e, 80fc692).
+- **Correction (2026-11-28): the claim that a file-browser delete lands in the trash by default does
+  not hold in the current build.** The setting exists and defaults to `trash` with a direct-delete
+  choice beside it, but the delete path never reads it — a delete from the file browser still
+  removes the file outright, and the trash-move command has no caller in the interface. The trash
+  window described above is real; it is the default-delete routing that is not wired. The fix is
+  chartered and in progress in the closeout phase (see the D-1 row of
+  `docs/开发计划/20261128-2310-linux桌面收口与优化-开发计划.md`; the setting is written at
+  `apps/desktop/src/stores/preferences.ts:211` and the delete path that ignores it runs through
+  `apps/desktop/src/stores/files.ts` `removeMany`). This entry will be replaced with the shipped
+  fact once that lane lands.
 - The process page gains its one write: "End process" on a row's menu, behind a confirmation, the
   policy matrix and an audit line (790e371, 5d355bd).
 - A **system panel** over the desktop reads what the machine says about itself — services with
@@ -579,7 +588,8 @@ pool that rides a second connection when the first is one slot from full.
 
 - **新连接类型「Linux 桌面」：** 前页即桌面工作台的 SSH 会话——系统卡、文件快捷入口、可进终端/文件浏览器/监控页的条目、确认与策略矩阵之后的电源动作；底下仍是普通 SSH 会话（00c2c5a 等）。
 - **成为操作系统外壳：** 壁纸铺满标签、图标网格、双击/回车开图标、任务栏与电源动作；启动器、可移动可缩放可最大化的浮动窗口、桌面上的终端/文件/监控/系统面板/回收站窗口（fdb5dd8 等）。
-- **回收站：** 走机器已有的 freedesktop 布局、全程经会话自己的文件通道——不装任何东西。文件浏览器删除默认入回收站；条目可放回、彻底删除、整桶清空（确认与策略矩阵）。
+- **回收站：** 走机器已有的 freedesktop 布局、全程经会话自己的文件通道——不装任何东西。条目可放回、彻底删除、整桶清空（确认与策略矩阵）。
+- **更正（2026-11-28）：当前构建中「文件浏览器删除默认入回收站」不成立。** 设置项在、默认值也是 `trash`、旁边有直删选项，但删除链路从不读它——文件浏览器里的删除仍然直接把文件删掉，`trash_move` 命令在界面上没有任何调用点。上面说的回收站窗口是真的，没接线的是「默认入回收站」这条路由。修复已立项并在收口期进行中（见 `docs/开发计划/20261128-2310-linux桌面收口与优化-开发计划.md` 的 D-1 行；设置写在 `apps/desktop/src/stores/preferences.ts:211`，不读它的删除路径经 `apps/desktop/src/stores/files.ts` 的 `removeMany`）。该车道落地后本条目会换成已交付的事实。
 - **系统面板：** 服务（systemd 状态、启停开关）、块设备树、账户、接口与路由、journal 尾部、防火墙状态、每挂载点的用量环；crontab 与最近二十次登录（1e7a147）。
 - **桌面 Docker 管理器：** 机器自己的 Docker 引擎，随桌面连接开关；容器/镜像/日志/容器终端（c800bd1 等）。
 - **转发/服务/日志跟踪/批量执行四个桌面窗：** 三种转发形状与策略闸问答、监听端口与开通道入口、`tail -F` 跟踪、多主机批量（f8dab9e 等）。
