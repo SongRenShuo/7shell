@@ -63,6 +63,7 @@ import {
   WORKBENCH_DESKTOP_SHORTCUTS_KEY,
   type DesktopShortcut,
 } from "@/lib/workbench/desktopIcons";
+import { DESKTOP_SHORTCUTS } from "@/lib/workbench/desktopShortcuts";
 import { iconOrderKey } from "@/lib/workbench/iconOrder";
 import { hiddenDoorsKey } from "@/lib/workbench/hiddenDoors";
 import { useFilesStore } from "@/stores/files";
@@ -1904,6 +1905,140 @@ describe("the desktop's own keys", () => {
     await nextTick();
 
     expect(starterOpen()).toBe(false);
+  });
+
+  /*
+   * The reference sheet. The table's own suite says what each key means; what can only be seen here
+   * is that the sheet is a view of that same table — every row it draws is an entry the pane's key
+   * handling asks — and that the key handling answers the table's spelling rather than its own.
+   */
+  describe("the keyboard reference sheet", () => {
+    function sheet(): HTMLElement | null {
+      return host.querySelector<HTMLElement>("[data-workbench-shortcuts]");
+    }
+
+    it("is nothing in the DOM until ?, and lists every key in the table when it is", async () => {
+      giveTheDeskItsSize();
+      await render();
+      expect(sheet(), "a closed sheet is not a layer lying over the desk").toBeNull();
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      expect(sheet()).not.toBeNull();
+      const drawn = [...host.querySelectorAll<HTMLElement>("[data-workbench-shortcut-row]")].map(
+        (row) => row.dataset.shortcutId,
+      );
+      expect(drawn, "one row per table entry, in the table's order").toEqual(
+        DESKTOP_SHORTCUTS.map((entry) => entry.id),
+      );
+    });
+
+    it("prints the keys from the table, spelled for a person", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      const keysOf = (id: string) =>
+        [...host.querySelectorAll<HTMLElement>(`[data-shortcut-id="${id}"] kbd`)].map((kbd) => kbd.textContent?.trim());
+      // The platform the mock reports, so the modifier is the word and not a glyph: "Alt + Tab".
+      expect(keysOf("launcher"), "both keys the launcher answers to, said side by side").toEqual(["Meta", "Alt"]);
+      expect(keysOf("cycleForward"), "a combination is spaced the way a menu spaces it").toEqual(["Alt + Tab"]);
+      expect(keysOf("help"), "the character somebody aims for, not Shift and the slash key").toEqual(["?"]);
+      expect(keysOf("dismiss"), "spelled the way a menu spells it").toEqual(["Esc"]);
+    });
+
+    it("closes on ?, on Escape, on its button and on a press on the mask", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      for (const close of [
+        () => key("keydown", { key: "?", shiftKey: true }),
+        () => key("keydown", { key: "Escape" }),
+        () => {
+          host.querySelector<HTMLElement>("[data-workbench-shortcuts-close]")?.click();
+        },
+        () => {
+          fire(host.querySelector<HTMLElement>("[data-workbench-shortcuts-mask]") as HTMLElement, "click");
+        },
+      ]) {
+        key("keydown", { key: "?", shiftKey: true });
+        await nextTick();
+        expect(sheet(), "the sheet is up before the close is asked").not.toBeNull();
+        close();
+        await nextTick();
+        expect(sheet(), "and gone after it").toBeNull();
+      }
+    });
+
+    it("answers the table's keys, not a copy of them: every entry is live", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      // The launcher entry, pressed the way the table spells it.
+      key("keydown", { key: "Meta" });
+      key("keyup", { key: "Meta" });
+      await nextTick();
+      expect(starterOpen(), "launcher: Meta alone").toBe(true);
+      key("keydown", { key: "Meta" });
+      key("keyup", { key: "Meta" });
+      await nextTick();
+
+      // The help entry.
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+      expect(sheet(), "help: ?").not.toBeNull();
+      key("keydown", { key: "Escape" });
+      await nextTick();
+      expect(sheet(), "dismiss: Escape").toBeNull();
+
+      // The two cycle entries, over two windows.
+      fire(iconByLabel("Trash"), "dblclick");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+      fire(iconByLabel("Monitor"), "dblclick");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+      const front = () => taskbarEntries().find((entry) => entry.dataset.active === "true")?.dataset.entryId;
+
+      const before = front();
+      key("keydown", { key: "Tab", altKey: true });
+      await nextTick();
+      const forward = front();
+      expect(forward, "cycleForward: Alt+Tab").not.toBe(before);
+      key("keydown", { key: "Tab", altKey: true, shiftKey: true });
+      await nextTick();
+      expect(front(), "cycleBackward: Alt+Shift+Tab").toBe(before);
+      expect(forward).not.toBe(undefined);
+    });
+
+    it("keeps ? a character for a terminal that has the focus", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      const surface = document.createElement("div");
+      surface.className = "terminal-surface";
+      surface.tabIndex = 0;
+      host.append(surface);
+      surface.focus();
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      expect(sheet(), "a prompt waiting for ? must get it, not a sheet").toBeNull();
+    });
+
+    it("stays out of the desk's way while this desktop is not the tab on screen", async () => {
+      giveTheDeskItsSize();
+      await render(undefined, "w1", false);
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      expect(sheet(), "a hidden desk does not open a sheet over the tab somebody is on").toBeNull();
+    });
   });
 });
 

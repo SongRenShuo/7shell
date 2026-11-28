@@ -64,6 +64,7 @@ import WorkbenchTailWindow from "@/components/workspace/WorkbenchTailWindow.vue"
 import WorkbenchBatchWindow from "@/components/workspace/WorkbenchBatchWindow.vue";
 import WorkbenchStarter from "@/components/workspace/WorkbenchStarter.vue";
 import WorkbenchNotices from "@/components/workspace/WorkbenchNotices.vue";
+import WorkbenchShortcuts, { type ShortcutHelpRow } from "@/components/workspace/WorkbenchShortcuts.vue";
 import WorkbenchStatusBar from "@/components/workspace/WorkbenchStatusBar.vue";
 import WorkbenchTaskbar from "@/components/workspace/WorkbenchTaskbar.vue";
 import WorkbenchWidgets from "@/components/workspace/WorkbenchWidgets.vue";
@@ -73,11 +74,13 @@ import { useToast } from "@/composables/useToast";
 import { backend } from "@/lib/backend/api";
 import { asShellError } from "@/lib/backend/errors";
 import { describeShellError, type Translate } from "@/i18n/errors";
+import { useAppStore } from "@/stores/app";
 import { useFilesStore } from "@/stores/files";
 import { useNotificationsStore, type WorkbenchNotice } from "@/stores/notifications";
 import { usePreferencesStore } from "@/stores/preferences";
 import type { NoticeSourceKey } from "@/components/workspace/WorkbenchNotices.vue";
 import { WORKBENCH_DOORS, workbenchIconOf, workbenchToneOf } from "@/lib/workbench/desktopApps";
+import { DESKTOP_SHORTCUTS, desktopShortcutLabels, isDesktopShortcut } from "@/lib/workbench/desktopShortcuts";
 import { clearIconOrder, moveIcon, normalizeIconOrder, readIconOrder, writeIconOrder } from "@/lib/workbench/iconOrder";
 import { readHiddenDoors, writeHiddenDoors } from "@/lib/workbench/hiddenDoors";
 import {
@@ -151,6 +154,7 @@ const props = defineProps<{
 }>();
 
 const { t, locale } = useI18n();
+const app = useAppStore();
 const terminals = useTerminalsStore();
 const files = useFilesStore();
 const { openMenu } = useContextMenu();
@@ -777,36 +781,70 @@ function resizeFrom(
  * launcher. So the flag is armed by a fresh keydown of that key and disarmed by any other key — and
  * the release only counts while it is still armed.
  *
- * Two keys answer to it, for one reason: a desktop handed to a browser lives in a tab where the
- * operating system eats a lone Meta press before the page ever sees the release (it opens the
- * system menu), so the same gesture on Alt is the browser's own way in. Both are armed and both are
- * honoured; whichever the host delivers is the one that works.
+ * Which keys answer to it is `DESKTOP_SHORTCUTS`'s to say, not this file's: two do, for one reason
+ * — a desktop handed to a browser lives in a tab where the operating system eats a lone Meta press
+ * before the page ever sees the release (it opens the system menu), so the same gesture on Alt is
+ * the browser's own way in. Both are armed and both are honoured; whichever the host delivers is
+ * the one that works.
  */
-const LAUNCHER_KEYS: readonly string[] = ["Meta", "Alt"];
 const metaAlone = ref(false);
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.active) {
     return;
   }
-  if (LAUNCHER_KEYS.includes(event.key)) {
+  if (isDesktopShortcut(event, "launcher")) {
     if (!event.repeat) {
       metaAlone.value = true;
     }
     return;
   }
   metaAlone.value = false;
-  if (event.altKey && event.key === "Tab") {
+
+  if (isDesktopShortcut(event, "help") && !aTerminalHasTheFocus()) {
+    // The reference sheet: the one place a person finds out what the desk's keys are. It toggles,
+    // so `?` again is the way out as well as Escape.
+    //
+    // The terminal guard is what keeps `?` a character: a shell prompt waits for exactly that key,
+    // and a desktop that swallowed it would make `ls ?` impossible to type. The same rule the cycle
+    // keys below follow, for the same reason — a keystroke belongs to whichever surface has the
+    // focus, and a terminal's keystrokes belong to the machine on the other end.
+    event.preventDefault();
+    shortcutsOpen.value = !shortcutsOpen.value;
+    return;
+  }
+
+  if (isDesktopShortcut(event, "dismiss") && shortcutsOpen.value) {
+    // The sheet this file owns. The starter's own Escape is the starter's: it closes itself from a
+    // listener of its own (`WorkbenchStarter.vue`), which is where the sheet that is open knows how
+    // to go away — this handler must not take a press that belongs to whatever has the focus.
+    event.preventDefault();
+    shortcutsOpen.value = false;
+    return;
+  }
+
+  if (isDesktopShortcut(event, "cycleForward") || isDesktopShortcut(event, "cycleBackward")) {
     // A terminal that holds the focus is holding keystrokes for the machine on the other end; the
     // desktop has no business intercepting a key the shell may be waiting for. Everything else on
     // the desk — the icons, the dialogs, the starter's own field — cycles the windows.
-    const focus = document.activeElement;
-    if (focus instanceof Element && focus.closest(".terminal-surface") !== null) {
+    if (aTerminalHasTheFocus()) {
       return;
     }
     event.preventDefault();
-    windows.value = cycleWindow(windows.value, event.shiftKey);
+    windows.value = cycleWindow(windows.value, isDesktopShortcut(event, "cycleBackward"));
   }
+}
+
+/**
+ * Whether the keyboard is inside a terminal, which is the one surface whose keys are not the desk's.
+ *
+ * A shared predicate rather than the same three lines twice: the rule ("the prompt's keys belong to
+ * the prompt") is one rule, and two copies of it is two chances for one to be edited and not the
+ * other.
+ */
+function aTerminalHasTheFocus(): boolean {
+  const focus = document.activeElement;
+  return focus instanceof Element && focus.closest(".terminal-surface") !== null;
 }
 
 function onKeyup(event: KeyboardEvent): void {
@@ -814,7 +852,7 @@ function onKeyup(event: KeyboardEvent): void {
     metaAlone.value = false;
     return;
   }
-  if (LAUNCHER_KEYS.includes(event.key) && metaAlone.value) {
+  if (isDesktopShortcut(event, "launcher") && metaAlone.value) {
     metaAlone.value = false;
     starterOpen.value = !starterOpen.value;
   }
@@ -1093,6 +1131,29 @@ async function openTerminalWindow(): Promise<void> {
 // -- the starter -------------------------------------------------------------
 
 const starterOpen = ref(false);
+
+/**
+ * Whether the keyboard reference sheet is over the desk.
+ *
+ * Opened by `?` (see the table's `help` entry) and closed by the same key, by Escape, by its button
+ * and by a press on the mask. It carries no state of its own: every row is read out of
+ * `DESKTOP_SHORTCUTS`, which is also what the key handling above asks — an overlay listing a key
+ * the desk does not answer to would be a lie in the one place somebody went looking for the truth.
+ */
+const shortcutsOpen = ref(false);
+
+/**
+ * The reference sheet's rows: the table's entries in its own order, each key spelled by the table
+ * itself (`desktopShortcutLabels`) so a key reads the same here as in a menu, and the sheet cannot
+ * print a spelling the matcher does not hold.
+ */
+const shortcutRows = computed<ShortcutHelpRow[]>(() =>
+  DESKTOP_SHORTCUTS.map((entry) => ({
+    id: entry.id,
+    label: t(entry.labelKey),
+    keys: desktopShortcutLabels(entry.id, app.platform),
+  })),
+);
 
 interface StarterApp {
   readonly id: string;
@@ -2426,6 +2487,35 @@ function hostInBrowser(): void {
         @activate="activateNotice($event)"
         @clear="notifications.clear()"
         @close="noticesOpen = false"
+      />
+    </div>
+
+    <!--
+      The keyboard reference sheet, over the whole desk: the keys this desktop answers to, read
+      out of the same table the key handling above asks. The layer is a layer, not a surface — it
+      exists only while the sheet is open (the wrapper lesson, again), and inside it the mask is the
+      one thing that catches a press, whose whole job is closing the sheet.
+    -->
+    <div
+      v-if="shortcutsOpen"
+      class="pointer-events-none absolute inset-0 z-40 flex items-center justify-center"
+      data-workbench-shortcuts-layer
+    >
+      <div
+        data-workbench-shortcuts-mask
+        class="pointer-events-auto absolute inset-0 bg-[color-mix(in_srgb,var(--semi-black)_35%,transparent)]"
+        aria-hidden="true"
+        @click="shortcutsOpen = false"
+      ></div>
+      <WorkbenchShortcuts
+        class="pointer-events-auto relative"
+        :rows="shortcutRows"
+        :labels="{
+          title: t('workbench.desktop.shortcuts.title'),
+          hint: t('workbench.desktop.shortcuts.hint'),
+          close: t('common.action.close'),
+        }"
+        @close="shortcutsOpen = false"
       />
     </div>
 

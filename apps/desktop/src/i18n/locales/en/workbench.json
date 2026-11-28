@@ -134,6 +134,16 @@
         "resetLayout": "Reset icon layout",
         "settings": "Desktop settings"
       },
+      "shortcuts": {
+        "title": "Desktop shortcuts",
+        "hint": "The keys this desktop answers to. They are live while the desktop is the tab on screen.",
+        "launcher": "Open or close the application grid",
+        "cycleForward": "Bring the next window forward",
+        "cycleBackward": "Bring the previous window forward",
+        "openIcon": "Open the chosen icon",
+        "help": "Show or hide this list",
+        "dismiss": "Close what is open"
+      },
       "properties": {
         "title": "Properties",
         "name": "Name",

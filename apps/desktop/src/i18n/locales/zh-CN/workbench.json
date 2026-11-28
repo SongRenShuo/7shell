@@ -134,6 +134,16 @@
         "resetLayout": "重置图标布局",
         "settings": "桌面设置"
       },
+      "shortcuts": {
+        "title": "桌面快捷键",
+        "hint": "本桌面响应的按键。只有在桌面是当前标签页时才生效。",
+        "launcher": "打开或关闭应用面板",
+        "cycleForward": "切换到下一个窗口",
+        "cycleBackward": "切换到上一个窗口",
+        "openIcon": "打开选中的图标",
+        "help": "显示或隐藏本列表",
+        "dismiss": "关闭当前打开的面板"
+      },
       "properties": {
         "title": "属性",
         "name": "名称",
