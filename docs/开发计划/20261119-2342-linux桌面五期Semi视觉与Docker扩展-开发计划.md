@@ -48,7 +48,7 @@
 
 | 对标产品规律 | 7shell | 批次 |
 |---|---|---|
-| 页面容器 min-w-[850px] + 内容 p-5/gap-3 | ⚠️ 桌面窗口可缩至 200px，表格挤压无横滚 | 七 |
+| 页面容器 min-w-[850px] + 内容 p-5/gap-3 | ⚠️ 桌面窗口可缩至 200px，表格挤压无横滚 | 七（**2026-11-28 复查：口径已改**为地板下沉到各表 620~780px + 表内横滚，见批次七第 6 项） |
 | 页头 = text-lg bold + 300px 搜索 + primary 主操作 | ✅（lane U） | 已收口 |
 | 状态 tag 浅底深字 | ✅（WbTag） | 已收口 |
 | 表单分区卡 + 行式增删 + 行内校验 | ✅（wizard） | 已收口 |
@@ -181,7 +181,7 @@
   - **经加速源探测成立**：以加速源前缀的镜像引用（`<mirror>/library/busybox:1.37`）→ imagetools 直出 `Digest: sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec`，与本地 `RepoDigests` 完全一致 → **「已是最新」比较路径真机跑通**；`manifest inspect --verbose` 对 index 给的是平台子 manifest digest（`66a6306…` ≠ pull digest），解析器对数组返回 None（不会误报有新版本）。
   - 零残留复核：13 个用户容器未动、零测试网络、零 compose 目录。
 - 门禁：Rust **581 例全绿**（container/types/error/policy/core/web）+ clippy `-D warnings` 干净 + `cargo fmt --all --check` 干净（含车道 R 遗留的 9 处基线红，本车道修复）；前端容器域 + 桥 + 契约 **221 例**；i18n **1810 键**双语；typecheck 净。
-- 遗留：直连不可达的宿主上更新流只到「手动 pull」，与对标产品的加速源语义一致；若后续要探测经加速源自动改写，需先确认 `manifest`/`imagetools` 是否接受镜像名前缀（本机验证：接受）。
+- 遗留：直连不可达的宿主上更新流只到「手动 pull」，与对标产品的加速源语义一致；若后续要探测经加速源自动改写，需先确认 `manifest`/`imagetools` 是否接受镜像名前缀（本机验证：接受）。**2026-11-28 复查：该「若后续要」已实现**——`crates/sevenshell-container/src/manager.rs:433-453` 的 `image_remote_digest` 调 `remote_query_reference`、`:754-780` 把 Docker Hub 语义的引用改写成 `<加速源主机>/<repo>` 后再探测（`docker.io` 显式或裸名即走加速源，其他注册表直连），`11be9cd` 交付；批次五的真机数字即经此路径取得。
 
 ### 批次七：Docker 体验深化（2026-11-20 复分析新增）
 
@@ -192,7 +192,7 @@
 3. **容器详情增强**：DetailDrawer 对齐 inspect 全量（挂载/网络/环境变量/标签分区折叠展示 + 复制 JSON）。
 4. **日志页形态**：错误日志分离（stderr 流拆分或关键字过滤，对标产品错误日志语义）+ 空态/获取中态接 WbEmpty。
 5. **loading 态枚举补齐**：pulling/removing/restarting/creating/pruning… en+zh 成对，全部写操作挂对应文案。
-6. **窄窗规范**：Docker 六页内容 `min-w-[850px]` + 横向滚动（对标产品窄窗规范），窗口过窄不再挤压塌陷。
+6. **窄窗规范**：宽度地板下沉到各表（不挂在页面容器上）+ 表内横向滚动（对标产品窄窗规范），窗口过窄时表格自己滚、工具栏不跟着滚出画面。**2026-11-28 复查改口径**：原写「六页内容 `min-w-[850px]`」，850 那版把地板挂在外层列上，工具栏（创建/刷新）随表格一起滚出框外，已由 `caa9f8e`（`main` 线 `af497b4`，同补丁）撤掉；现行为地板在每张表上——容器 760px、镜像 720px、网络 720px、Compose 680px、卷 760px、镜像详情 780px、清理中心 620px（即 620~780px 区间）。
 
 验收：真机逐项走查 + 每项 spec；页宽规范以 400px 窗宽截图佐证不塌。
 
@@ -205,7 +205,7 @@
 | 3 详情增强 | ✅（缺口只剩标签） | 核查发现复制 JSON 与 json 标签页**前序已交付**；`17883b0` 补标签分区（从 raw 解析，解析失败不显示） |
 | 4 日志错误分离 | ✅（关键字过滤路线） | `96b3272`：`ContainerStreamLine` 无 stdout/stderr 标记 → 真分离需改契约（双流），按章程「或关键字过滤」取轻量路线；「只看错误」开关 + 过滤空态句；spec 2 例 |
 | 5 loading 枚举 | ✅（现有表面） | `e300612`：重命名进行中文案接入；`pulling/creating/removing/restarting/stopping/starting` 前序已在。**prune/push/tag 三动词无 UI 表面**（引擎与桥已有 `imagePrune`，store 有 `pruneImages`），其文案随表面落地，记入遗留 |
-| 6 窄窗规范 | ✅ | `e300612`：六页桌面分支 `min-w-[850px]` + 外层 `overflow-x-auto`（flat 分支零变化）；spec 断言 850 地板与滚动盒存在 |
+| 6 窄窗规范 | ✅（口径经 2026-11-28 复查修正） | `e300612`：六页桌面分支加地板 + 外层 `overflow-x-auto`（flat 分支零变化）；**随后 `caa9f8e`（`main` 线 `af497b4`）撤掉外层 850 列地板**——地板下沉到各表（620~780px）+ 表内横滚，工具栏不参与滚动；spec 断言表自带地板（`ContainerPane.spec.ts:201` 断言 `760px`） |
 
 - 读数：容器域 **191 例**全绿（18 文件）；typecheck 净；i18n **1813 键**双语；DockerOverview 零行为回归（9/9）。
 - 遗留：① prune/push/tag 三个写操作有引擎无表面——建议随六期或后续批次补镜像页动作；② 400px 窗宽截图佐证（非阻塞，随收口走查补）；③ 按容器监控真机读数随收口（stats 同源字段已由批次五真机核实）。
@@ -222,4 +222,4 @@
   - `7Shell_0.2.0_x64-setup.exe` 9.35 MiB — SHA256 `547e99bc86025b2123d8dae63b047b535021431e5e1ce83b48a12a6bdf2f0285`
   - `7Shell_0.2.0_x64_en-US.msi` 12.37 MiB — SHA256 `c86bd5bd9d116617a48e2c5665f8bb0e15471f86abedfbfc3396392d90316e23`
   - D9：`bundle.resources: ["resources/desktop/**/*"]` + `beforeBuildCommand` 里的拷贝步骤；装包体积较无资源版 +1.5 MiB，`release/resources/desktop/index.html` 在构建树中落位（Tauri 接受该 glob）。
-- **遗留（明确 not done）**：① prune/push/tag 三动词有引擎无表面；② 400px 窄窗截图佐证未拍（spec 已断言 850 地板与滚动盒）；③ 亮色桌面门标签对比度（批次一遗留）未复核。
+- **遗留（明确 not done）**：① prune/push/tag 三动词有引擎无表面；② 400px 窄窗截图佐证未拍（spec 已断言各表地板与滚动盒，地板口径见批次七第 6 项）；③ 亮色桌面门标签对比度（批次一遗留）未复核。

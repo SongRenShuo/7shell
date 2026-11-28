@@ -7,9 +7,9 @@ terminal, and an agent acting on someone's behalf. Everything below follows from
 
 ```
         src-tauri            sevenshell-cli      sevenshell-mcp      sevenshell-web
-       (desktop host)         (planned)           (planned)           (planned)
+       (desktop host)         (planned)           (agent bridge)      (browser host)
               \                    |                   |                    /
-                               sevenshell-api          (planned: the operation surface)
+                                      sevenshell-api      the operation surface
                                      |
                               sevenshell-core          the only orchestration layer
         ┌──────────────┬──────────────────┼───────────────────┬──────────────────┐
@@ -20,6 +20,11 @@ terminal, and an agent acting on someone's behalf. Everything below follows from
         │               sevenshell-types    sevenshell-error   sevenshell-platform
         └───────────────────────┴──────────────────┘
 ```
+
+`sevenshell-web` is both a library and a thin binary (`sshell-web`): the router is the library, the
+binary is a headless host for a machine without the desktop application. The desktop embeds that
+same router in its own process — see [The embedded browser host](#the-embedded-browser-host) — which
+is why the guard test ranks the web host below the desktop and nothing above either of them.
 
 Rules, enforced by `scripts/tests/architecture.test.mjs`:
 
@@ -42,10 +47,14 @@ bridge for a cluster reached through SSH), `sevenshell-session` (the registry of
 `sevenshell-sftp` (the far side of the file workbench), `sevenshell-container` (Docker, Podman,
 nerdctl and WSLC through their command lines, including files reached through a shell in the
 container), `sevenshell-sync` (a copy of the library that travels: what a snapshot holds, where it
-goes, and the WebDAV transport the file browser borrows) and `sevenshell-core` (the order of
-operations), with `sevenshell-desktop` as the window and the command surface. The host
-crates for a command line and an agent interface arrive with the features that need them, so that
-nothing exists without a test.
+goes, and the WebDAV transport the file browser borrows), `sevenshell-api` (the operation surface: a
+tool described and gated once for every door), `sevenshell-mcp` and `sevenshell-mcp-client` (the
+agent bridge and the client for external servers), `sevenshell-web` (the router that serves the
+interface over loopback — a library, with a thin binary beside it for a machine that has no desktop
+application) and `sevenshell-core` (the order of
+operations), with `sevenshell-desktop` as the window and the command surface. The one host crate
+still missing is `sevenshell-cli`; it arrives with the feature that needs it, so that nothing exists
+without a test.
 
 `sevenshell-k8s` sits at rank 3 because it is a transport like SSH: it talks to something outside
 this machine and takes what it needs from the vault. `sevenshell-container` is rank 4 because it
@@ -97,6 +106,80 @@ onto the same connection. The workbench itself composes surfaces this document a
 the system mark, the host monitor's sample, the file browser's entries — and adds no new way for
 anything to reach the machine. Personal bits (recent file entries) live in the WebView's own
 storage like the recent-session list: usage memory, not settings.
+
+## The embedded browser host
+
+Two hosts serve the same interface over loopback, and the difference between them is whose state
+they serve:
+
+| Host | What it is | Whose core and vault | Started by |
+|---|---|---|---|
+| `sshell-web` (the `sevenshell-web` binary) | a standalone process, the headless path for a machine without the desktop application | its own: `run_cli` opens `sevenshell_vault::default_path()` and builds a `Core` from it | whoever runs the binary |
+| the embedded host (`src-tauri/src/webhost.rs`) | the same router, in the desktop application's own process | the application's: `Arc<Core>` and the unlocked `Vault`, handed over as `ServeConfig` | the "open in browser" action |
+
+Both build their router through `sevenshell_web::host_router`, the one construction path, so the
+contract a browser tab sees is the same either way and neither can drift from the other. What the
+embedded host buys is that a handover is a handover: the browser sees *this* application's sessions,
+forwards and desktop, not a second vault configured again.
+
+**Lifecycle.** The host is off until something asks for it, and the shape of "off" is the point —
+no listener, no router, no runtimes, no token. `WebHost::start` binds on the first open;
+`WebHost::stop` is explicit and idempotent. The watcher is event-driven rather than polled: the
+library counts every open `/events` socket as one browser session through an RAII guard whose drop
+is the only place the count falls, and zero sessions arms a single deadline 120 seconds out. There
+is no tick — the counter's change notification is the only thing that moves the watcher, and the
+deadline re-reads the count before acting, so a tab that came back in the same instant the timer
+fired wins. The grace exists for the refresh race — a reloading tab drops its socket for a moment —
+and for the tab that was opened and never connected: a host nobody came to stops itself rather than
+keeping a listener all day. The window's destroy path stops the host with everything else that
+answers on a socket, so nothing outlives the process.
+
+The one resident cost when the host has never run is the terminal event tap's channel buffer, which
+exists from start-up because the desktop's own pump is born holding it — one allocation of
+sixty-four slots. While the host *is* serving, each core event is copied once for the second
+consumer; that copy is the unavoidable minimum for an event type that was not `Clone` until the
+host needed it (`crates/sevenshell-session/src/lib.rs:32,41`).
+
+**Security.** Three properties hold together, and none of them is enough alone:
+
+1. **Loopback only.** The listener binds `127.0.0.1`, never a routable address. A busy preferred
+   port (4225) falls back to an ephemeral one rather than failing the open.
+2. **A token per application run,** minted the first time the host starts and kept across restarts
+   so a tab from before an idle stop can re-authenticate without a new URL. Comparison is
+   constant-time (`mcp::auth::tokens_match`). A request without it is a 401 — `/invoke`, the event
+   socket, `/upload` and `/download` all go through the same predicate. The static page itself is
+   deliberately not behind the token: the prompt lives in the page, the gate is on the API.
+3. **The token travels in the fragment.** The URL is
+   `http://127.0.0.1:<port>/#token=…&open=desktop:<id>`. A fragment is read by the page out of
+   `location.hash` and is never sent to the server, never lands in the address bar's query string
+   and never rides a `Referer`. The page then immediately rewrites the URL without it
+   (`lib/hosted/handover.ts` consumes the fragment once and leaves `pathname + search`), so the
+   token is out of the address bar as soon as it has a reader. Calls made from the page carry the
+   token in an `Authorization: Bearer` header; the event socket's handshake keeps its query channel,
+   which is the shape it has always had.
+
+**The desktop red line, and where it stops.** Closing a window closes its connection: that is the
+desktop's rule and it is unchanged. A browser tab closing is not that. It only ends the handover —
+the connection keeps running under the stub card in the application, which can hand out the URL
+again or take the desktop back. The two are deliberately different acts, and the interface says so
+rather than leaving somebody to guess whether closing a tab killed their session.
+
+**A known gap, stated plainly.** The MCP listener refuses a request whose `Host` header does not
+name `127.0.0.1` (`src-tauri/src/mcp/auth.rs:88 host_is_loopback`, which is what closes the DNS
+rebinding door), and it refuses a non-JSON `Content-Type` on writes. The web host has **not**
+inherited either check: there is no `Host` or `Origin` middleware on its router. What holds today
+is the bind address, the token and the fragment, and the token is what actually carries the weight —
+a rebinding attack that reaches the listener still has no token. It is still a gap rather than a
+design decision, and it is recorded as one: the check is cheap, it belongs in the router beside the
+existing layers, and a page that could read `index.html` from a rebound origin would learn the
+shape of the API even without a token.
+
+Static assets come from where the build put them: release builds ship the built interface as Tauri
+bundle resources and resolve through `resource_dir`, development builds fall back to
+`apps/desktop/dist`, and `SEVENSHELL_WEB_STATIC` overrides both — the same variable the standalone
+binary answers. Compression is a gap of its own: the `compression-gzip` feature is enabled on the
+crate's `tower-http` dependency but no `CompressionLayer` is on the router, so the interface is
+served uncompressed.
 
 ## Opening a session
 
