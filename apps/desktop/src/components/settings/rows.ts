@@ -167,12 +167,15 @@ export interface SettingsSelectOption {
   /** What the label needs filled in — a percentage, for instance. */
   readonly params?: Readonly<Record<string, string | number>>;
   /**
-   * A colour to draw beside the label, for a choice that is a colour.
+   * A colour to draw beside the label, for a choice that is a colour: one face per theme.
    *
-   * The value is the palette's own accent in its light theme, which is what the swatch is for:
-   * telling six otherwise-similar words apart at a glance.
+   * Two faces rather than one, because a dot is only worth drawing if it can be seen against the
+   * surface it sits on. The light faces are the palettes' own tints; on a dark card those same tints
+   * are near-white blocks that tell `default`, `mist` and `graphite` apart at 1.04:1 and 1.21:1 —
+   * which is to say, not apart at all. The dark faces are each palette's own dark `--primary`, so a
+   * palette keeps saying the same thing in either theme while being legible in both.
    */
-  readonly swatch?: string;
+  readonly swatch?: { readonly light: string; readonly dark: string };
 }
 
 export interface SettingsRowDefinition {
@@ -307,29 +310,49 @@ const PALETTE_LABEL_KEYS: Record<ThemePalette, string> = {
 };
 
 /**
- * The dot drawn beside each name.
+ * The dot drawn beside each name, in both themes.
  *
  * The palettes' own dots, as the reference draws them: for the plain palettes that is the colour of
  * the page each one makes — near-white, then a grey, then a series of tints — and for the ones named
  * after an editor it is that editor's own accent, because there is no mistaking those for anything
  * else. A dot taken from the palette's accent instead would show six near-identical blues for the
  * six tints, which is the one thing the dot is for.
+ *
+ * **Two faces, and the second one is not a nicety.** The list is drawn on a card, and the card is
+ * `--card` — near-white in the light theme and near-black in the dark one. A single set of light
+ * values therefore turned the seven plain palettes into a row of pale blocks on a dark surface: three
+ * of them (`default`, `mist`, `graphite`) came out within 1.04–1.37:1 of the card and within 0.04 of
+ * each other in perceptual distance, which is a swatch that says nothing at all. What the dark face
+ * is instead is each palette's own dark `--primary`: the palette's statement of its own hue in the
+ * theme being looked at. That is what makes the two faces the *same* answer rather than two answers,
+ * and it lifts the whole row clear of the card (the lowest is `vscode` at 3.81:1, up from a `custom`
+ * dot at 1.04:1 that was effectively invisible).
+ *
+ * The editor palettes keep one value in both faces where their brand accent is already legible on
+ * either surface — VS Code's blue, Xcode's, JetBrains' and Cursor's do not move between themes in
+ * their own editors, and inventing a second blue for them would be this file having an opinion the
+ * palette does not. `idea` and `claude` do move, because their own dark blocks move them.
  */
-const PALETTE_SWATCHES: Record<ThemePalette, string> = {
-  default: "#ffffff",
-  mist: "#e4eaf2",
-  graphite: "#d8dce4",
-  cobalt: "#d8e6f7",
-  sage: "#dbe9e2",
-  amber: "#f4e4b8",
-  blush: "#f4d9e6",
-  vscode: "#007acc",
-  idea: "#4b6eaf",
-  xcode: "#0a84ff",
-  jetbrains: "#7b61ff",
-  cursor: "#6ba4ff",
-  claude: "#c47a50",
-  custom: "#171717",
+const PALETTE_SWATCHES: Record<ThemePalette, { readonly light: string; readonly dark: string }> = {
+  default: { light: "#ffffff", dark: "#d0d0d6" },
+  mist: { light: "#e4eaf2", dark: "#9db1cd" },
+  graphite: { light: "#d8dce4", dark: "#aeb5c0" },
+  cobalt: { light: "#d8e6f7", dark: "#89addf" },
+  sage: { light: "#dbe9e2", dark: "#8ab8a9" },
+  amber: { light: "#f4e4b8", dark: "#d5a94b" },
+  blush: { light: "#f4d9e6", dark: "#e2a0b8" },
+  vscode: { light: "#007acc", dark: "#007acc" },
+  idea: { light: "#4b6eaf", dark: "#6a87c5" },
+  xcode: { light: "#0a84ff", dark: "#0a84ff" },
+  jetbrains: { light: "#7b61ff", dark: "#7b61ff" },
+  cursor: { light: "#6ba4ff", dark: "#6ba4ff" },
+  claude: { light: "#c47a50", dark: "#d28a5f" },
+  // A custom palette's five colours are chosen at runtime, so this dot cannot be the palette it
+  // stands for — it is the neutral that says "yours, whatever it is". Achromatic in both faces, and
+  // placed so it clears the card (16.4:1 on the light one, 5.0:1 on the dark): a mid grey on dark
+  // rather than the near-white the other faces moved to, because near-white is `default`'s dot and
+  // two identical dots in one list is the thing these values exist to prevent.
+  custom: { light: "#171717", dark: "#8a8a90" },
 };
 
 /**

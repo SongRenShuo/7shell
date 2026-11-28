@@ -283,6 +283,62 @@ describe("the option under the pointer", () => {
 });
 
 /**
+ * The dot, in both themes.
+ *
+ * A swatch arrives as two faces and the component does not choose between them: it writes both onto
+ * the dot and the stylesheet's `dark` variant picks. That is deliberate — the answer depends on a
+ * class on the document, which is CSS's to know rather than a list component's — but it means the
+ * dot is correct only if both properties survive onto the element and both classes that read them
+ * are there. A test document applies no stylesheet, so what is asserted here is the mechanism.
+ */
+describe("the dot beside a colour", () => {
+  const SWATCHED: SelectOption[] = [
+    { value: "white", label: "White", swatch: { light: "#ffffff", dark: "#d0d0d6" } },
+    { value: "mist", label: "Mist grey", swatch: { light: "#e4eaf2", dark: "#9db1cd" } },
+    { value: "plain", label: "No colour" },
+  ];
+
+  /** The dots, found by the property they carry rather than by a class the stylesheet owns. */
+  function dots(): HTMLElement[] {
+    return [...document.querySelectorAll<HTMLElement>("[style*='--swatch-light']")];
+  }
+
+  it("carries both faces, and the classes that pick between them", async () => {
+    mount(SWATCHED, "white");
+    await settle();
+    await open();
+
+    const drawn = dots();
+    // Three: one on the trigger for the chosen value and one per swatched option. The third option
+    // is a word and has none.
+    expect(drawn.length, "the trigger and two options carry a dot").toBe(3);
+
+    for (const dot of drawn) {
+      expect(dot.style.getPropertyValue("--swatch-light"), "the light face").not.toBe("");
+      expect(dot.style.getPropertyValue("--swatch-dark"), "the dark face").not.toBe("");
+      // The light face paints by default and the dark one is behind the variant, so both classes
+      // have to be in the list — one of them alone is a dot that is wrong in one of the two themes.
+      expect(dot.className, "the dot paints the light face by default").toContain("bg-[var(--swatch-light)]");
+      expect(dot.className, "and the dark face under .dark").toContain("dark:bg-[var(--swatch-dark)]");
+    }
+
+    const white = drawn.find((dot) => dot.style.getPropertyValue("--swatch-light") === "#ffffff");
+    expect(white?.style.getPropertyValue("--swatch-dark"), "the white palette has a dark face of its own").toBe(
+      "#d0d0d6",
+    );
+  });
+
+  it("draws no dot for an option that is not a colour", async () => {
+    mount(SWATCHED, "plain");
+    await settle();
+    await open();
+
+    // Two options carry one each; the third is a word and nothing else.
+    expect(dots().length).toBe(2);
+  });
+});
+
+/**
  * The one thing that would undo all of the above: somebody reaching for the platform control again
  * because it is one line shorter. The interface has one dropdown, and this is it.
  */

@@ -112,12 +112,14 @@ export const DEFAULT_UI_SCALE = 100;
  *
  * The same stack the stylesheet declares for `--font-sans`, and written out again here because the
  * setting has to be able to *show* what "the default" is: a picker whose first entry is a name it
- * cannot print is a picker with an empty row in it.
+ * cannot print is a picker with an empty row in it. It is also written onto the document at startup
+ * (see `applyFonts`), so this is the string the window is actually drawn with rather than a display
+ * copy — which is why its CJK fallbacks have to be here as well as in the stylesheet.
  */
-export const DEFAULT_UI_FONT = `Inter, "Segoe UI", system-ui, sans-serif`;
+export const DEFAULT_UI_FONT = `Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif`;
 
 /** The same for the terminal, matching the stylesheet's `--font-mono`. */
-export const DEFAULT_TERMINAL_FONT = `"JetBrains Mono", Consolas, ui-monospace, monospace`;
+export const DEFAULT_TERMINAL_FONT = `"JetBrains Mono", Consolas, ui-monospace, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace`;
 
 /**
  * The interface as the operating system would draw it, which is what somebody who wants this window

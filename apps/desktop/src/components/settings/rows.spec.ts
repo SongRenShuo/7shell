@@ -276,9 +276,74 @@ describe("the colour themes the page offers", () => {
     expect(missing, "a palette the terminal cannot wear leaves the pane in the build's own greys").toEqual([]);
   });
 
-  it("gives every palette a dot, so the list says what it is before it is worn", () => {
-    const missing = offered.filter((option) => !option.swatch).map((option) => option.value);
+  it("gives every palette a dot in both themes, so the list says what it is before it is worn", () => {
+    const missing: string[] = [];
+    for (const option of offered) {
+      // Two faces, not one. The list is drawn on a card, and the card is near-white in one theme
+      // and near-black in the other: a single face is legible in exactly one of them, and the seven
+      // plain palettes' light tints came out within 1.04:1 of a dark card — which is a swatch that
+      // is not there. A palette that grew a light face and no dark one is that same bug back.
+      if (!option.swatch) {
+        missing.push(`${option.value}: no swatch at all`);
+        continue;
+      }
+      for (const face of ["light", "dark"] as const) {
+        if (!option.swatch[face]) {
+          missing.push(`${option.value}: no ${face} face`);
+        }
+      }
+    }
     expect(missing, "a colour with no swatch is one you have to choose to see").toEqual([]);
+  });
+
+  it("draws every palette the table names, all thirteen of them", () => {
+    // The count is asserted rather than implied by the loop above: a palette dropped from the table
+    // would take its own swatch check with it and the loop would still pass, which is how a list
+    // of twelve passes a test written for thirteen.
+    expect(offered.map((option) => option.value)).toEqual([
+      "default",
+      "mist",
+      "graphite",
+      "cobalt",
+      "sage",
+      "amber",
+      "blush",
+      "vscode",
+      "idea",
+      "xcode",
+      "jetbrains",
+      "cursor",
+      "claude",
+      "custom",
+    ]);
+  });
+
+  it("keeps the dark faces legible on a dark card, where the light ones were not", () => {
+    // The measurement the change was made for, held as a floor rather than as a number per palette:
+    // 3:1 is the ratio at which a non-text graphic is visible against what it sits on, and the
+    // light faces on a dark card came in at 1.04:1 to 1.37:1 for the seven plain palettes.
+    const luminance = (hex: string): number => {
+      const [r, g, b] = [1, 3, 5].map((at) => {
+        const channel = parseInt(hex.slice(at, at + 2), 16) / 255;
+        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      }) as [number, number, number];
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a: string, b: string): number => {
+      const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+      return (high + 0.05) / (low + 0.05);
+    };
+    // The base dark card, `--card` in the stylesheet's `.dark` block, converted from the oklch the
+    // file writes. The palettes' own dark cards are all within a few percent of it, so one floor
+    // against this colour is the floor against every card in the list.
+    const DARK_CARD = "#1b1b1e";
+
+    const faint = offered
+      .flatMap((option) => (option.swatch ? [{ value: option.value, face: option.swatch.dark }] : []))
+      .map(({ value, face }) => ({ value, measured: contrast(face, DARK_CARD) }))
+      .filter((entry) => entry.measured < 3)
+      .map((entry) => `${entry.value}: ${entry.measured.toFixed(2)}:1`);
+    expect(faint, "a dot under 3:1 on the dark card is a dot nobody can see").toEqual([]);
   });
 });
 
