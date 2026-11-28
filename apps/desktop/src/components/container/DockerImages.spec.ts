@@ -19,6 +19,13 @@ vi.mock("@/lib/backend/tauri", () => ({
   containerNamespaces: vi.fn(async () => []),
   containerImageRemove: vi.fn(async () => {}),
   containerImagePull: vi.fn(async () => "pull-1"),
+  containerImagePush: vi.fn(async () => "push-1"),
+  containerImageTag: vi.fn(async () => {}),
+  containerImagePrune: vi.fn(async () => {}),
+  containerImageLoad: vi.fn(async () => "Loaded image: nginx:latest"),
+  containerRegistryLogin: vi.fn(async () => {}),
+  containerStreamStop: vi.fn(async () => {}),
+  systemDf: vi.fn(async () => []),
   onContainerStreamLine: vi.fn(async () => () => {}),
   onContainerStreamEnd: vi.fn(async () => () => {}),
   dockerInfo: vi.fn(async () => ({ mirrors: ["https://docker.gmssh.com/"] })),
@@ -35,7 +42,19 @@ import { useContextMenu } from "@/composables/useContextMenu";
 import { useContainerStore } from "@/stores/container";
 import { useNotificationsStore } from "@/stores/notifications";
 import { i18n } from "@/i18n";
-import { containerImagePull, containerImageRemove, dockerInfo, imageRemoteDigest } from "@/lib/backend/tauri";
+import {
+  containerImageLoad,
+  containerImagePrune,
+  containerImagePull,
+  containerImagePush,
+  containerImageRemove,
+  containerImageTag,
+  containerRegistryLogin,
+  dockerInfo,
+  imageRemoteDigest,
+  systemDf,
+} from "@/lib/backend/tauri";
+import type { ContainerDiskUsage } from "@/types/container";
 import type { ContainerSession } from "@/stores/container";
 import type { ContainerTab } from "@/stores/terminals";
 import type { ContainerImageRemoteDigest } from "@/types/container";
@@ -44,6 +63,12 @@ const pullMock = vi.mocked(containerImagePull);
 const removeMock = vi.mocked(containerImageRemove);
 const remoteDigestMock = vi.mocked(imageRemoteDigest);
 const dockerInfoMock = vi.mocked(dockerInfo);
+const pushMock = vi.mocked(containerImagePush);
+const tagMock = vi.mocked(containerImageTag);
+const pruneMock = vi.mocked(containerImagePrune);
+const loadMock = vi.mocked(containerImageLoad);
+const loginMock = vi.mocked(containerRegistryLogin);
+const dfMock = vi.mocked(systemDf);
 
 let app: App | undefined;
 let host: HTMLDivElement | undefined;
@@ -138,13 +163,50 @@ function rows(): HTMLTableRowElement[] {
   return [...(host?.querySelectorAll<HTMLTableRowElement>("tbody tr") ?? [])];
 }
 
+/** The row's own more-actions button. Named rather than "the first button": the row grew a push
+ * button beside it, and a positional lookup would quietly press the wrong one. */
+function rowMenuButton(reference: string): HTMLElement {
+  const row = rows().find((entry) => entry.textContent?.includes(reference));
+  const button = row?.querySelector<HTMLElement>("[data-docker-image-menu]");
+  if (!button) {
+    throw new Error(`the ${reference} row has no menu button`);
+  }
+  return button;
+}
+
+/** The row's inline push button, which opens the same transfer dialog the menu does. */
+function rowPushButton(reference: string): HTMLElement | null {
+  const row = rows().find((entry) => entry.textContent?.includes(reference));
+  return row?.querySelector<HTMLElement>("[data-docker-image-push]") ?? null;
+}
+
 beforeEach(() => {
   pullMock.mockClear();
   removeMock.mockClear();
   remoteDigestMock.mockClear();
   dockerInfoMock.mockClear();
+  pushMock.mockClear();
+  tagMock.mockClear();
+  pruneMock.mockClear();
+  loadMock.mockClear();
+  loginMock.mockClear();
+  dfMock.mockClear();
   pullMock.mockResolvedValue("pull-1");
   removeMock.mockResolvedValue(undefined);
+  pushMock.mockResolvedValue("push-1");
+  tagMock.mockResolvedValue(undefined);
+  pruneMock.mockResolvedValue(undefined);
+  loadMock.mockResolvedValue("Loaded image: nginx:latest");
+  loginMock.mockResolvedValue(undefined);
+  // The engine's own disk reading: the image tier is the one a prune takes, and its number is
+  // what the confirmation must quote.
+  const usage: ContainerDiskUsage[] = [
+    { kind: "images", count: 3, size: 3_000_000_000, reclaimable: 1_634_000_000 },
+    { kind: "containers", count: 1, size: 100_000_000, reclaimable: 0 },
+    { kind: "volumes", count: 0, size: 0, reclaimable: 0 },
+    { kind: "buildCache", count: 0, size: 0, reclaimable: 0 },
+  ];
+  dfMock.mockResolvedValue(usage);
   remoteDigestMock.mockImplementation(async (_connectionId: string, image: string) => ({
     reference: image,
     remoteDigest: "sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4",
@@ -185,10 +247,7 @@ describe("the image list", () => {
     await mount();
     const menu = useContextMenu();
 
-    const more = rows()
-      .find((row) => row.textContent?.includes("redis:7"))
-      ?.querySelector("button");
-    more?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    rowMenuButton("redis:7").dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
 
     expect(menu.visible.value, "the row's menu is open").toBe(true);
@@ -272,10 +331,7 @@ describe("the pull dialog", () => {
 /** Opens the redis row's menu and runs the entry the test names. */
 async function runMenuEntry(id: string): Promise<void> {
   const menu = useContextMenu();
-  const more = rows()
-    .find((row) => row.textContent?.includes("redis:7"))
-    ?.querySelector("button");
-  more?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  rowMenuButton("redis:7").dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await nextTick();
   const entry = menu.entries.value.find((item) => item.kind === "action" && item.id === id);
   if (entry === undefined || entry.kind !== "action") {
@@ -453,10 +509,7 @@ describe("the update flow", () => {
     };
     await nextTick();
     const menu = useContextMenu();
-    const more = rows()
-      .find((row) => row.textContent?.includes("redis:7"))
-      ?.querySelector("button");
-    more?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    rowMenuButton("redis:7").dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
     const ids = menu.entries.value.map((entry) => (entry.kind === "action" ? entry.id : ""));
     expect(ids).not.toContain("checkUpdate");
@@ -587,5 +640,210 @@ describe("the full check", () => {
     await vi.waitFor(() => expect(remoteDigestMock).toHaveBeenCalledTimes(4));
     await vi.waitFor(() => expect(checkAllLabel()).toBe("Check for updates"));
     expect(imageNotices()).toHaveLength(2);
+  });
+});
+
+// -- the write verbs ---------------------------------------------------------------
+
+/** The dialog a label opened, found in the body the portal draws it in. */
+function bodyButton(label: string): HTMLElement | null {
+  return (
+    [...document.querySelectorAll<HTMLElement>("button")].find((entry) => entry.textContent?.trim() === label) ?? null
+  );
+}
+
+/**
+ * The confirmation's own text.
+ *
+ * Read from the dialog rather than the whole body, and from the dialog rather than by pressing
+ * "the button with the prune's words": the toolbar's prune button wears the same label, so a body-
+ * wide search would find the one that opens the question instead of the one that answers it.
+ */
+function confirmDialog(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[role="dialog"]');
+}
+
+function confirmDialogText(): string {
+  return confirmDialog()?.textContent ?? "";
+}
+
+/** Presses the confirm dialog's own dangerous button — the last one in its footer. */
+function pressConfirm(): void {
+  const dialog = confirmDialog();
+  const buttons = [...(dialog?.querySelectorAll<HTMLElement>("footer button") ?? [])];
+  buttons[buttons.length - 1]?.click();
+}
+
+describe("the page's writes", () => {
+  it("offers the load and the registry sign-in on the toolbar, and both are reachable", async () => {
+    await mount();
+
+    const load = document.querySelector<HTMLElement>("[data-docker-images-load]");
+    const login = document.querySelector<HTMLElement>("[data-docker-images-login]");
+    expect(load, "the archive import is on the toolbar").not.toBeNull();
+    expect(login, "the registry sign-in is on the toolbar").not.toBeNull();
+    expect(load?.textContent).toContain("Load image");
+    expect(login?.textContent).toContain("Registry sign-in");
+  });
+
+  it("loads an archive the host picked, and says so in a receipt", async () => {
+    await mount();
+
+    document.querySelector<HTMLElement>("[data-docker-images-load]")?.click();
+    await vi.waitFor(() => expect(loadMock).toHaveBeenCalledWith("conn-1", "Load an image from an archive"));
+  });
+
+  it("opens the registry form from the toolbar's sign-in", async () => {
+    await mount();
+
+    document.querySelector<HTMLElement>("[data-docker-images-login]")?.click();
+    await nextTick();
+    // The dialog is portaled to the body; its own title is there, and so is its registry field
+    // (which the form offers by placeholder, not by a label of its own).
+    expect(document.body.textContent).toContain("Sign in to a registry");
+    expect(document.querySelector('input[placeholder*="registry.example.com"]')).not.toBeNull();
+    expect(document.querySelector('input[autocomplete="username"]')).not.toBeNull();
+  });
+
+  it("opens the push transfer dialog from the row's own button", async () => {
+    await mount();
+
+    const push = rowPushButton("redis:7");
+    expect(push, "the row carries a push button").not.toBeNull();
+    push?.click();
+    await nextTick();
+
+    // The transfer dialog's title is the push's, and its one field is seeded with the row's
+    // reference — the push placeholder is the full repository path, which is how the field is found.
+    expect(document.body.textContent).toContain("Push an image");
+    const field = document.querySelector<HTMLInputElement>('input[placeholder*="registry.example.com/repo"]');
+    expect(field?.value).toBe("redis:7");
+  });
+
+  it("starts a push from the transfer dialog, as a task rather than a dialog that waits", async () => {
+    const withSession = await mount();
+
+    rowPushButton("redis:7")?.click();
+    await nextTick();
+    bodyButton("Push")?.click();
+    await vi.waitFor(() => expect(pushMock).toHaveBeenCalledWith("conn-1", { image: "redis:7" }));
+    await vi.waitFor(() =>
+      expect(withSession.tasks.some((task) => task.kind === "push" && task.image === "redis:7")).toBe(true),
+    );
+  });
+
+  it("opens the push from the row's menu too, the way the flat view does", async () => {
+    await mount();
+    const menu = useContextMenu();
+
+    rowMenuButton("redis:7").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const push = menu.entries.value.find((entry) => entry.kind === "action" && entry.id === "push");
+    expect(push, "the menu offers the push").toBeDefined();
+    if (push === undefined || push.kind !== "action") {
+      throw new Error("the menu has no push action");
+    }
+    await push.run();
+    await nextTick();
+    expect(document.body.textContent).toContain("Push an image");
+    menu.closeMenu();
+  });
+
+  it("refuses a reference Docker would refuse, before the engine is asked", async () => {
+    await mount();
+    const menu = useContextMenu();
+
+    rowMenuButton("redis:7").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const tag = menu.entries.value.find((entry) => entry.kind === "action" && entry.id === "tag");
+    if (tag === undefined || tag.kind !== "action") {
+      throw new Error("the menu has no tag action");
+    }
+    await tag.run();
+    menu.closeMenu();
+    await nextTick();
+
+    const field = document.querySelector<HTMLInputElement>("[data-docker-image-tag-field]");
+    if (!field) {
+      throw new Error("the tag form has no field");
+    }
+    expect(field.value, "the form starts on the reference the image already has").toBe("redis:7");
+    field.value = "redis:.bad";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    document.querySelector<HTMLElement>("[data-docker-image-tag-submit]")?.click();
+    await vi.waitFor(() => expect(document.querySelector("[data-docker-image-tag-problem]")).not.toBeNull());
+    expect(document.querySelector("[data-docker-image-tag-problem]")?.textContent).toContain(
+      "not a reference Docker would accept",
+    );
+    expect(tagMock, "the engine is never asked about a reference it would refuse").not.toHaveBeenCalled();
+  });
+
+  it("sends a valid reference to the tag verb, and closes the form", async () => {
+    await mount();
+    const menu = useContextMenu();
+
+    rowMenuButton("redis:7").dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const tag = menu.entries.value.find((entry) => entry.kind === "action" && entry.id === "tag");
+    if (tag === undefined || tag.kind !== "action") {
+      throw new Error("the menu has no tag action");
+    }
+    await tag.run();
+    menu.closeMenu();
+    await nextTick();
+
+    const field = document.querySelector<HTMLInputElement>("[data-docker-image-tag-field]");
+    if (!field) {
+      throw new Error("the tag form has no field");
+    }
+    field.value = "redis:7-staging";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    document.querySelector<HTMLElement>("[data-docker-image-tag-submit]")?.click();
+    await vi.waitFor(() => expect(tagMock).toHaveBeenCalledWith("conn-1", "redis:7", "redis:7-staging"));
+    await vi.waitFor(() => expect(document.querySelector("[data-docker-image-tag-field]")).toBeNull());
+  });
+
+  it("asks before pruning, and the question quotes the bytes the engine reported", async () => {
+    await mount();
+
+    document.querySelector<HTMLElement>("[data-docker-images-prune]")?.click();
+    await vi.waitFor(() => expect(dfMock).toHaveBeenCalledWith("conn-1"));
+    // The reading is quoted, and nothing has been pruned yet.
+    await vi.waitFor(() => expect(confirmDialogText()).toContain("1.6 GB"));
+    expect(pruneMock).not.toHaveBeenCalled();
+  });
+
+  it("prunes only after the confirmation, and the acknowledged flag is its answer", async () => {
+    await mount();
+
+    document.querySelector<HTMLElement>("[data-docker-images-prune]")?.click();
+    await vi.waitFor(() => expect(confirmDialogText()).toContain("1.6 GB"));
+
+    pressConfirm();
+    await vi.waitFor(() => expect(pruneMock).toHaveBeenCalledWith("conn-1", true));
+  });
+
+  it("says what a prune takes without a number when the reading was refused", async () => {
+    dfMock.mockRejectedValue({ code: "SYSTEM-DF-UNAVAILABLE" });
+    await mount();
+
+    document.querySelector<HTMLElement>("[data-docker-images-prune]")?.click();
+    await vi.waitFor(() => expect(confirmDialogText()).toContain("Every image not used by a container is deleted"));
+    // The plain sentence, and no invented zero in it.
+    expect(confirmDialogText()).not.toContain("0 B");
+    expect(confirmDialogText()).not.toContain("could give back");
+  });
+
+  it("hides the archive import on a runtime that cannot read one", async () => {
+    const withSession = await mount();
+    // nerdctl is deliberately left out of `supportsImageLoad`: it was never verified.
+    (withSession as { runtime: string }).runtime = "nerdctl";
+    await nextTick();
+
+    expect(document.querySelector("[data-docker-images-load]")).toBeNull();
+    // The registry sign-in stays: it is every runtime's verb.
+    expect(document.querySelector("[data-docker-images-login]")).not.toBeNull();
   });
 });

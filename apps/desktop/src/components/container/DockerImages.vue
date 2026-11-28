@@ -21,8 +21,16 @@
  * notification centre, because the sweep is usually started and then left alone. An engine whose
  * command line cannot answer the question offers the manual pull only; the check is the one thing
  * the capability bit trims.
+ *
+ * The write verbs are the application-level image view's own, drawn in this window's toolbar and
+ * row menu rather than in a second implementation: a push is the same transfer dialog the flat view
+ * opens, a tag is the same form with the same grammar, loading an archive is the same native dialog
+ * and toast, signing in to a registry is the same form, and the prune is the same `image prune`
+ * behind the same gate. The prune's confirmation quotes the bytes the engine itself says the prune
+ * would give back — read first, so the question carries a number rather than a promise — and falls
+ * back to the plain sentence when that reading was refused.
  */
-import { Ellipsis, RotateCw } from "@lucide/vue";
+import { ArrowUpFromLine, Ellipsis, LogIn, PackagePlus, RotateCw, Tag } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -31,6 +39,7 @@ import WbButton from "@/components/ui/WbButton.vue";
 import WbEmpty from "@/components/ui/WbEmpty.vue";
 import WbTag, { type WbTagTone } from "@/components/ui/WbTag.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
+import { useToast } from "@/composables/useToast";
 import { describeShellError } from "@/i18n/errors";
 import { asShellError } from "@/lib/backend/errors";
 import { backend } from "@/lib/backend/api";
@@ -42,19 +51,25 @@ import {
   type ContainerSession,
   filterImages,
   imageRef,
+  loadedImages,
   matchesImage,
   relatedContainers,
+  supportsImageLoad,
+  supportsTag,
   useContainerStore,
 } from "@/stores/container";
 import { useNotificationsStore } from "@/stores/notifications";
 import type { ContainerTab } from "@/stores/terminals";
-import type { ContainerImage } from "@/types/container";
+import type { ContainerImage, ContainerImageTransfer } from "@/types/container";
 
+import { formatBytes } from "./cleanup";
 import ContainerDialog from "./ContainerDialog.vue";
 import ImageTaskPanel from "./ImageTaskPanel.vue";
+import ImageTransferDialog from "./ImageTransferDialog.vue";
 import ImageUpdateDialog from "./ImageUpdateDialog.vue";
 import RegistryCard from "./RegistryCard.vue";
-import { imageReference, isValidImageName, isValidImageTag } from "./imageTags";
+import RegistryLoginDialog from "./RegistryLoginDialog.vue";
+import { imageReference, isValidImageName, isValidImageReference, isValidImageTag } from "./imageTags";
 
 const props = defineProps<{ tab: ContainerTab; session: ContainerSession }>();
 
@@ -325,19 +340,214 @@ async function confirmUpdate(): Promise<void> {
   }
 }
 
+// -- push and tagging ------------------------------------------------------------
+
+const transferOpen = ref(false);
+const transferMode = ref<"pull" | "push">("pull");
+const transferImage = ref("");
+
+function openTransfer(mode: "pull" | "push", image = ""): void {
+  transferMode.value = mode;
+  transferImage.value = image;
+  transferOpen.value = true;
+}
+
+/**
+ * Hands one transfer to the task panel.
+ *
+ * The dialog does not wait for it: a push is minutes long, the panel below is where every transfer
+ * of this workspace lives, and the dialog's job ended when it was answered.
+ */
+function startTransfer(request: ContainerImageTransfer): void {
+  const starting =
+    transferMode.value === "pull"
+      ? containers.pullImage(props.tab.id, request)
+      : containers.pushImage(props.tab.id, request);
+  // The task panel owns the outcome from here; a refusal to start is drawn on its row.
+  void starting;
+}
+
+const tagging = ref<ContainerImage | null>(null);
+const tagText = ref("");
+const tagProblem = ref<string | null>(null);
+const tagBusy = ref(false);
+
+/** Opens the tag form on the reference the image already has, the way the flat view seeds it. */
+function startTag(image: ContainerImage): void {
+  tagging.value = image;
+  tagText.value = imageRef(image);
+  tagProblem.value = null;
+}
+
+/**
+ * Applies the typed reference.
+ *
+ * The value is a whole reference — repository and tag — because that is what `docker tag` takes and
+ * what the flat view asks for. The tag half is held to Docker's grammar here as well as in the
+ * engine, so a reference the engine would refuse is caught before the call rather than as its
+ * refusal. An empty field is its own sentence: it is not a syntax error, it is a missing answer.
+ */
+async function submitTag(): Promise<void> {
+  const target = tagging.value;
+  const value = tagText.value.trim();
+  if (!target || tagBusy.value) {
+    return;
+  }
+  if (value === "") {
+    tagProblem.value = t("container.image.tagRequired");
+    return;
+  }
+  if (!isValidImageReference(value)) {
+    tagProblem.value = t("container.image.tagInvalid");
+    return;
+  }
+  tagBusy.value = true;
+  try {
+    await containers.tagImage(props.tab.id, imageRef(target), value);
+    tagging.value = null;
+  } catch (error) {
+    tagProblem.value = describeShellError(translate, asShellError(error, "container_image_tag")).message;
+  } finally {
+    tagBusy.value = false;
+  }
+}
+
+function closeTag(): void {
+  tagging.value = null;
+}
+
+// -- loading an archive ----------------------------------------------------------
+
+const loadingArchive = ref(false);
+const { toast } = useToast();
+
+/**
+ * Asks the host for an archive and waits for the runtime to take it.
+ *
+ * A dismissal changes nothing, so it says nothing, and a refusal is not repeated here: the store
+ * kept the envelope and the pane's banner is where it is shown. What this owns is the button, held
+ * down while a large archive is being read, and the receipt — a load otherwise leaves no trace on
+ * this page except the row that appears.
+ */
+async function loadArchive(): Promise<void> {
+  if (loadingArchive.value) {
+    return;
+  }
+  loadingArchive.value = true;
+  try {
+    const loaded = await containers.loadImage(props.tab.id, t("container.image.loadTitle"));
+    if (loaded === null) {
+      return;
+    }
+    const names = loadedImages(loaded);
+    toast(
+      names.length > 0 ? t("container.image.loaded", { name: names.join(", ") }) : t("container.image.loadedUnnamed"),
+      "result",
+    );
+  } catch {
+    // The store kept the envelope; the pane's banner is where it is shown.
+  } finally {
+    loadingArchive.value = false;
+  }
+}
+
+// -- registry sign-in ------------------------------------------------------------
+
+const loginOpen = ref(false);
+
+// -- pruning ---------------------------------------------------------------------
+
+const pruning = ref(false);
+const pruneBusy = ref(false);
+/**
+ * What the engine says an image prune would give back, in bytes, read before the question is asked.
+ *
+ * `null` means the reading did not arrive — the engine has no `system df`, or it refused — and the
+ * confirmation then says what a prune takes without quoting a number rather than quoting a zero.
+ */
+const pruneReclaimable = ref<number | null>(null);
+
+function usageReclaimable(answer: readonly { kind: string; reclaimable: number }[]): number | null {
+  const images = answer.find((row) => row.kind === "images");
+  return images === undefined ? null : images.reclaimable;
+}
+
+/**
+ * Reads the engine's own number and then asks.
+ *
+ * The read is what makes the question honest: a prune whose result nobody can size is a prune
+ * somebody guesses at. A refused reading does not block the question — the prune itself is the
+ * engine's and its answer is final — it only takes the number out of the sentence.
+ */
+async function openPrune(): Promise<void> {
+  const connectionId = props.session.connectionId;
+  if (connectionId === null) {
+    return;
+  }
+  pruneReclaimable.value = null;
+  try {
+    pruneReclaimable.value = usageReclaimable(await backend.dockerCleanup.df(connectionId));
+  } catch {
+    // No reading, no number: the confirmation keeps its plain sentence.
+  }
+  pruning.value = true;
+}
+
+/** The confirmation's consequence, with the engine's number in it when there was one. */
+const pruneMessage = computed(() =>
+  pruneReclaimable.value === null || pruneReclaimable.value <= 0
+    ? t("container.image.pruneMessage")
+    : t("container.image.pruneMessageBytes", { size: formatBytes(pruneReclaimable.value) }),
+);
+
+async function confirmPrune(): Promise<void> {
+  if (pruneBusy.value) {
+    return;
+  }
+  pruning.value = false;
+  pruneBusy.value = true;
+  try {
+    await containers.pruneImages(props.tab.id);
+  } catch {
+    // A failed prune leaves the list as it was and the banner says why.
+  } finally {
+    pruneBusy.value = false;
+  }
+}
+
 // -- the row menu and removal ----------------------------------------------------
 
 const removing = ref<ContainerImage | null>(null);
 
 function openRowMenu(event: MouseEvent, image: ContainerImage): void {
+  const reference = imageRef(image);
   const entries: MenuEntry[] = [
     {
       kind: "action",
       id: "related",
       labelKey: "container.desktop.images.showRelated",
-      run: () => emit("view-related", imageRef(image)),
+      run: () => emit("view-related", reference),
     },
   ];
+  // Tagging names a second reference for an image that already has one; a runtime without the verb
+  // is not offered it, which is the flat view's own gate.
+  if (supportsTag(props.session.runtime)) {
+    entries.push({
+      kind: "action",
+      id: "tag",
+      labelKey: "container.images.tag",
+      icon: Tag,
+      params: { name: reference },
+      run: () => startTag(image),
+    });
+  }
+  entries.push({
+    kind: "action",
+    id: "push",
+    labelKey: "container.image.push",
+    icon: ArrowUpFromLine,
+    run: () => openTransfer("push", reference),
+  });
   if (updateOffered(image)) {
     entries.push({
       kind: "action",
@@ -347,7 +557,7 @@ function openRowMenu(event: MouseEvent, image: ContainerImage): void {
         void checkUpdate(image);
       },
     });
-    if (updateChecks.value.get(imageRef(image))?.kind === "newer") {
+    if (updateChecks.value.get(reference)?.kind === "newer") {
       entries.push({
         kind: "action",
         id: "update",
@@ -365,7 +575,7 @@ function openRowMenu(event: MouseEvent, image: ContainerImage): void {
       removing.value = image;
     },
   });
-  openMenu(event, { key: "container.image.menu", params: { name: imageRef(image) } }, entries);
+  openMenu(event, { key: "container.image.menu", params: { name: reference } }, entries);
 }
 
 async function removeImage(): Promise<void> {
@@ -385,8 +595,10 @@ async function removeImage(): Promise<void> {
 <template>
   <div class="flex min-h-0 flex-1 flex-col">
     <!-- The page head: the reference's own measure — the page's name bold, the 300px search, the
-         primary action at the far end. -->
-    <div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+         writes and the primary action at the far end. It wraps rather than clipping: this row
+         carries more verbs than the window's other pages, and an entry that fell off the edge
+         would be an entry nobody could press. -->
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
       <h2 class="shrink-0 text-lg font-bold leading-none">{{ t("container.rail.images") }}</h2>
       <input
         v-model="text"
@@ -397,6 +609,44 @@ async function removeImage(): Promise<void> {
         :aria-label="t('container.images.filter')"
       />
       <div class="min-w-0 flex-1"></div>
+      <!--
+        The page's writes, in the flat view's order: an archive in, a registry signed in to, unused
+        images pruned. Each is the same call the application-level image view makes; the words are
+        this window's own size.
+      -->
+      <button
+        v-if="supportsImageLoad(props.session.runtime)"
+        type="button"
+        data-docker-images-load
+        class="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
+        :disabled="loadingArchive"
+        :title="t('container.image.loadTitle')"
+        :aria-label="t('container.image.loadTitle')"
+        @click="loadArchive()"
+      >
+        <PackagePlus :size="11" />
+        {{ loadingArchive ? t("container.image.loading") : t("container.image.load") }}
+      </button>
+      <button
+        type="button"
+        data-docker-images-login
+        class="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] transition-colors hover:bg-accent"
+        :title="t('container.registry.title')"
+        @click="loginOpen = true"
+      >
+        <LogIn :size="11" />
+        {{ t("container.registry.short") }}
+      </button>
+      <button
+        type="button"
+        data-docker-images-prune
+        class="rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-60"
+        :disabled="pruneBusy"
+        :title="t('container.image.prune')"
+        @click="openPrune()"
+      >
+        {{ pruneBusy ? t("container.loadingActions.pruning") : t("container.image.prune") }}
+      </button>
       <!--
         The one sweep: every image the engine can question, checked a few at a time. The label
         carries the count while it runs, so progress is read where the button was, and the list
@@ -481,15 +731,32 @@ async function removeImage(): Promise<void> {
               </WbTag>
             </td>
             <td :class="TABLE.page.cell">
-              <button
-                type="button"
-                class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-[color-mix(in_srgb,var(--workbench-on-picture)_6%,transparent)] hover:text-foreground"
-                :title="t('container.image.more', { name: imageRef(image) })"
-                :aria-label="t('container.image.more', { name: imageRef(image) })"
-                @click="openRowMenu($event, image)"
-              >
-                <Ellipsis :size="12" />
-              </button>
+              <span class="flex items-center gap-0.5">
+                <!--
+                  Pushing is the one write common enough to sit on the row: it is the same transfer
+                  dialog the menu opens, one press closer.
+                -->
+                <button
+                  type="button"
+                  class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-[color-mix(in_srgb,var(--workbench-on-picture)_6%,transparent)] hover:text-foreground"
+                  :title="t('container.image.push')"
+                  :aria-label="t('container.image.push')"
+                  data-docker-image-push
+                  @click="openTransfer('push', imageRef(image))"
+                >
+                  <ArrowUpFromLine :size="12" />
+                </button>
+                <button
+                  type="button"
+                  class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-[color-mix(in_srgb,var(--workbench-on-picture)_6%,transparent)] hover:text-foreground"
+                  :title="t('container.image.more', { name: imageRef(image) })"
+                  :aria-label="t('container.image.more', { name: imageRef(image) })"
+                  data-docker-image-menu
+                  @click="openRowMenu($event, image)"
+                >
+                  <Ellipsis :size="12" />
+                </button>
+              </span>
             </td>
           </tr>
           <tr v-if="rows.length === 0">
@@ -569,6 +836,72 @@ async function removeImage(): Promise<void> {
       danger
       @confirm="removeImage()"
       @update:open="removing = null"
+    />
+
+    <!--
+      The prune's own gate. `docker image prune` takes every image no container uses, and the engine
+      answers with what it gave back; the question quotes the number the engine itself reported a
+      moment ago, so the answer is proportionate to something rather than to a hunch.
+    -->
+    <ConfirmDialog
+      :open="pruning"
+      :title="t('container.image.prune')"
+      :message="pruneMessage"
+      :confirm-label="t('container.image.prune')"
+      danger
+      @confirm="confirmPrune()"
+      @update:open="pruning = $event"
+    />
+
+    <!--
+      The tag form, the flat view's own: a whole reference, checked against Docker's grammar before
+      the call rather than after its refusal.
+    -->
+    <ContainerDialog
+      :open="tagging !== null"
+      :title="t('container.image.tagTitle')"
+      :description="t('container.image.tagMessage', { name: tagging ? imageRef(tagging) : '' })"
+      :busy="tagBusy"
+      @update:open="closeTag()"
+    >
+      <input
+        v-model="tagText"
+        type="text"
+        spellcheck="false"
+        data-docker-image-tag-field
+        class="w-full rounded-md border border-border bg-background px-2 py-1 font-mono text-xs focus:outline-none"
+        :aria-label="t('container.image.tagTitle')"
+        @keydown.enter.prevent="submitTag()"
+      />
+      <p v-if="tagProblem" class="mt-2 text-[11px] text-destructive" data-docker-image-tag-problem>
+        {{ tagProblem }}
+      </p>
+      <template #footer>
+        <WbButton @click="closeTag()">{{ t("common.action.cancel") }}</WbButton>
+        <WbButton variant="primary" :busy="tagBusy" data-docker-image-tag-submit @click="submitTag()">
+          {{ t("container.image.tagVerb") }}
+        </WbButton>
+      </template>
+    </ContainerDialog>
+
+    <!--
+      The push and the pull share one dialog, as they do in the flat view: what travels is the same
+      reference and the same task panel owns either.
+    -->
+    <ImageTransferDialog
+      :open="transferOpen"
+      :mode="transferMode"
+      :runtime="props.session.runtime"
+      :initial-image="transferImage"
+      @update:open="transferOpen = $event"
+      @start="startTransfer"
+    />
+
+    <RegistryLoginDialog
+      :open="loginOpen"
+      :tab-id="props.tab.id"
+      :runtime="props.session.runtime"
+      @update:open="loginOpen = $event"
     />
 
     <!--

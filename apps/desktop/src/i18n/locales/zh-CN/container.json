@@ -271,7 +271,9 @@
       "restarting": "正在重启…",
       "removing": "正在删除…",
       "renaming": "重命名中…",
-      "pulling": "正在拉取…"
+      "pulling": "正在拉取…",
+      "pushing": "正在推送…",
+      "pruning": "正在清理…"
     },
     "healthCheck": {
       "healthy": "健康",
@@ -582,6 +584,7 @@
       "run": "用这个镜像新建容器",
       "prune": "删除未使用的镜像",
       "pruneMessage": "所有没有被容器使用的镜像都会被删除，且无法撤销。",
+      "pruneMessageBytes": "所有没有被容器使用的镜像都会被删除，引擎给出的可回收空间为 {size}。此操作无法撤销。",
       "more": "{name} 的更多操作",
       "menu": "{name} 的操作",
       "layers": "层",
@@ -593,7 +596,13 @@
       "tagTitle": "给镜像打标签",
       "tagMessage": "{name} 的新引用：",
       "tagRequired": "引用不能为空。",
+      "tagInvalid": "引用格式不正确：标签必须以字母或数字开头，只能包含字母、数字、点、连字符和下划线。",
       "tagVerb": "打标签",
+      "tagUse": "用这个标签新建容器",
+      "tagRemove": "删除这个标签",
+      "tagRemoveTitle": "删除标签“{name}”？",
+      "tagRemoveMessage": "只删除这一个标签。只要还有别的标签指向它，镜像就会留在本机；用它创建的容器也会继续运行。",
+      "tagRemoveVerb": "删除标签",
       "remove": "删除",
       "removeTitle": "删除镜像“{name}”？",
       "removeMessage": "镜像会被删除。用它创建的容器会继续运行。",

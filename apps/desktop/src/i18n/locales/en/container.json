@@ -271,7 +271,9 @@
       "restarting": "Restarting…",
       "removing": "Removing…",
       "renaming": "Renaming…",
-      "pulling": "Pulling…"
+      "pulling": "Pulling…",
+      "pushing": "Pushing…",
+      "pruning": "Pruning…"
     },
     "healthCheck": {
       "healthy": "Healthy",
@@ -582,6 +584,7 @@
       "run": "New container from this image",
       "prune": "Remove unused images",
       "pruneMessage": "Every image not used by a container is deleted. This cannot be undone.",
+      "pruneMessageBytes": "Every image not used by a container is deleted — {size} the engine says it could give back. This cannot be undone.",
       "more": "More actions for {name}",
       "menu": "Actions for {name}",
       "layers": "Layers",
@@ -593,7 +596,13 @@
       "tagTitle": "Tag the image",
       "tagMessage": "The new reference for {name}:",
       "tagRequired": "A reference is needed.",
+      "tagInvalid": "That is not a reference Docker would accept: the tag must be letters, digits, dots, dashes and underscores, starting with a letter or digit.",
       "tagVerb": "Tag",
+      "tagUse": "New container from this tag",
+      "tagRemove": "Remove this tag",
+      "tagRemoveTitle": "Remove the tag “{name}”?",
+      "tagRemoveMessage": "Only this tag is deleted. The image stays on the engine while another tag names it, and containers made from it keep running.",
+      "tagRemoveVerb": "Remove tag",
       "remove": "Remove",
       "removeTitle": "Remove the image “{name}”?",
       "removeMessage": "The image is deleted. Containers made from it keep running.",
