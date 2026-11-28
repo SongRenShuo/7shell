@@ -126,11 +126,13 @@ forwards and desktop, not a second vault configured again.
 no listener, no router, no runtimes, no token. `WebHost::start` binds on the first open;
 `WebHost::stop` is explicit and idempotent. The watcher is event-driven rather than polled: the
 library counts every open `/events` socket as one browser session through an RAII guard whose drop
-is the only place the count falls, and zero sessions arms a single one-shot timer of 120 seconds.
-A tab coming back cancels it. The grace exists for the refresh race — a reloading tab drops its
-socket for a moment — and for the tab that was opened and never connected: a host nobody came to
-stops itself rather than keeping a listener all day. The window's destroy path stops the host with
-everything else that answers on a socket, so nothing outlives the process.
+is the only place the count falls, and zero sessions arms a single deadline 120 seconds out. There
+is no tick — the counter's change notification is the only thing that moves the watcher, and the
+deadline re-reads the count before acting, so a tab that came back in the same instant the timer
+fired wins. The grace exists for the refresh race — a reloading tab drops its socket for a moment —
+and for the tab that was opened and never connected: a host nobody came to stops itself rather than
+keeping a listener all day. The window's destroy path stops the host with everything else that
+answers on a socket, so nothing outlives the process.
 
 The one resident cost when the host has never run is the terminal event tap's channel buffer, which
 exists from start-up because the desktop's own pump is born holding it — one allocation of
@@ -149,10 +151,12 @@ host needed it (`crates/sevenshell-session/src/lib.rs:32,41`).
    deliberately not behind the token: the prompt lives in the page, the gate is on the API.
 3. **The token travels in the fragment.** The URL is
    `http://127.0.0.1:<port>/#token=…&open=desktop:<id>`. A fragment is read by the page out of
-   `location.hash` and is never sent to the server, never lands in the address bar's query string,
-   never enters history and never rides a `Referer`. Calls made from the page then carry the token
-   in an `Authorization: Bearer` header; the event socket's handshake keeps its query channel, which
-   is the shape it has always had.
+   `location.hash` and is never sent to the server, never lands in the address bar's query string
+   and never rides a `Referer`. The page then immediately rewrites the URL without it
+   (`lib/hosted/handover.ts` consumes the fragment once and leaves `pathname + search`), so the
+   token is out of the address bar as soon as it has a reader. Calls made from the page carry the
+   token in an `Authorization: Bearer` header; the event socket's handshake keeps its query channel,
+   which is the shape it has always had.
 
 **The desktop red line, and where it stops.** Closing a window closes its connection: that is the
 desktop's rule and it is unchanged. A browser tab closing is not that. It only ends the handover —
