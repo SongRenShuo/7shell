@@ -184,14 +184,14 @@ describe("the disk rings", () => {
 
 describe("the system panel's first screen", () => {
   /** An overview naming a few units, with the machine's own facts — a long timezone among them. */
-  function servicesFixture(entries: readonly { name: string; active: string }[]): unknown {
+  function servicesFixture(entries: readonly { name: string; active: string; description?: string }[]): unknown {
     return {
       services: entries.map((entry) => ({
         name: entry.name,
         load: "loaded",
         active: entry.active,
         sub: "running",
-        description: "",
+        description: entry.description ?? "",
       })),
       distribution: "Debian GNU/Linux 12",
       kernel: "6.1.0-18-amd64",
@@ -338,5 +338,159 @@ describe("the system panel's first screen", () => {
     });
     expect(document.querySelector("[data-workbench-system-skeleton]")).toBeNull();
     expect(lights().length).toBe(1);
+  });
+});
+
+/**
+ * The two narrowings that answer "which unit", under the one that answers "how many".
+ *
+ * Everything here filters what the overview already carried — no read is issued for a keystroke.
+ * What is asserted is the composition: the keyword and the two counts narrow the same list, they
+ * narrow it together rather than taking turns, and a table the two of them emptied says which of
+ * the two reasons emptied it.
+ */
+describe("the services search and filters", () => {
+  function fixture(entries: readonly { name: string; active: string; description?: string }[]): unknown {
+    return { services: entries.map((entry) => ({ load: "loaded", sub: "running", description: "", ...entry })) };
+  }
+
+  function lights(): HTMLElement[] {
+    return [...document.querySelectorAll<HTMLElement>("[data-workbench-system-service-light]")];
+  }
+
+  function names(): string[] {
+    return [...document.querySelectorAll<HTMLElement>("tbody tr")].map(
+      (row) => row.querySelector("td")?.textContent?.trim() ?? "",
+    );
+  }
+
+  function searchBox(): HTMLInputElement {
+    const found = document.querySelector<HTMLInputElement>("[data-workbench-system-search]");
+    if (!found) {
+      throw new Error("the services search box was not drawn");
+    }
+    return found;
+  }
+
+  function notRunningFilter(): HTMLButtonElement {
+    const found = document.querySelector<HTMLButtonElement>("[data-workbench-system-not-running-filter]");
+    if (!found) {
+      throw new Error("the not-running filter was not drawn");
+    }
+    return found;
+  }
+
+  function failedFilter(): HTMLButtonElement {
+    const found = document.querySelector<HTMLButtonElement>("[data-workbench-system-failed-filter]");
+    if (!found) {
+      throw new Error("the failed filter was not drawn");
+    }
+    return found;
+  }
+
+  async function type(text: string): Promise<void> {
+    const box = searchBox();
+    box.value = text;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    await nextTick();
+  }
+
+  const UNITS = [
+    { name: "nginx.service", active: "active", description: "A high performance web server" },
+    { name: "postgresql.service", active: "failed", description: "PostgreSQL database server" },
+    { name: "cups.service", active: "inactive", description: "CUPS printing service" },
+  ] as const;
+
+  it("narrows the table by the unit's name, ignoring case and surrounding space", async () => {
+    overviewMock.mockResolvedValue(fixture(UNITS) as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+    await nextTick();
+    expect(lights()).toHaveLength(3);
+
+    await type("  NGINX  ");
+
+    expect(names()).toEqual(["nginx.service"]);
+    // The other two are gone from the table, not merely marked.
+    expect(lights()).toHaveLength(1);
+  });
+
+  it("narrows by the description too: the field is over both, as its label says", async () => {
+    overviewMock.mockResolvedValue(fixture(UNITS) as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+    await nextTick();
+
+    // No unit's name contains "database"; only postgresql's description does.
+    await type("database");
+
+    expect(names()).toEqual(["postgresql.service"]);
+  });
+
+  it("composes with the failed count instead of replacing it", async () => {
+    overviewMock.mockResolvedValue(fixture(UNITS) as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+    await nextTick();
+
+    failedFilter().click();
+    await nextTick();
+    expect(names()).toEqual(["postgresql.service"]);
+
+    // A keyword that the failed unit does not carry leaves nothing: the two narrow the same list.
+    await type("nginx");
+    expect(lights(), "the keyword and the failed count are a conjunction").toHaveLength(0);
+
+    await type("");
+    expect(names()).toEqual(["postgresql.service"]);
+  });
+
+  it("filters to the units that are not running, and only while there is one", async () => {
+    overviewMock.mockResolvedValue(fixture(UNITS) as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+    await nextTick();
+    expect(notRunningFilter().textContent).toContain("2 not running");
+
+    notRunningFilter().click();
+    await nextTick();
+    await nextTick();
+
+    expect(notRunningFilter().getAttribute("aria-pressed")).toBe("true");
+    // Failures first, then the units that are neither running nor failed — the table's own order.
+    expect(names()).toEqual(["postgresql.service", "cups.service"]);
+    expect(lights().map((light) => light.dataset.serviceState)).not.toContain("active");
+  });
+
+  it("clears the keyword with its own button, and says when nothing matches", async () => {
+    overviewMock.mockResolvedValue(fixture(UNITS) as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+    await nextTick();
+
+    await type("nothing-is-called-this");
+    expect(lights()).toHaveLength(0);
+    // The empty row says the filter emptied it rather than that the host reported no services.
+    expect(document.querySelector("[data-workbench-system-empty]")?.textContent).toContain(
+      "No unit matches this filter.",
+    );
+
+    const clear = document.querySelector<HTMLButtonElement>("[data-workbench-system-search-clear]");
+    if (!clear) {
+      throw new Error("the search box draws no clear button");
+    }
+    clear.click();
+    await nextTick();
+    await nextTick();
+
+    expect(searchBox().value).toBe("");
+    expect(lights()).toHaveLength(3);
+  });
+
+  it("narrows locally: a keystroke issues no further read of the machine", async () => {
+    overviewMock.mockResolvedValue(fixture(UNITS) as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+    await nextTick();
+    const reads = overviewMock.mock.calls.length;
+
+    await type("nginx");
+
+    expect(overviewMock.mock.calls.length, "the overview already carried every unit").toBe(reads);
   });
 });

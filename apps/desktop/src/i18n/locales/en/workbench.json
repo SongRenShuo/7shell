@@ -307,7 +307,15 @@
         "running": "{count} running",
         "failed": "{count} failed",
         "inactive": "{count} inactive",
-        "filterHint": "Show the failed units only; press again to see every unit."
+        "filterHint": "Show the failed units only; press again to see every unit.",
+        "notRunningHint": "Show only the units that are not running; press again to see every unit.",
+        "notRunning": "{count} not running"
+      },
+      "servicesSearch": {
+        "placeholder": "Filter units by name or description",
+        "clear": "Clear the filter",
+        "noMatch": "No unit matches this filter.",
+        "matched": "{count} of {total} units"
       },
       "sections": {
         "services": "Services",

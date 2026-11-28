@@ -21,14 +21,30 @@
  *    and the button that grows it is a person's decision rather than a stream.
  *
  * The services section opens onto a summary — how many units run, how many failed, how many are
- * neither — with the failed count the one that acts, narrowing the table to the failures. The
+ * neither — with the failed count the one that acts, narrowing the table to the failures. Two
+ * further narrowings sit under it: a count of the units that are not running, which is the other
+ * subset worth a press, and a keyword field over the unit's name and description. The three
+ * compose rather than replace one another, and all of them filter locally — the overview already
+ * carried every unit, so a search box that ran `systemctl` per keystroke would be a command per
+ * letter on somebody's server. The
  * machine's own facts (distribution, kernel, uptime, timezone) draw on a line of their own under
  * the tabs and wrap rather than truncate: a timezone cut at the margin is a fact the panel was
  * showing and hiding at once.
  */
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Boxes, CalendarClock, HardDrive, History, Network, RefreshCw, ScrollText, Users, X } from "@lucide/vue";
+import {
+  Boxes,
+  CalendarClock,
+  HardDrive,
+  History,
+  Network,
+  RefreshCw,
+  ScrollText,
+  Search,
+  Users,
+  X,
+} from "@lucide/vue";
 
 import { describeShellError } from "@/i18n/errors";
 import { useToast } from "@/composables/useToast";
@@ -157,12 +173,67 @@ const failedOnly = ref(false);
  * failure widens the table back rather than drawing an empty room behind a pressed button. */
 const failedFilterOn = computed(() => failedOnly.value && servicesFailed.value > 0);
 
+/**
+ * The other subset worth a press: the units that are not running.
+ *
+ * It is not the same question as the failures — a failed unit is not running, but so is one that
+ * was stopped on purpose, and "what is not up right now" is what a person asks while looking for
+ * the thing they expected to be up. Like the failed count, it only stands while there is
+ * something in it.
+ */
+const notRunningOnly = ref(false);
+const servicesNotRunning = computed(() => services.value.length - servicesRunning.value);
+const notRunningFilterOn = computed(() => notRunningOnly.value && servicesNotRunning.value > 0);
+
+/**
+ * The filter field, over the unit's name and its description.
+ *
+ * Filtered here rather than on the host: the overview already carried every unit, and a search
+ * box that ran `systemctl` again for every keystroke would be a command per letter on somebody's
+ * server. Case and surrounding space are ignored because neither is something a person means to
+ * type.
+ */
+const search = ref("");
+const needle = computed(() => search.value.trim().toLowerCase());
+
+function matchesSearch(service: ServiceEntry): boolean {
+  const wanted = needle.value;
+  if (wanted === "") {
+    return true;
+  }
+  return service.name.toLowerCase().includes(wanted) || (service.description ?? "").toLowerCase().includes(wanted);
+}
+
+/**
+ * What the table draws: the three narrowings, combined.
+ *
+ * They compose rather than replace one another — "failed" and "not running" happen to overlap,
+ * while a keyword narrows either of them further — because a person who pressed a filter and then
+ * typed is asking about the intersection, and a filter that silently dropped the other one would
+ * be showing rows they had already said no to.
+ */
 const shownServices = computed(() =>
-  failedFilterOn.value ? services.value.filter((service) => service.active === "failed") : services.value,
+  services.value.filter(
+    (service) =>
+      (!failedFilterOn.value || service.active === "failed") &&
+      (!notRunningFilterOn.value || service.active !== "active") &&
+      matchesSearch(service),
+  ),
 );
+
+/** Whether anything is narrowing the table at all, which decides whether the count line is drawn. */
+const servicesFiltered = computed(() => failedFilterOn.value || notRunningFilterOn.value || needle.value !== "");
 
 function toggleFailedFilter(): void {
   failedOnly.value = !failedOnly.value;
+}
+
+function toggleNotRunningFilter(): void {
+  notRunningOnly.value = !notRunningOnly.value;
+}
+
+function clearSearch(): void {
+  search.value = "";
 }
 
 /**
@@ -428,7 +499,63 @@ watch(
             {{ t("workbench.system.servicesSummary.failed", { count: servicesFailed }) }}
           </button>
           <span class="nums">{{ t("workbench.system.servicesSummary.inactive", { count: servicesInactive }) }}</span>
+          <button
+            type="button"
+            class="nums inline-flex items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            :aria-pressed="notRunningFilterOn"
+            :title="t('workbench.system.servicesSummary.notRunningHint')"
+            :disabled="servicesNotRunning === 0"
+            data-workbench-system-not-running-filter
+            @click="toggleNotRunningFilter()"
+          >
+            <span
+              aria-hidden="true"
+              class="size-1.5 shrink-0 rounded-full"
+              :class="notRunningFilterOn ? 'border border-muted-foreground' : 'border border-muted-foreground/60'"
+            ></span>
+            {{ t("workbench.system.servicesSummary.notRunning", { count: servicesNotRunning }) }}
+          </button>
         </p>
+
+        <!--
+          The keyword field, over the unit's name and its description. It sits above the table and
+          beneath the summary because it narrows whatever the summary's two counts already chose:
+          the counts say how many there are, the field says which, and the line under it says how
+          many the two together left.
+        -->
+        <div class="flex items-center gap-2">
+          <label class="relative flex min-w-0 flex-1 items-center">
+            <Search :size="11" class="pointer-events-none absolute left-2 shrink-0 text-muted-foreground" />
+            <input
+              v-model="search"
+              type="search"
+              class="h-6 w-full rounded-md border border-border bg-background pr-2 pl-6 text-[11px] placeholder:text-muted-foreground focus:border-[var(--workbench-accent)] focus:outline-none"
+              :placeholder="t('workbench.system.servicesSearch.placeholder')"
+              :aria-label="t('workbench.system.servicesSearch.placeholder')"
+              data-workbench-system-search
+            />
+          </label>
+          <button
+            v-if="needle !== ''"
+            type="button"
+            class="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            :title="t('workbench.system.servicesSearch.clear')"
+            :aria-label="t('workbench.system.servicesSearch.clear')"
+            data-workbench-system-search-clear
+            @click="clearSearch()"
+          >
+            <X :size="10" />
+          </button>
+          <!-- How many the filters left, only while something is narrowing: a total beside no
+               filter is a number nobody asked for. -->
+          <span
+            v-if="servicesFiltered"
+            class="nums shrink-0 text-[11px] text-muted-foreground"
+            data-workbench-system-matched
+          >
+            {{ t("workbench.system.servicesSearch.matched", { count: shownServices.length, total: services.length }) }}
+          </span>
+        </div>
 
         <table :class="TABLE.page.table" :aria-label="t('workbench.system.sections.services')">
           <thead :class="TABLE.page.head">
@@ -533,8 +660,14 @@ watch(
                 </span>
               </td>
             </tr>
-            <tr v-if="services.length === 0">
-              <td :colspan="7" :class="TABLE.page.emptyCell">{{ t("workbench.system.services.empty") }}</td>
+            <tr v-if="shownServices.length === 0">
+              <td :colspan="7" :class="TABLE.page.emptyCell" data-workbench-system-empty>
+                {{
+                  services.length === 0
+                    ? t("workbench.system.services.empty")
+                    : t("workbench.system.servicesSearch.noMatch")
+                }}
+              </td>
             </tr>
           </tbody>
         </table>

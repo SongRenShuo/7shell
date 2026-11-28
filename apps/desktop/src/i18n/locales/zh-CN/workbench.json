@@ -307,7 +307,15 @@
         "running": "{count} 个运行中",
         "failed": "{count} 个失败",
         "inactive": "{count} 个未运行",
-        "filterHint": "只看失败的单元；再按一次显示全部。"
+        "filterHint": "只看失败的单元；再按一次显示全部。",
+        "notRunningHint": "只看未运行的单元；再按一次显示全部。",
+        "notRunning": "{count} 个未运行"
+      },
+      "servicesSearch": {
+        "placeholder": "按单元名或描述筛选",
+        "clear": "清除筛选",
+        "noMatch": "没有单元符合这个筛选。",
+        "matched": "{count} / {total} 个单元"
       },
       "sections": {
         "services": "服务",
