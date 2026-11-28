@@ -16,17 +16,28 @@
  *
  * The raw inspect stays available as JSON: the fields the interface draws are the common ones, and
  * an image configured in a way this view does not know about is still readable there.
+ *
+ * Each tag row carries two verbs of its own. "Remove this tag" is the image removal the rest of the
+ * workspace already gates, aimed at one reference: the engine deletes the tag, and the image stays
+ * as long as another tag still names it — the confirmation says so, because "delete a tag" and
+ * "delete the image" are different promises. "New container from this tag" is the create dialog
+ * started on that reference, which is the honest way to *use* a tag from here: retagging this image
+ * to another row's name would move somebody else's tag, since the listing holds tags of more than
+ * one image id, so the drawer offers the action that does not guess.
  */
-import { X } from "@lucide/vue";
+import { Play, Trash2, X } from "@lucide/vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import WbTag, { type WbTagTone } from "@/components/ui/WbTag.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { describeShellError } from "@/i18n/errors";
 import { asShellError } from "@/lib/backend/errors";
 import { runLimited } from "@/lib/concurrency";
 import { imageRef, shortId, useContainerStore } from "@/stores/container";
 import type { ContainerImage, ImageLayer } from "@/types/container";
+
+import ContainerCreateDialog from "./ContainerCreateDialog.vue";
 
 const props = defineProps<{
   mode: "detail" | null;
@@ -194,6 +205,60 @@ async function loadTags(): Promise<void> {
     if (generation === tagsGeneration) {
       tagsLoading.value = false;
     }
+  }
+}
+
+// -- the tags' own verbs ---------------------------------------------------------
+
+/** The runtime this drawer's engine speaks; the create dialog needs it and the session has it. */
+const runtime = computed(() => containers.sessionFor(props.tabId)?.runtime ?? "docker");
+
+/** The tag a confirmation or a create dialog is about, or null while neither is open. */
+const tagToRemove = ref<ContainerImage | null>(null);
+const tagToUse = ref<ContainerImage | null>(null);
+const removingTag = ref(false);
+
+/**
+ * "Use this tag" is the create dialog started on the reference, not a retag.
+ *
+ * A retag would have to name a *new* reference, and the only natural one inside a tag row is the
+ * row's own — which already exists, so the engine would answer "tagging an existing tag" and
+ * change nothing. The listing also holds tags of more than one image id, so inventing a name from
+ * a neighbouring row would move somebody else's tag. Starting a container is what a person
+ * actually wants from here, and it is the flat view's own action.
+ */
+function useTag(tag: ContainerImage): void {
+  tagToUse.value = tag;
+}
+
+function closeUseTag(): void {
+  tagToUse.value = null;
+}
+
+/** The image the create dialog starts on; empty while it is closed. */
+const createImage = computed(() => (tagToUse.value ? imageRef(tagToUse.value) : ""));
+
+/**
+ * Deletes one tag.
+ *
+ * The same acknowledged removal the images page sends, aimed at a reference instead of an image:
+ * the engine deletes the name, and the image survives while another tag still carries it. The
+ * listing is read again afterwards, because a tag that went is a row that must go with it.
+ */
+async function removeTag(): Promise<void> {
+  const target = tagToRemove.value;
+  tagToRemove.value = null;
+  if (!target || removingTag.value) {
+    return;
+  }
+  removingTag.value = true;
+  try {
+    await containers.removeImage(props.tabId, imageRef(target));
+    await loadTags();
+  } catch {
+    // The store kept the envelope; the pane's banner is where it is shown.
+  } finally {
+    removingTag.value = false;
   }
 }
 
@@ -440,6 +505,10 @@ watch(
       tags.value = [];
       tagChecks.value = new Map();
       tagsFailure.value = null;
+      // A question about a tag that was open when the drawer closed does not survive the close:
+      // reopening the drawer on another image must not ask about the one that was there before.
+      tagToRemove.value = null;
+      tagToUse.value = null;
     }
   },
   { immediate: true },
@@ -601,6 +670,32 @@ onBeforeUnmount(() => {
                 {{ tagStateFor(tag).label }}
               </WbTag>
             </span>
+            <!--
+              The two things a tag row is for. Both are the workspace's own verbs: a container from
+              this reference, and the tag's removal behind the shared gate.
+            -->
+            <span class="flex shrink-0 items-baseline gap-0.5 self-center">
+              <button
+                type="button"
+                class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                :title="t('container.image.tagUse')"
+                :aria-label="t('container.image.tagUse')"
+                :data-image-tag-use="imageRef(tag)"
+                @click="useTag(tag)"
+              >
+                <Play :size="11" />
+              </button>
+              <button
+                type="button"
+                class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                :title="t('container.image.tagRemove')"
+                :aria-label="t('container.image.tagRemove')"
+                :data-image-tag-remove="imageRef(tag)"
+                @click="tagToRemove = tag"
+              >
+                <Trash2 :size="11" />
+              </button>
+            </span>
           </div>
         </div>
       </div>
@@ -643,5 +738,29 @@ onBeforeUnmount(() => {
         }}</pre>
       </div>
     </div>
+
+    <!--
+      A tag's removal, behind the workspace's one gate: the sentence says what actually goes — the
+      name, not the image — because that distinction is the whole reason this is a separate verb.
+    -->
+    <ConfirmDialog
+      :open="tagToRemove !== null"
+      :title="t('container.image.tagRemoveTitle', { name: tagToRemove ? imageRef(tagToRemove) : '' })"
+      :message="t('container.image.tagRemoveMessage')"
+      :confirm-label="t('container.image.tagRemoveVerb')"
+      :loading="removingTag"
+      danger
+      @confirm="removeTag()"
+      @update:open="tagToRemove = null"
+    />
+
+    <!-- The create dialog a tag row opens, seeded with that tag's reference. -->
+    <ContainerCreateDialog
+      :open="tagToUse !== null"
+      :tab-id="props.tabId"
+      :runtime="runtime"
+      :initial-image="createImage"
+      @update:open="closeUseTag()"
+    />
   </div>
 </template>

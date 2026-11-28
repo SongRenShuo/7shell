@@ -21,6 +21,8 @@ vi.mock("@/lib/backend/tauri", () => ({
   containerImageInspect: vi.fn(async () => "[]"),
   containerImageHistory: vi.fn(async () => LAYERS),
   containerImageTags: vi.fn(async () => TAGS),
+  containerImageRemove: vi.fn(async () => {}),
+  containerCreate: vi.fn(async () => {}),
   imageRemoteDigest: vi.fn(async () => ({ reference: "nginx:1.27", remoteDigest: null, upToDate: false })),
   onContainerStreamLine: vi.fn(async () => () => {}),
   onContainerStreamEnd: vi.fn(async () => () => {}),
@@ -29,13 +31,19 @@ vi.mock("@/lib/backend/tauri", () => ({
 import ImageDetailDrawer from "@/components/container/ImageDetailDrawer.vue";
 import { useContainerStore } from "@/stores/container";
 import { i18n } from "@/i18n";
-import { containerImageHistory, containerImageTags, imageRemoteDigest } from "@/lib/backend/tauri";
+import {
+  containerImageHistory,
+  containerImageRemove,
+  containerImageTags,
+  imageRemoteDigest,
+} from "@/lib/backend/tauri";
 import type { ContainerTab } from "@/stores/terminals";
 import type { ContainerImage, ContainerImageRemoteDigest } from "@/types/container";
 
 const historyMock = vi.mocked(containerImageHistory);
 const tagsMock = vi.mocked(containerImageTags);
 const remoteDigestMock = vi.mocked(imageRemoteDigest);
+const removeMock = vi.mocked(containerImageRemove);
 
 const LAYERS = [
   { id: "sha256:eee", createdBy: "RUN apt-get install -y curl", size: "24MB", createdAt: "3 weeks ago" },
@@ -136,6 +144,8 @@ beforeEach(() => {
   tagsMock.mockClear();
   tagsMock.mockResolvedValue(TAGS);
   remoteDigestMock.mockClear();
+  removeMock.mockClear();
+  removeMock.mockResolvedValue(undefined);
   remoteDigestMock.mockImplementation(async (_connectionId: string, image: string) => ({
     reference: image,
     remoteDigest: "sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4",
@@ -266,5 +276,102 @@ describe("the repository's tags", () => {
 
     expect(tagsMock).not.toHaveBeenCalled();
     expect(host?.querySelector("[data-image-tags-section]")?.textContent).toContain("no repository");
+  });
+});
+
+// -- each tag's own verbs ----------------------------------------------------------
+
+/** One tag row's action button, by the attribute that names what it does. */
+function tagAction(reference: string, verb: "use" | "remove"): HTMLElement | null {
+  const row = tagRows().find((entry) => entry.dataset["imageTagRow"] === reference);
+  return row?.querySelector<HTMLElement>(`[data-image-tag-${verb}]`) ?? null;
+}
+
+/**
+ * The confirmation's own element, told apart from the drawer itself.
+ *
+ * The drawer carries `role="dialog"` too; the confirmation is the one with a footer under it, which
+ * is where its two answers live.
+ */
+function confirmDialog(): HTMLElement | null {
+  return (
+    [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(
+      (entry) => entry.querySelector("footer") !== null,
+    ) ?? null
+  );
+}
+
+/** The confirm dialog's own text, read where the portal draws it. */
+function confirmText(): string {
+  return confirmDialog()?.textContent ?? "";
+}
+
+/** Presses the confirm dialog's dangerous button — the last one in its footer. */
+function pressConfirm(): void {
+  const buttons = [...(confirmDialog()?.querySelectorAll<HTMLElement>("footer button") ?? [])];
+  buttons[buttons.length - 1]?.click();
+}
+
+describe("the tags' own verbs", () => {
+  it("draws both entry points on every tag row", async () => {
+    await mount();
+
+    for (const reference of ["nginx:1.27", "nginx:latest"]) {
+      expect(tagAction(reference, "use"), `${reference} can start a container`).not.toBeNull();
+      expect(tagAction(reference, "remove"), `${reference} can be removed`).not.toBeNull();
+    }
+    // The verbs are named for what they do, not for what they destroy.
+    expect(tagAction("nginx:1.27", "remove")?.getAttribute("aria-label")).toBe("Remove this tag");
+    expect(tagAction("nginx:1.27", "use")?.getAttribute("aria-label")).toBe("New container from this tag");
+  });
+
+  it("gates a tag's removal behind its own question, and deletes nothing before the answer", async () => {
+    await mount();
+
+    tagAction("nginx:latest", "remove")?.click();
+    await settle();
+
+    expect(removeMock).not.toHaveBeenCalled();
+    // The sentence names the reference, and says what survives — the distinction that makes this
+    // verb its own thing rather than the image's removal under another name.
+    expect(confirmText()).toContain("Remove the tag “nginx:latest”?");
+    expect(confirmText()).toContain("Only this tag is deleted");
+  });
+
+  it("removes exactly the tag that was asked about, and reads the listing again", async () => {
+    await mount();
+    const reads = tagsMock.mock.calls.length;
+
+    tagAction("nginx:latest", "remove")?.click();
+    await settle();
+    pressConfirm();
+    await settle();
+
+    await vi.waitFor(() => expect(removeMock).toHaveBeenCalledWith("conn-1", "nginx:latest", true));
+    // The row is gone from the engine, so the listing is read again rather than left stale.
+    await vi.waitFor(() => expect(tagsMock.mock.calls.length).toBeGreaterThan(reads));
+  });
+
+  it("leaves the three-state badge exactly as it was", async () => {
+    await mount();
+
+    const before = tagTone("nginx:1.27");
+    // Both verbs are present and the badge is unchanged: the new buttons are additive.
+    expect(tagAction("nginx:1.27", "use")).not.toBeNull();
+    expect(tagTone("nginx:1.27")).toBe(before);
+    expect(tagTone("nginx:1.27")).toContain("wb-tag--neutral");
+  });
+
+  it("starts a container from the tag row, seeded with that reference", async () => {
+    await mount();
+
+    tagAction("nginx:latest", "use")?.click();
+    await settle();
+
+    // The create dialog is portaled to the body; its title is there, and its image field carries
+    // the tag's own reference rather than the drawer's target.
+    expect(document.body.textContent).toContain("New container");
+    const field = document.querySelector<HTMLInputElement>('input[placeholder="nginx:latest"]');
+    expect(field?.value).toBe("nginx:latest");
   });
 });

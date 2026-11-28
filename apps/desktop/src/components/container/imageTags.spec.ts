@@ -7,7 +7,13 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { imageReference, isValidImageName, isValidImageTag } from "@/components/container/imageTags";
+import {
+  imageReference,
+  isValidImageName,
+  isValidImageReference,
+  isValidImageTag,
+  tagPartOf,
+} from "@/components/container/imageTags";
 
 describe("the image tag grammar", () => {
   it("accepts the tags Docker does", () => {
@@ -48,5 +54,25 @@ describe("the pull's two fields", () => {
   it("joins the reference the way the engine reads it: no tag, no colon", () => {
     expect(imageReference(" nginx ", "1.27 ")).toBe("nginx:1.27");
     expect(imageReference("nginx", "")).toBe("nginx");
+  });
+});
+
+describe("a reference somebody wrote out in full", () => {
+  it("finds the tag after the last slash, so a registry port is not read as one", () => {
+    expect(tagPartOf("nginx:1.27")).toBe("1.27");
+    expect(tagPartOf("registry.example.com:5000/team/app:v2")).toBe("v2");
+    expect(tagPartOf("registry.example.com:5000/team/app")).toBe("");
+    expect(tagPartOf("nginx")).toBe("");
+  });
+
+  it("holds the tag half to Docker's grammar while leaving the name to the engine", () => {
+    expect(isValidImageReference("nginx:1.27")).toBe(true);
+    expect(isValidImageReference("registry.example.com:5000/team/app:v2")).toBe(true);
+    // No tag at all is the engine's "latest", and therefore legal.
+    expect(isValidImageReference("nginx")).toBe(true);
+    // The port is a name, and the tag that follows the name is what gets checked.
+    expect(isValidImageReference("registry.example.com:5000/team/app:.bad")).toBe(false);
+    expect(isValidImageReference("nginx:.hidden")).toBe(false);
+    expect(isValidImageReference("  ")).toBe(false);
   });
 });
