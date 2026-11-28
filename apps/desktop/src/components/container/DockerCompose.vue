@@ -73,10 +73,25 @@ import {
   isValidYmlDirectory,
 } from "./compose";
 
-const props = defineProps<{ tab: ContainerTab; session: ContainerSession }>();
+const props = withDefaults(
+  defineProps<{
+    tab: ContainerTab;
+    session: ContainerSession;
+    /**
+     * A project the quick search named: the page takes it up as its own filter, which is how a
+     * jump to one project looks without the page growing a second selection state.
+     */
+    focusProject?: string | null;
+  }>(),
+  { focusProject: null },
+);
 
-/** How many running projects the rail's Compose badge carries, handed up as the list reads. */
-const emit = defineEmits<{ "running-count": [count: number | null] }>();
+const emit = defineEmits<{
+  /** How many running projects the rail's Compose badge carries, handed up as the list reads. */
+  "running-count": [count: number | null];
+  /** The focused project has been taken into the filter; the pane may forget it. */
+  "focus-project-taken": [];
+}>();
 
 const { t } = useI18n();
 const { openMenu } = useContextMenu();
@@ -132,6 +147,23 @@ const fileChannelRefusal = ref<string | null>(null);
 const text = ref("");
 
 const rows = computed(() => filterComposeProjects(projects.value, text.value));
+
+/**
+ * Takes up the project the quick search named, as this page's own filter — the jump arrives as a
+ * filled search box rather than as a hidden selection, so the list still says why it is short and
+ * clearing the box brings the rest back.
+ */
+watch(
+  () => props.focusProject,
+  (name) => {
+    if (name === null) {
+      return;
+    }
+    text.value = name;
+    emit("focus-project-taken");
+  },
+  { immediate: true },
+);
 
 function translate(key: string, params?: Record<string, string>): string {
   return params ? t(key, params) : t(key);

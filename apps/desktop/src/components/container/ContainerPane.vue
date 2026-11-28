@@ -28,6 +28,7 @@ import DockerOverview from "@/components/container/DockerOverview.vue";
 import DockerVolumes from "@/components/container/DockerVolumes.vue";
 import DockerCompose from "@/components/container/DockerCompose.vue";
 import ContainerUpgradeDialog from "@/components/container/ContainerUpgradeDialog.vue";
+import QuickSearchPalette from "@/components/container/QuickSearchPalette.vue";
 import WbSideNav, { type SideNavItem } from "@/components/container/WbSideNav.vue";
 import Select, { type SelectOption } from "@/components/ui/Select.vue";
 import WbButton from "@/components/ui/WbButton.vue";
@@ -35,7 +36,11 @@ import { describeShellError } from "@/i18n/errors";
 import { useToast } from "@/composables/useToast";
 import { backend } from "@/lib/backend/api";
 import { asShellError } from "@/lib/backend/errors";
+import { matchesShortcut } from "@/lib/shortcuts/binding";
+import { resolveBindings } from "@/lib/shortcuts/registry";
 import { cn } from "@/lib/utils";
+import { useAppStore } from "@/stores/app";
+import { usePreferencesStore } from "@/stores/preferences";
 import { describeContainerError, supportsNamespace, useContainerStore } from "@/stores/container";
 import type { ContainerTab } from "@/stores/terminals";
 import type { ContainerDetail, ContainerSummary } from "@/types/container";
@@ -60,6 +65,8 @@ type ContainerView = "overview" | "containers" | "images" | "volumes" | "cleanup
 
 const { t } = useI18n();
 const containers = useContainerStore();
+const preferences = usePreferencesStore();
+const app = useAppStore();
 
 const desktop = computed(() => props.layout === "desktop");
 
@@ -263,6 +270,51 @@ function openUpgrade(container: ContainerSummary): void {
 
 const { toast } = useToast();
 
+// -- the quick search --------------------------------------------------------------
+
+/**
+ * The palette's open state, and the key that opens it.
+ *
+ * The key is read from the shortcuts table rather than spelled out, so the settings page's
+ * rebinding reaches it. It is listened for on the pane's own root — the Docker window, where a jump
+ * means something — and not on the window, because the application tab and the desktop window can
+ * both hold a container tab and only the one on screen may answer.
+ */
+const quickSearchOpen = ref(false);
+const shortcuts = computed(() => resolveBindings(preferences.keybindings));
+const platform = computed(() => app.info?.os ?? "");
+
+function onPaneKeydown(event: KeyboardEvent): void {
+  if (!matchesShortcut(event, shortcuts.value["global.quickSearch"], platform.value)) {
+    return;
+  }
+  event.preventDefault();
+  quickSearchOpen.value = !quickSearchOpen.value;
+}
+
+/** The palette's four jumps. Each one clears what the others set, so a jump lands on itself. */
+function pickQuickContainer(id: string): void {
+  showContainerIds([id]);
+}
+
+function pickQuickImage(reference: string): void {
+  showRelatedContainers(reference);
+}
+
+function pickQuickProject(name: string): void {
+  pendingProjectFilter.value = name;
+  view.value = "compose";
+}
+
+function pickQuickVolume(ids: readonly string[]): void {
+  showContainerIds(ids);
+}
+
+/**
+ * The project a palette jump named, handed to the Compose page's own filter. The page owns that
+ * field — it is its search box — so the pane says which project and the page takes it up.
+ */
+const pendingProjectFilter = ref<string | null>(null);
 /**
  * Answers the list's clone ask: inspect the container, hand the wizard what it carried, open the
  * wizard. The default not started is part of the prefill, so the review is the last word before
@@ -379,7 +431,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="relative flex min-h-0 flex-1 flex-col">
+  <section class="relative flex min-h-0 flex-1 flex-col" @keydown="onPaneKeydown">
+    <!--
+      The quick search: the window's own jump, opened from the table's key. It sits over the pane
+      rather than in a tab, because what it finds is every page's rows at once.
+    -->
+    <QuickSearchPalette
+      :open="quickSearchOpen"
+      :session="session"
+      @close="quickSearchOpen = false"
+      @pick-container="pickQuickContainer"
+      @pick-image="pickQuickImage"
+      @pick-project="pickQuickProject"
+      @pick-volume="pickQuickVolume"
+    />
     <!--
       The tab already names the session and its kind, so the strip carries only what the page alone
       can offer: a runtime with namespaces has the picker, and the desktop's containers page has the
@@ -626,6 +691,8 @@ onBeforeUnmount(() => {
             v-show="desktop && view === 'compose'"
             :tab="props.tab"
             :session="session"
+            :focus-project="pendingProjectFilter"
+            @focus-project-taken="pendingProjectFilter = null"
             @running-count="composeRunning = $event"
           />
           <!-- The volumes page reads and asks about removals; the cleanup page reads first and

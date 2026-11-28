@@ -723,6 +723,7 @@
         "uploadClipboard": "上传剪贴板中的文件",
         "toggleTransfers": "显示传输面板",
         "toggleAssistant": "显示 AI 助手",
+        "quickSearch": "跳转到容器、镜像、项目或卷",
         "terminalFind": "在终端里查找",
         "focusPath": "编辑文件路径",
         "filterFiles": "按名称筛选文件",

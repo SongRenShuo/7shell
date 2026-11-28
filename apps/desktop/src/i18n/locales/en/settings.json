@@ -723,6 +723,7 @@
         "uploadClipboard": "Upload the files on the clipboard",
         "toggleTransfers": "Show the transfers",
         "toggleAssistant": "Show the assistant",
+        "quickSearch": "Jump to a container, image, project or volume",
         "terminalFind": "Find in the terminal",
         "focusPath": "Edit the file path",
         "filterFiles": "Filter files by name",

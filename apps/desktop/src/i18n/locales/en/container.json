@@ -295,6 +295,12 @@
     },
     "refresh": "Read again",
     "dismiss": "Dismiss this message",
+    "quickSearch": {
+      "title": "Quick search",
+      "placeholder": "Container, image, project or volume name",
+      "hint": "Type the beginning of a name. Arrows move, Enter jumps, Escape closes.",
+      "none": "Nothing on this engine matches that."
+    },
     "filesTabName": "{name} files",
     "filesFailed": "Could not open the files of {name}: {reason}",
     "overview": {

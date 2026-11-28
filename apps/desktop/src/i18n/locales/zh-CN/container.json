@@ -295,6 +295,12 @@
     },
     "refresh": "重新读取",
     "dismiss": "关闭这条消息",
+    "quickSearch": {
+      "title": "快速搜索",
+      "placeholder": "容器、镜像、项目或卷的名称",
+      "hint": "输入名称开头即可。方向键移动，回车跳转，Esc 关闭。",
+      "none": "该引擎上没有匹配项。"
+    },
     "filesTabName": "{name} 的文件",
     "filesFailed": "无法打开 {name} 的文件：{reason}",
     "overview": {

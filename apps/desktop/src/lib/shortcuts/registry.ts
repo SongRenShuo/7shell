@@ -17,6 +17,7 @@ export type ShortcutActionId =
   | "global.uploadClipboard"
   | "global.toggleTransfers"
   | "global.toggleAssistant"
+  | "global.quickSearch"
   | "terminal.find"
   | "files.focusPath"
   | "files.filter"
@@ -60,6 +61,16 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     scope: "global",
     labelKey: "settings.shortcuts.actions.toggleAssistant",
     defaultBinding: "Mod+Shift+A",
+  },
+  // The command palette's own key, which is what every editor and browser this interface is used
+  // beside binds to it. Global rather than scoped: it has to open while a terminal has the
+  // keyboard, because that is exactly when somebody wants to jump somewhere else — and the shell
+  // on the far side loses Ctrl+K to nothing, since it is not a readline command.
+  {
+    id: "global.quickSearch",
+    scope: "global",
+    labelKey: "settings.shortcuts.actions.quickSearch",
+    defaultBinding: "Mod+K",
   },
   {
     id: "terminal.find",
