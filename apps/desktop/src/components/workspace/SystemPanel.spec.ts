@@ -401,3 +401,109 @@ describe("the system panel's first screen", () => {
     expect(lights().length).toBe(1);
   });
 });
+
+describe("the panel on a narrow surface", () => {
+  /**
+   * The panel is drawn in a floating window of its own on the desktop, and in the workspace's tab
+   * where the sidebar and the monitor panel have already taken their share. Neither of those
+   * widths is the window's, and both can be far narrower than the seven tabs want — so what is
+   * checked here is that the answer is the panel's own (`@container`, never a media query) and
+   * that nothing becomes unreachable when it is given.
+   *
+   * A test document lays nothing out, so the container's two branches are read off the markup the
+   * way this suite reads every other layout claim: the class is the mechanism, and the case fails
+   * the day it is dropped.
+   */
+  function tabs(): HTMLButtonElement[] {
+    return [...document.querySelectorAll<HTMLButtonElement>("[data-workbench-system-tabs] button")];
+  }
+
+  it("makes the tab row its own container, so seven titles fold to icons by the panel's width", async () => {
+    await mount();
+
+    const nav = document.querySelector<HTMLElement>("[data-workbench-system-tabs]");
+    expect(nav, "the tab row is drawn").not.toBeNull();
+    expect(nav!.className, "the row is the container its labels answer to").toContain("@container/tabs");
+    expect(nav!.className, "the row scrolls rather than running off the panel").toContain("overflow-x-auto");
+
+    // Seven sections, each a named button: the name is on the element, which is what keeps a
+    // folded label reachable to a pointer (the tooltip) and to a screen reader (the name).
+    const drawn = tabs();
+    expect(drawn).toHaveLength(7);
+    for (const tab of drawn) {
+      expect(tab.getAttribute("aria-label"), "every tab keeps its name").toBeTruthy();
+      expect(tab.getAttribute("title"), "and says it on hover").toBe(tab.getAttribute("aria-label"));
+      const label = tab.querySelector("span");
+      expect(label, "the label is the span the narrow branch folds").not.toBeNull();
+      expect(label!.className, "folded below the panel's narrow width").toContain("@max-[40rem]/tabs:hidden");
+    }
+  });
+
+  it("presses every section at any width — folding a label takes nothing away", async () => {
+    // Every section's shape is present, because a section with a key missing is not "empty" — it is
+    // a render error that takes the whole panel down (LESSONS A2). Switching through all seven also
+    // proves the folding is a re-stack: the button is the same button, pressed the same way.
+    overviewMock.mockResolvedValue({
+      services: [],
+      mounts: [],
+      disks: [],
+      accounts: [],
+      interfaces: [],
+      routes: [],
+      dns: [],
+      crontab: [],
+      logins: [],
+    } as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+
+    // The names come from the locale, so they are read off the panel rather than guessed: what is
+    // asserted is that every tab has one, that it is what the button says, and that pressing it
+    // lands. Seven, in the sections' own order.
+    const drawn = tabs();
+    expect(drawn).toHaveLength(7);
+    const names: string[] = [];
+    for (const tab of drawn) {
+      const name = tab.textContent?.trim() ?? "";
+      expect(name, "every tab says what it is").not.toBe("");
+      expect(tab.getAttribute("aria-label"), "and keeps the same name when the label folds").toBe(name);
+      names.push(name);
+      tab.click();
+      await nextTick();
+      expect(tab.className, "the chosen tab is the one drawn as chosen").toContain("bg-accent");
+    }
+    expect(new Set(names).size, "seven sections, seven names").toBe(7);
+  });
+
+  it("gives each wide table its own floor, so it scrolls instead of squeezing its columns", async () => {
+    // The `caa9f8e` rule, restated where the system panel's own tables are: a floor on the table,
+    // and the panel's own scroller is what scrolls. A floor on the wrapper would carry the panel's
+    // tabs and facts out of the window with it.
+    overviewMock.mockResolvedValue({
+      services: [
+        { name: "nginx.service", load: "loaded", active: "active", sub: "running", description: "A web server" },
+      ],
+      mounts: [],
+      disks: [{ name: "/dev/sda", size: "100G", kind: "disk", filesystem: "ext4", mount: "/", model: "QEMU" }],
+      accounts: [{ user: "root", uid: 0, gid: 0, home: "/root", shell: "/bin/bash", loggedIn: true, isRoot: true }],
+    } as unknown as Awaited<ReturnType<typeof systemOverview>>);
+    await mount();
+
+    function sectionTable(): HTMLTableElement {
+      const found = document.querySelector<HTMLTableElement>("[data-workbench-system] table");
+      if (!found) {
+        throw new Error("the section's table was not drawn");
+      }
+      return found;
+    }
+
+    for (const [index, floor] of [
+      [0, "780px"],
+      [1, "720px"],
+      [2, "620px"],
+    ] as const) {
+      tabs()[index].click();
+      await nextTick();
+      expect(sectionTable().style.minWidth, `tab ${index + 1}'s table keeps its floor`).toBe(floor);
+    }
+  });
+});
