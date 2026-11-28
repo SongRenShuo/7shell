@@ -22,7 +22,7 @@ use sevenshell_types::{
     ComposeProject, ComposeServiceRow, ContainerActionOutcome, ContainerCommitRequest, ContainerCreateRequest,
     ContainerDetail, ContainerDiskUsage, ContainerImage, ContainerImageRemoteDigest, ContainerImageTransfer,
     ContainerPruneReport, ContainerRegistryLogin, ContainerRegistrySettings, ContainerRuntime, ContainerRuntimeInfo,
-    ContainerStats, ContainerSummary, ImageLayer, NetworkCreateRequest, NetworkSummary, VolumeSummary,
+    ContainerStats, ContainerSummary, ImageLayer, NetworkCreateRequest, NetworkDetail, NetworkSummary, VolumeSummary,
 };
 
 use crate::commands::{self, ImageTransfer};
@@ -555,6 +555,18 @@ impl Provider {
         parse::network_container_count(&output, name)
     }
 
+    /// One network in full: the addresses the list row carries, plus the id and the containers
+    /// attached to it — the detail drawer's read.
+    ///
+    /// One inspect, on its own: the drawer is opened for one name, so there is no `ls` to fold in.
+    /// Read-only, and the same argv the guardrail builds, because it is the same question asked for
+    /// more of the answer.
+    pub async fn network_detail(&self, name: &str) -> Result<NetworkDetail, ShellError> {
+        let argv = commands::network_inspect(self.runtime, &[name.to_owned()])?;
+        let output = self.read(&argv).await?;
+        parse::network_detail(&output, name)
+    }
+
     pub async fn network_create(&self, request: &NetworkCreateRequest) -> Result<(), ShellError> {
         let argv = commands::network_create(self.runtime, request)?;
         self.runner.run(&argv).await.map(|_| ())
@@ -602,10 +614,30 @@ impl Provider {
 
     /// The volumes the engine holds. Read-only; the removal's guardrail is the engine's own
     /// refusal, which the removal answers with unchanged.
+    ///
+    /// Two reads, folded: the listing names the volumes, and one `ps -a` over every container names
+    /// who mounts what. The listing alone cannot answer "can I delete this" — the engine only says
+    /// so when the `rm` is refused — and a page that had to guess would be guessing about data.
+    /// The mount read degrades: a listing that answered is a page that draws, and a reference list
+    /// nobody could read leaves the counts at zero, which is the remove-able state the engine's own
+    /// refusal corrects if it disagrees.
     pub async fn volume_list(&self) -> Result<Vec<VolumeSummary>, ShellError> {
         let argv = commands::volume_list(self.runtime)?;
         let output = self.read(&argv).await?;
-        Ok(parse::volumes(&output))
+        let mounts = match commands::container_mounts(self.runtime, &self.namespace) {
+            Ok(argv) => match self.read(&argv).await {
+                Ok(output) => output,
+                Err(error) => {
+                    log::warn!("[container] the mount table behind a volume list failed: {error}");
+                    String::new()
+                }
+            },
+            Err(error) => {
+                log::warn!("[container] the mount table is not available on this runtime: {error}");
+                String::new()
+            }
+        };
+        Ok(parse::volumes(&output, &mounts))
     }
 
     /// Removes one named volume. A volume a container still mounts is refused by the engine
@@ -1703,6 +1735,35 @@ mod tests {
         assert_eq!(calls[1], vec!["docker", "network", "inspect", "bridge"]);
     }
 
+    /// The drawer's verb: one inspect on its own, no `ls` in front of it, and the names it is
+    /// attached to come back with their addresses.
+    #[tokio::test]
+    async fn the_network_detail_asks_one_inspect_and_answers_the_containers_it_names() {
+        let inspect = concat!(
+            "[{\"Name\":\"mem-net\",\"Id\":\"8f2b1c\",\"Driver\":\"bridge\",",
+            "\"IPAM\":{\"Config\":[{\"Subnet\":\"172.30.0.0/24\",\"Gateway\":\"172.30.0.1\"}]},",
+            "\"Containers\":{\"aaa111\":{\"Name\":\"web\",\"IPv4Address\":\"172.30.0.2/24\"}}}]"
+        );
+        let recorder = Arc::new(RecordingRunner {
+            output: inspect.to_owned(),
+            ..RecordingRunner::default()
+        });
+        let detail = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .network_detail("mem-net")
+            .await
+            .unwrap();
+        assert_eq!(detail.name, "mem-net");
+        assert_eq!(detail.subnet, "172.30.0.0/24");
+        assert_eq!(detail.attached.len(), 1);
+        assert_eq!(detail.attached[0].name, "web");
+        assert_eq!(detail.attached[0].ipv4_address, "172.30.0.2");
+        assert_eq!(
+            recorder.calls(),
+            vec![vec!["docker", "network", "inspect", "mem-net"]],
+            "one inspect: the drawer is opened for one name, so there is no ls to fold"
+        );
+    }
+
     #[tokio::test]
     async fn an_inspect_failure_behind_a_network_list_degrades_instead_of_failing() {
         let recorder = Arc::new(RecordingRunner {
@@ -1775,17 +1836,26 @@ mod tests {
 
         let listing = "{\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/site-data/_data\",\"Name\":\"site-data\",\"Scope\":\"local\"}\n"
             .to_owned();
-        let recorder = Arc::new(RecordingRunner {
-            output: listing,
-            ..RecordingRunner::default()
-        });
+        // Two answers now: the listing, then the mount table that says who holds what.
+        let mounts =
+            "aaa111|site-data:/usr/share/nginx/html,aaa111|logs:/var/log/nginx\nbbb222|site-data:/data\n".to_owned();
+        let recorder = Arc::new(RecordingRunner::with_answers(&[&listing, &mounts]));
         let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
         let volumes = provider.volume_list().await.unwrap();
         assert_eq!(volumes.len(), 1);
         assert_eq!(volumes[0].name, "site-data");
         assert_eq!(
-            recorder.calls().last().unwrap(),
-            &vec!["docker", "volume", "ls", "--format", "{{json .}}"]
+            volumes[0].containers,
+            vec!["aaa111".to_owned(), "bbb222".to_owned()],
+            "both containers mount it, and the same container twice counts once"
+        );
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2, "one listing and one mount table");
+        assert_eq!(calls[0], vec!["docker", "volume", "ls", "--format", "{{json .}}"]);
+        assert_eq!(
+            calls[1],
+            vec!["docker", "ps", "-a", "--format", "{{.ID}}|{{.Mounts}}"],
+            "the reference read is the container list asked for its mounts"
         );
 
         let recorder = Arc::new(RecordingRunner {

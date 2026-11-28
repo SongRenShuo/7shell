@@ -73,11 +73,13 @@
         "mountpoint": "Mountpoint on the engine's host",
         "size": "Size",
         "createdAt": "Created",
+        "usedBy": "Containers",
         "menu": "Volume {name}",
         "remove": "Remove",
         "removeTitle": "Remove the volume “{name}”?",
         "removeMessage": "The volume and everything stored in it goes away. The engine refuses to remove a volume while a container still mounts it, and its refusal is the sentence the strip shows.",
         "removeVerb": "Remove",
+        "retryRemove": "Ask again",
         "loading": "Reading volumes…",
         "none": "This engine has no volumes of its own to show.",
         "noMatch": "No volume matches this filter."
@@ -146,11 +148,23 @@
         "removeTitle": "Remove the network “{name}”?",
         "removeMessage": "The network goes away. Containers still attached lose it; the engine refuses to remove a network while any are attached.",
         "removeVerb": "Remove",
+        "retryRemove": "Ask again",
         "submit": "Create",
         "creating": "Creating…",
         "loading": "Reading networks…",
         "none": "This engine has no networks of its own to show.",
-        "noMatch": "No network matches this filter."
+        "noMatch": "No network matches this filter.",
+        "detailTitle": "Network {name}",
+        "detailLoading": "Reading the network…",
+        "scope": "Scope",
+        "ipRange": "IP range",
+        "ipv6": "IPv6",
+        "internal": "Internal",
+        "on": "Yes",
+        "off": "No",
+        "attached": "Attached containers",
+        "attachedNone": "Nothing is attached to this network right now.",
+        "viewContainers": "Show these containers"
       },
       "compose": {
         "search": "Filter by project name",
@@ -187,6 +201,7 @@
         "downTitle": "Bring down the project “{name}”?",
         "downMessage": "The project's containers will stop and be removed. Networks the project made go with it; volumes with names stay.",
         "up": "Start",
+        "retryAction": "Ask again",
         "upTitle": "Start the project “{name}”?",
         "upMessage": "The project is brought up detached from the project's own file; the containers are created and started.",
         "edit": "Edit YAML",
@@ -204,7 +219,13 @@
         "rebuildAck": "I understand the rebuild restarts the services.",
         "rebuildAckRequired": "Tick the acknowledgment first; the apply waits for it.",
         "export": "Export",
-        "exportRefused": "The file channel would not open, so the Compose file on the engine's host cannot be exported."
+        "exportRefused": "The file channel would not open, so the Compose file on the engine's host cannot be exported.",
+        "liveUp": "Show output",
+        "liveUpHint": "Show the engine's own progress while a project starts.",
+        "upTitleShort": "Starting {name}",
+        "upRunning": "running",
+        "upEnded": "done",
+        "upWaiting": "Waiting for the engine…"
       },
       "tile": {
         "containers": "Containers · {running} running",
@@ -281,6 +302,12 @@
     },
     "refresh": "Read again",
     "dismiss": "Dismiss this message",
+    "quickSearch": {
+      "title": "Quick search",
+      "placeholder": "Container, image, project or volume name",
+      "hint": "Type the beginning of a name. Arrows move, Enter jumps, Escape closes.",
+      "none": "Nothing on this engine matches that."
+    },
     "filesTabName": "{name} files",
     "filesFailed": "Could not open the files of {name}: {reason}",
     "overview": {
@@ -311,6 +338,8 @@
       "stateValue": "State: {name}",
       "clearImage": "Clear the image filter",
       "clearState": "Clear the state filter",
+      "ids": "{count} related containers",
+      "clearIds": "Clear the related-containers filter",
       "none": "No container matches these filters."
     },
     "col": {

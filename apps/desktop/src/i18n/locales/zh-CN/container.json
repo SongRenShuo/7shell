@@ -73,11 +73,13 @@
         "mountpoint": "引擎宿主上的挂载点",
         "size": "大小",
         "createdAt": "创建时间",
+        "usedBy": "关联容器",
         "menu": "卷 {name}",
         "remove": "删除",
         "removeTitle": "删除卷“{name}”？",
         "removeMessage": "卷及其中的数据将被删除。仍有容器挂载时引擎会拒绝删除，其拒绝原文会显示在横幅上。",
         "removeVerb": "删除",
+        "retryRemove": "重新确认",
         "loading": "正在读取卷…",
         "none": "该引擎还没有可显示的卷。",
         "noMatch": "没有卷匹配该筛选。"
@@ -146,11 +148,23 @@
         "removeTitle": "删除网络“{name}”？",
         "removeMessage": "网络将被删除。仍有容器挂载时引擎会拒绝删除；请先摘掉相关容器再删。",
         "removeVerb": "删除",
+        "retryRemove": "重新确认",
         "submit": "创建",
         "creating": "正在创建…",
         "loading": "正在读取网络…",
         "none": "该引擎还没有可显示的网络。",
-        "noMatch": "没有网络匹配该筛选。"
+        "noMatch": "没有网络匹配该筛选。",
+        "detailTitle": "网络 {name}",
+        "detailLoading": "正在读取该网络…",
+        "scope": "作用域",
+        "ipRange": "IP 范围",
+        "ipv6": "IPv6",
+        "internal": "内部网络",
+        "on": "是",
+        "off": "否",
+        "attached": "关联容器",
+        "attachedNone": "当前没有容器连接到该网络。",
+        "viewContainers": "查看这些容器"
       },
       "compose": {
         "search": "按项目名筛选",
@@ -187,6 +201,7 @@
         "downTitle": "下线项目“{name}”？",
         "downMessage": "项目的容器将停止并被移除。项目创建的网络随之删除；命名卷会保留。",
         "up": "启动",
+        "retryAction": "重新确认",
         "upTitle": "启动项目“{name}”？",
         "upMessage": "将以项目自己的 Compose 文件以分离模式启动；容器会被创建并运行。",
         "edit": "编辑 YAML",
@@ -204,7 +219,13 @@
         "rebuildAck": "我已知晓重建将重启服务。",
         "rebuildAckRequired": "请先勾选确认，再执行保存并应用。",
         "export": "导出",
-        "exportRefused": "文件通道未能打开，无法导出引擎宿主上的 Compose 文件。"
+        "exportRefused": "文件通道未能打开，无法导出引擎宿主上的 Compose 文件。",
+        "liveUp": "显示实时输出",
+        "liveUpHint": "项目启动时显示引擎的实时进度。",
+        "upTitleShort": "正在启动 {name}",
+        "upRunning": "进行中",
+        "upEnded": "结束",
+        "upWaiting": "等待引擎输出…"
       },
       "tile": {
         "containers": "容器 · 运行中 {running}",
@@ -281,6 +302,12 @@
     },
     "refresh": "重新读取",
     "dismiss": "关闭这条消息",
+    "quickSearch": {
+      "title": "快速搜索",
+      "placeholder": "容器、镜像、项目或卷的名称",
+      "hint": "输入名称开头即可。方向键移动，回车跳转，Esc 关闭。",
+      "none": "该引擎上没有匹配项。"
+    },
     "filesTabName": "{name} 的文件",
     "filesFailed": "无法打开 {name} 的文件：{reason}",
     "overview": {
@@ -311,6 +338,8 @@
       "stateValue": "状态：{name}",
       "clearImage": "清除镜像过滤",
       "clearState": "清除状态过滤",
+      "ids": "关联容器 {count} 个",
+      "clearIds": "清除关联容器过滤",
       "none": "没有匹配这些过滤条件的容器。"
     },
     "col": {

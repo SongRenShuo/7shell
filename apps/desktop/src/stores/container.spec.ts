@@ -922,6 +922,36 @@ describe("pure helpers", () => {
     expect(filterContainers(containers, { text: "0123456789abcdef" })).toHaveLength(1);
   });
 
+  it("keeps only the containers a network's or a volume's drawer named, by id", () => {
+    const web = container();
+    const worker = container({
+      id: "b0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      name: "worker",
+    });
+    const sidecar = container({
+      id: "c0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      name: "sidecar",
+    });
+    const containers = [web, worker, sidecar];
+
+    // The full id, which is what the engine's own inspect prints.
+    expect(filterContainers(containers, { ids: [web.id] }).map((entry) => entry.name)).toEqual(["web"]);
+    // The twelve characters a `ps` row carries: the match is a prefix either way, so a shorter
+    // wanted id still finds the row it names.
+    expect(filterContainers(containers, { ids: ["b0123456789a"] }).map((entry) => entry.name)).toEqual(["worker"]);
+    // Two ids keep two rows, in the list's own order rather than the array's.
+    expect(filterContainers(containers, { ids: [sidecar.id, web.id] }).map((entry) => entry.name)).toEqual([
+      "web",
+      "sidecar",
+    ]);
+    // An empty list is the jump itself — "nothing holds it" — not "no filter".
+    expect(filterContainers(containers, { ids: [] })).toHaveLength(0);
+    // Null is the absence of the jump, so everything stays.
+    expect(filterContainers(containers, { ids: null })).toHaveLength(3);
+    // The ids narrow beside the other filters rather than replacing them.
+    expect(filterContainers(containers, { ids: [web.id], state: "exited" })).toHaveLength(0);
+  });
+
   it("filters images by repository, tag or id and leaves them in order", () => {
     const images = [image(), image({ id: "sha256:beef", repository: "redis", tag: "7" })];
     expect(filterImages(images, "")).toHaveLength(2);

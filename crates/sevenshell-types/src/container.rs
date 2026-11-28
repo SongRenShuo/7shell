@@ -353,6 +353,15 @@ pub struct VolumeSummary {
     pub size: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub created_at: String,
+    /// The containers mounted from this volume right now, by id, in the order the engine listed
+    /// them.
+    ///
+    /// `volume ls` says nothing about who holds a volume; the mount table comes from the container
+    /// list, which the volumes page has to read anyway to answer "can I delete this". An empty list
+    /// here means nothing mounted it — which is exactly what lets a removal through — so the page
+    /// draws it as a zero rather than a dash, the way the networks page draws its count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<String>,
 }
 
 /// What one prune came back with: the bytes the engine says it gave back and the objects it named
@@ -611,6 +620,52 @@ pub struct NetworkSummary {
     /// How many containers are attached right now. The removal guardrail reads this before a
     /// network is allowed to leave.
     pub containers: u32,
+}
+
+/// One container attached to a network, as the network's detail drawer lists it.
+///
+/// The address is the one the engine handed the container on that network, with the prefix length
+/// taken off: the drawer answers "who is on this network, and where", and a `/16` on every row says
+/// nothing the subnet line does not already say.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkAttachedContainer {
+    /// The container's short id, which is the key the engine lists it under.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ipv4_address: String,
+}
+
+/// One network in full, for the detail drawer: everything the list row carries, plus the id and the
+/// containers the engine says are attached right now.
+///
+/// The list row already folds an inspect, but the drawer is the place a person asks the question the
+/// row only counts — "which containers, and on what address" — so this is the inspect read on its
+/// own, with no `ls` behind it. A field the engine did not print stays empty rather than guessed at.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDetail {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub driver: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subnet: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gateway: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ip_range: String,
+    #[serde(default)]
+    pub ipv6: bool,
+    #[serde(default)]
+    pub internal: bool,
+    /// The containers attached right now, in the order the engine listed them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached: Vec<NetworkAttachedContainer>,
 }
 
 /// Everything the network create form collects.

@@ -33,6 +33,7 @@ import type {
   ContainerSummary,
   ImageLayer,
   NetworkCreateRequest,
+  NetworkDetail,
   NetworkSummary,
   VolumeSummary,
 } from "@/types/container";
@@ -985,6 +986,9 @@ export const backend = {
   dockerNetworks: {
     list: (connectionId: string): Promise<NetworkSummary[]> =>
       forward("network_list", () => desktop.networkList(connectionId)),
+    /** One network in full, for the drawer: addresses, id, and what is attached right now. */
+    detail: (connectionId: string, name: string): Promise<NetworkDetail> =>
+      forward("network_detail", () => desktop.networkDetail(connectionId, name)),
     create: (connectionId: string, request: NetworkCreateRequest): Promise<void> =>
       forward("network_create", () => desktop.networkCreate(connectionId, request)),
     remove: (connectionId: string, name: string): Promise<void> =>

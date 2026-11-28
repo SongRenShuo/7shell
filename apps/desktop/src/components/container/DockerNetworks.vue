@@ -12,6 +12,11 @@
  * network is made by somebody's own hand, so a list that refreshed itself would be guessing. The
  * failures land on this page's own strip, in the words the error catalog keeps for the code —
  * including the guardrail's own sentence, which names the network and the count.
+ *
+ * A row opens the network's detail drawer, which is where the count becomes a list: the addresses a
+ * person came to read, and the containers holding it, by name. That read belongs to the drawer — it
+ * is one inspect of its own — so a drawer that fails says so inside the drawer and leaves this
+ * page's strip, and this page's list, exactly as they were.
  */
 import { Ellipsis, LoaderCircle, RotateCw, X } from "@lucide/vue";
 import { computed, onMounted, ref } from "vue";
@@ -33,9 +38,15 @@ import type { ContainerTab } from "@/stores/terminals";
 import type { NetworkSummary } from "@/types/container";
 
 import ContainerDialog from "./ContainerDialog.vue";
+import NetworkDetailDrawer from "./NetworkDetailDrawer.vue";
 import { filterNetworks, isValidCidr, isValidGateway, isValidNetworkName } from "./networks";
 
 const props = defineProps<{ tab: ContainerTab; session: ContainerSession }>();
+
+const emit = defineEmits<{
+  /** Somebody asked which containers hold a network: the pane shows the list, filtered to them. */
+  "view-containers": [ids: readonly string[]];
+}>();
 
 const { t } = useI18n();
 const { openMenu } = useContextMenu();
@@ -73,10 +84,15 @@ async function load(): Promise<void> {
     if (props.session.connectionId === connectionId) {
       networks.value = answer;
       failure.value = null;
+      retryKind.value = null;
+      removableRetry.value = null;
     }
   } catch (error) {
     if (props.session.connectionId === connectionId) {
       failure.value = asShellError(error, "network_list");
+      // A read: the retry is the same read, in place.
+      retryKind.value = "read";
+      removableRetry.value = null;
     }
   } finally {
     if (props.session.connectionId === connectionId) {
@@ -92,6 +108,43 @@ onMounted(() => {
 // -- the row's menu and removal ---------------------------------------------------
 
 const removing = ref<NetworkSummary | null>(null);
+
+/**
+ * What the strip's retry should do, which depends on what failed.
+ *
+ * A read that failed is retried in place; a write that failed goes back to the confirmation step.
+ * The split is the workspace's rule: asking a read again is what a person would do anyway, while a
+ * removal the engine refused is a removal that has to be asked about again out loud.
+ */
+const retryKind = ref<"read" | "write" | null>(null);
+/** The network whose removal was refused: what the write retry re-asks about. */
+const removableRetry = ref<NetworkSummary | null>(null);
+
+function dismissFailure(): void {
+  failure.value = null;
+  retryKind.value = null;
+  removableRetry.value = null;
+}
+
+/** Back to the confirmation step, which is the gate the refused removal went through. */
+function retryRemove(): void {
+  const network = removableRetry.value;
+  if (network === null) {
+    return;
+  }
+  removing.value = network;
+}
+
+/** The network whose drawer is open, or null. The drawer does its own read. */
+const detailTarget = ref<NetworkSummary | null>(null);
+
+function openDetail(network: NetworkSummary): void {
+  detailTarget.value = network;
+}
+
+function closeDetail(): void {
+  detailTarget.value = null;
+}
 
 function openRowMenu(event: MouseEvent, network: NetworkSummary): void {
   const entries: MenuEntry[] = [
@@ -118,12 +171,17 @@ async function removeNetwork(): Promise<void> {
   try {
     await backend.dockerNetworks.remove(connectionId, network.name);
     failure.value = null;
+    retryKind.value = null;
+    removableRetry.value = null;
     void load();
   } catch (error) {
     // A network still in use is refused with the catalog's own sentence, which names the network
     // and the count — the page draws exactly that, on its strip. Nothing changed on the engine,
     // so nothing is read again: a reload here would wipe the refusal nobody has read yet.
     failure.value = asShellError(error, "network_remove");
+    // A write: the retry goes back to the confirmation, which is the gate this one went through.
+    retryKind.value = "write";
+    removableRetry.value = network;
   }
 }
 
@@ -238,11 +296,32 @@ async function submitCreate(): Promise<void> {
     >
       <span class="min-w-0 flex-1 text-[11px]">{{ describe(failure) }}</span>
       <button
+        v-if="retryKind === 'read'"
+        type="button"
+        class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('container.retry')"
+        :aria-label="t('container.retry')"
+        data-networks-retry
+        @click="load()"
+      >
+        <RotateCw :size="11" />
+      </button>
+      <button
+        v-else-if="retryKind === 'write' && removableRetry !== null"
+        type="button"
+        class="shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('container.desktop.networks.retryRemove')"
+        data-networks-retry-write
+        @click="retryRemove()"
+      >
+        {{ t("container.desktop.networks.retryRemove") }}
+      </button>
+      <button
         type="button"
         class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         :title="t('container.dismiss')"
         :aria-label="t('container.dismiss')"
-        @click="failure = null"
+        @click="dismissFailure()"
       >
         <X :size="11" />
       </button>
@@ -279,6 +358,8 @@ async function submitCreate(): Promise<void> {
             v-for="network in rows"
             :key="network.name"
             :class="cn(rowClass('page', { clickable: true, striped: true }))"
+            data-networks-row
+            @click="openDetail(network)"
           >
             <td :class="TABLE.page.cell">
               <span class="block truncate font-mono text-[11px]" :title="network.name">{{ network.name }}</span>
@@ -308,7 +389,7 @@ async function submitCreate(): Promise<void> {
                 class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-[color-mix(in_srgb,var(--workbench-on-picture)_6%,transparent)] hover:text-foreground"
                 :title="t('container.desktop.networks.menu', { name: network.name })"
                 :aria-label="t('container.desktop.networks.menu', { name: network.name })"
-                @click="openRowMenu($event, network)"
+                @click.stop="openRowMenu($event, network)"
               >
                 <Ellipsis :size="12" />
               </button>
@@ -411,6 +492,17 @@ async function submitCreate(): Promise<void> {
         </WbButton>
       </template>
     </ContainerDialog>
+
+    <!--
+      The network's own drawer: one inspect, read when it opens, listing the containers the row
+      only counted. Its read is its own, so its failure stays in it and the list behind it stands.
+    -->
+    <NetworkDetailDrawer
+      :target="detailTarget"
+      :connection-id="props.session.connectionId"
+      @close="closeDetail()"
+      @view-containers="emit('view-containers', $event.attached?.map((container) => container.id) ?? [])"
+    />
 
     <!--
       Removal keeps the workspace's gate: the confirmation carries the consequence — including the

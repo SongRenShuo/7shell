@@ -28,6 +28,7 @@ import DockerOverview from "@/components/container/DockerOverview.vue";
 import DockerVolumes from "@/components/container/DockerVolumes.vue";
 import DockerCompose from "@/components/container/DockerCompose.vue";
 import ContainerUpgradeDialog from "@/components/container/ContainerUpgradeDialog.vue";
+import QuickSearchPalette from "@/components/container/QuickSearchPalette.vue";
 import WbSideNav, { type SideNavItem } from "@/components/container/WbSideNav.vue";
 import Select, { type SelectOption } from "@/components/ui/Select.vue";
 import WbButton from "@/components/ui/WbButton.vue";
@@ -35,7 +36,11 @@ import { describeShellError } from "@/i18n/errors";
 import { useToast } from "@/composables/useToast";
 import { backend } from "@/lib/backend/api";
 import { asShellError } from "@/lib/backend/errors";
+import { matchesShortcut } from "@/lib/shortcuts/binding";
+import { resolveBindings } from "@/lib/shortcuts/registry";
 import { cn } from "@/lib/utils";
+import { useAppStore } from "@/stores/app";
+import { usePreferencesStore } from "@/stores/preferences";
 import { describeContainerError, supportsNamespace, useContainerStore } from "@/stores/container";
 import type { ContainerTab } from "@/stores/terminals";
 import type { ContainerDetail, ContainerSummary } from "@/types/container";
@@ -60,6 +65,8 @@ type ContainerView = "overview" | "containers" | "images" | "volumes" | "cleanup
 
 const { t } = useI18n();
 const containers = useContainerStore();
+const preferences = usePreferencesStore();
+const app = useAppStore();
 
 const desktop = computed(() => props.layout === "desktop");
 
@@ -68,6 +75,11 @@ const view = ref<ContainerView>("overview");
 const imageFilter = ref<string | null>(null);
 /** Set when the overview's state counts were clicked. */
 const stateFilter = ref<string | null>(null);
+/**
+ * Set when a network's or a volume's drawer asked to see the containers holding it. Null is "no
+ * jump"; an empty list is the jump itself — a list of nothing, rather than every container.
+ */
+const idsFilter = ref<readonly string[] | null>(null);
 /** Whether the desktop's create wizard is open; the flat workspace has no wizard to open. */
 const wizardOpen = ref(false);
 /** The container the upgrade dialog is working on, and whether the dialog is showing. */
@@ -191,6 +203,7 @@ function retry(): void {
 
 function showState(state: string): void {
   imageFilter.value = null;
+  idsFilter.value = null;
   // The total is the absence of a state filter, not a state called "": the list reads `null` as
   // "any state" and an empty string as a state nothing matches.
   stateFilter.value = state === "" ? null : state;
@@ -199,7 +212,23 @@ function showState(state: string): void {
 
 function showRelatedContainers(reference: string): void {
   stateFilter.value = null;
+  idsFilter.value = null;
   imageFilter.value = reference;
+  view.value = "containers";
+}
+
+/**
+ * Shows the containers a network's or a volume's drawer named.
+ *
+ * Every other filter is cleared, the way the image jump clears the state: a person who asked "which
+ * containers hold this" is asking for that list, not for that list narrowed by something left over
+ * from a minute ago. An empty answer still goes through — the jump happened, and a list that says
+ * "nothing here" is the true answer to a network whose containers vanished between the read and now.
+ */
+function showContainerIds(ids: readonly string[]): void {
+  imageFilter.value = null;
+  stateFilter.value = null;
+  idsFilter.value = [...ids];
   view.value = "containers";
 }
 
@@ -241,6 +270,51 @@ function openUpgrade(container: ContainerSummary): void {
 
 const { toast } = useToast();
 
+// -- the quick search --------------------------------------------------------------
+
+/**
+ * The palette's open state, and the key that opens it.
+ *
+ * The key is read from the shortcuts table rather than spelled out, so the settings page's
+ * rebinding reaches it. It is listened for on the pane's own root — the Docker window, where a jump
+ * means something — and not on the window, because the application tab and the desktop window can
+ * both hold a container tab and only the one on screen may answer.
+ */
+const quickSearchOpen = ref(false);
+const shortcuts = computed(() => resolveBindings(preferences.keybindings));
+const platform = computed(() => app.info?.os ?? "");
+
+function onPaneKeydown(event: KeyboardEvent): void {
+  if (!matchesShortcut(event, shortcuts.value["global.quickSearch"], platform.value)) {
+    return;
+  }
+  event.preventDefault();
+  quickSearchOpen.value = !quickSearchOpen.value;
+}
+
+/** The palette's four jumps. Each one clears what the others set, so a jump lands on itself. */
+function pickQuickContainer(id: string): void {
+  showContainerIds([id]);
+}
+
+function pickQuickImage(reference: string): void {
+  showRelatedContainers(reference);
+}
+
+function pickQuickProject(name: string): void {
+  pendingProjectFilter.value = name;
+  view.value = "compose";
+}
+
+function pickQuickVolume(ids: readonly string[]): void {
+  showContainerIds(ids);
+}
+
+/**
+ * The project a palette jump named, handed to the Compose page's own filter. The page owns that
+ * field — it is its search box — so the pane says which project and the page takes it up.
+ */
+const pendingProjectFilter = ref<string | null>(null);
 /**
  * Answers the list's clone ask: inspect the container, hand the wizard what it carried, open the
  * wizard. The default not started is part of the prefill, so the review is the last word before
@@ -357,7 +431,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="relative flex min-h-0 flex-1 flex-col">
+  <section class="relative flex min-h-0 flex-1 flex-col" @keydown="onPaneKeydown">
+    <!--
+      The quick search: the window's own jump, opened from the table's key. It sits over the pane
+      rather than in a tab, because what it finds is every page's rows at once.
+    -->
+    <QuickSearchPalette
+      :open="quickSearchOpen"
+      :session="session"
+      @close="quickSearchOpen = false"
+      @pick-container="pickQuickContainer"
+      @pick-image="pickQuickImage"
+      @pick-project="pickQuickProject"
+      @pick-volume="pickQuickVolume"
+    />
     <!--
       The tab already names the session and its kind, so the strip carries only what the page alone
       can offer: a runtime with namespaces has the picker, and the desktop's containers page has the
@@ -555,8 +642,10 @@ onBeforeUnmount(() => {
             :layout="layout"
             :image-filter="imageFilter"
             :state-filter="stateFilter"
+            :ids-filter="idsFilter"
             @clear-image-filter="imageFilter = null"
             @clear-state-filter="stateFilter = null"
+            @clear-ids-filter="idsFilter = null"
             @filter-state="stateFilter = $event"
             @clone="cloneContainer"
             @monitor="openMonitor"
@@ -592,16 +681,27 @@ onBeforeUnmount(() => {
             @view-related="showRelatedContainers"
           />
           <!-- v-show, like the rest: a network the page was about to create survives a look away. -->
-          <DockerNetworks v-show="desktop && view === 'networks'" :tab="props.tab" :session="session" />
+          <DockerNetworks
+            v-show="desktop && view === 'networks'"
+            :tab="props.tab"
+            :session="session"
+            @view-containers="showContainerIds"
+          />
           <DockerCompose
             v-show="desktop && view === 'compose'"
             :tab="props.tab"
             :session="session"
+            :focus-project="pendingProjectFilter"
+            @focus-project-taken="pendingProjectFilter = null"
             @running-count="composeRunning = $event"
           />
           <!-- The volumes page reads and asks about removals; the cleanup page reads first and
                prunes second. Both stay mounted across views like every other page here. -->
-          <DockerVolumes v-show="desktop && view === 'volumes'" :session="session" />
+          <DockerVolumes
+            v-show="desktop && view === 'volumes'"
+            :session="session"
+            @view-containers="showContainerIds"
+          />
           <DockerCleanup v-show="desktop && view === 'cleanup'" :session="session" />
         </div>
       </div>

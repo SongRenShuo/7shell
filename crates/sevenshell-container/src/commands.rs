@@ -41,6 +41,11 @@ const PS_FORMAT_DOCKER: &str =
 /// the rename is a remembered fallback, not the default.
 const PS_FORMAT_DOCKER_HEALTH_STATUS: &str =
     "{{.ID}}|{{.Image}}|{{.Names}}|{{.State}}|{{.Status}}|{{.Ports}}|{{.CreatedAt}}|{{.HealthStatus}}";
+
+/// The two columns the volumes page needs to answer "who holds this": the container's own id, and
+/// the mount table the engine prints as `volume:/path` (a bind is a bare path, and a container with
+/// nothing mounted prints nothing).
+const PS_FORMAT_DOCKER_MOUNTS: &str = "{{.ID}}|{{.Mounts}}";
 const JSON_FORMAT: &str = "{{json .}}";
 /// WSLC's `--format` takes a fixed vocabulary, not a template.
 const WSLC_FORMAT: &str = "json";
@@ -771,6 +776,22 @@ pub(crate) fn volume_list(runtime: ContainerRuntime) -> Result<Vec<String>, Shel
     argv.push("volume".to_owned());
     argv.push("ls".to_owned());
     argv.extend(json_format_flag(runtime));
+    Ok(argv)
+}
+
+/// The container list again, asked for its mounts: the volumes page's second read.
+///
+/// `volume ls` never says who holds a volume, so the reference list comes from the containers —
+/// one `ps -a` over every container, the same argv shape the container list uses, with the mount
+/// table in place of the columns that page draws. The engine's own `.Mounts` answers
+/// `volume:/path,...` (or a plain path for a bind), which is what the parser reads.
+pub(crate) fn container_mounts(runtime: ContainerRuntime, namespace: &str) -> Result<Vec<String>, ShellError> {
+    require_docker(runtime, "the volume reference list on this runtime")?;
+    let mut argv = base(runtime, namespace);
+    argv.push("ps".to_owned());
+    argv.push("-a".to_owned());
+    argv.push("--format".to_owned());
+    argv.push(PS_FORMAT_DOCKER_MOUNTS.to_owned());
     Ok(argv)
 }
 
@@ -2498,6 +2519,11 @@ mod tests {
         assert_eq!(
             volume_remove(ContainerRuntime::Docker, "site-data").unwrap(),
             vec!["docker", "volume", "rm", "site-data"]
+        );
+        // The reference read: the container list asked for its mount table, and nothing else.
+        assert_eq!(
+            container_mounts(ContainerRuntime::Docker, "").unwrap(),
+            vec!["docker", "ps", "-a", "--format", "{{.ID}}|{{.Mounts}}"]
         );
         for name in ["", "  ", "--force", "-f", "a\nb"] {
             assert!(

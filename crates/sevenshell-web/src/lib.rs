@@ -1537,6 +1537,11 @@ async fn dispatch(state: &WebState, cmd: &str, args: Value) -> Result<Value, She
             let connection_id: String = from_args(&args, "connectionId")?;
             to_value(state.core.network_list(&connection_id).await?)
         }
+        "network_detail" => {
+            let connection_id: String = from_args(&args, "connectionId")?;
+            let name: String = from_args(&args, "name")?;
+            to_value(state.core.network_detail(&connection_id, &name).await?)
+        }
         "network_create" => {
             let connection_id: String = from_args(&args, "connectionId")?;
             let request: NetworkCreateRequest = from_args(&args, "request")?;

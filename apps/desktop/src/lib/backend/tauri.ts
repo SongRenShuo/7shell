@@ -49,6 +49,7 @@ import type {
   ContainerSummary,
   ImageLayer,
   NetworkCreateRequest,
+  NetworkDetail,
   NetworkSummary,
   VolumeSummary,
 } from "@/types/container";
@@ -1627,6 +1628,11 @@ export async function onContainerStreamEnd(listener: (payload: ContainerStreamEn
 
 export function networkList(connectionId: string): Promise<NetworkSummary[]> {
   return invoke<NetworkSummary[]>("network_list", { connectionId });
+}
+
+/** One network in full, for the detail drawer: the addresses, the id and what is attached. */
+export function networkDetail(connectionId: string, name: string): Promise<NetworkDetail> {
+  return invoke<NetworkDetail>("network_detail", { connectionId, name });
 }
 
 export function networkCreate(connectionId: string, request: NetworkCreateRequest): Promise<void> {

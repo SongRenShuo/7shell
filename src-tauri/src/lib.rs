@@ -357,6 +357,7 @@ pub fn run() {
             commands::container::docker_info,
             commands::container::image_remote_digest,
             commands::network::network_list,
+            commands::network::network_detail,
             commands::network::network_create,
             commands::network::network_remove,
             commands::compose::compose_ls,

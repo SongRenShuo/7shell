@@ -229,6 +229,12 @@ export interface ContainerQuery {
   readonly state?: string | null;
   /** An image reference, as the images view names it. */
   readonly image?: string | null;
+  /**
+   * The containers to keep, by id — the jump a network or a volume makes ("show what holds this").
+   * The ids come from the engine's own inspect, which prints the full 64-character id, while a `ps`
+   * row carries the twelve the runtime prints, so the match is a prefix either way.
+   */
+  readonly ids?: readonly string[] | null;
   readonly runningOnly?: boolean;
 }
 
@@ -281,6 +287,10 @@ export function filterContainers(
   const text = (query.text ?? "").trim().toLowerCase();
   const state = query.state ?? null;
   const image = query.image ?? null;
+  // An empty list is "the jump found nothing to keep", which is a list with nothing on it — not
+  // "no filter". Reading it as no filter would show the whole engine to somebody who asked to see
+  // the containers holding one network.
+  const ids = query.ids ? new Set(query.ids.map((id) => id.replace(/^sha256:/, ""))) : null;
 
   return containers.filter((container) => {
     if (query.runningOnly && container.state !== "running") {
@@ -291,6 +301,19 @@ export function filterContainers(
     }
     if (image !== null && !matchesImage(container, image)) {
       return false;
+    }
+    if (ids !== null) {
+      const id = container.id.replace(/^sha256:/, "");
+      let kept = false;
+      for (const wanted of ids) {
+        if (id === wanted || id.startsWith(wanted) || wanted.startsWith(id)) {
+          kept = true;
+          break;
+        }
+      }
+      if (!kept) {
+        return false;
+      }
     }
     if (text !== "") {
       const haystack = `${container.name}\n${container.image}\n${container.id}`.toLowerCase();

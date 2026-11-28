@@ -7,7 +7,7 @@
 //! what the policy matrix says about `Caution`.
 
 use sevenshell_error::ShellError;
-use sevenshell_types::{NetworkCreateRequest, NetworkSummary};
+use sevenshell_types::{NetworkCreateRequest, NetworkDetail, NetworkSummary};
 
 use crate::Core;
 
@@ -15,6 +15,15 @@ impl Core {
     /// The networks of one engine, with their addresses and attached containers folded in.
     pub async fn network_list(&self, connection_id: &str) -> Result<Vec<NetworkSummary>, ShellError> {
         self.container_provider(connection_id)?.network_list().await
+    }
+
+    /// One network in full, for the detail drawer: the addresses the row carries, plus the id and
+    /// the containers attached right now.
+    ///
+    /// Read-only, and it carries no gate for that reason — reading a network changes nothing, and a
+    /// confirmation in front of a read is one nobody should have to give.
+    pub async fn network_detail(&self, connection_id: &str, name: &str) -> Result<NetworkDetail, ShellError> {
+        self.container_provider(connection_id)?.network_detail(name).await
     }
 
     /// Creates one network from a request the interface filled in.
