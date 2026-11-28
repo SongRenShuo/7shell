@@ -36,8 +36,25 @@ import { useFilesStore } from "@/stores/files";
 import { useTailStore } from "@/stores/tail";
 import type { TransferState } from "@/types/session";
 
-/** Where a notice came from, which is also how the panel groups them. */
-export type NoticeSource = "transfer" | "container" | "image" | "tail" | "power" | "browser" | "service" | "forward";
+/**
+ * Where a notice came from, which is also how the panel groups them.
+ *
+ * `editor` is the text editor's own: a save that landed, a save that was refused as stale, a copy
+ * written beside a file. It exists because those are the things a person wants to hear about after
+ * leaving the window — and because the alternative was reporting them through a toast nobody sees
+ * once the frame is behind another. `service` and `forward` are the system panel's and the forwards
+ * window's, each reporting a verb that actually ran.
+ */
+export type NoticeSource =
+  | "transfer"
+  | "container"
+  | "image"
+  | "tail"
+  | "power"
+  | "browser"
+  | "service"
+  | "forward"
+  | "editor";
 
 /** One notice: what happened, in the caller's vocabulary, and where a click on it goes. */
 export interface WorkbenchNotice {

@@ -56,7 +56,8 @@
     },
     "file": {
       "notText": "{path} is not a text file, so the editor cannot show it.",
-      "tooLarge": "{path} is above the {limit} MB the text editor can open. Download it and use a local tool."
+      "tooLarge": "{path} is above the {limit} MB the text editor can open. Download it and use a local tool.",
+      "modifiedSinceRead": "{path} changed on the far side after the editor read it. Overwrite it, save a copy beside it, or re-read and merge."
     },
     "fs": {
       "grantUnknown": "That file was not chosen through the file dialog, so it cannot be read.",

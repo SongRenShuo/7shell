@@ -38,6 +38,7 @@ const GROUPS = {
   browser: "Browser handover",
   service: "Services",
   forward: "Forwards",
+  editor: "Editor",
 };
 
 function row(id: string, source: NoticeRow["source"], extra: Partial<NoticeRow> = {}): NoticeRow {

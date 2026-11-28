@@ -132,17 +132,30 @@ const props = withDefaults(
     compact?: boolean;
     panelPlacement?: TerminalPanelPlacement;
     initialPath?: string;
+    /**
+     * Whether "open a file" means the editor *window* rather than the editor dialog.
+     *
+     * The desktop draws this browser inside one of its own windows, and there the editor belongs in
+     * a window of the same family — with tabs, so two files can be compared. In a workspace tab
+     * there is no such frame, so the dialog is not merely the simpler answer but the only one that
+     * fits. The browser's own behaviour is otherwise identical, which is why this is a flag rather
+     * than a second browser.
+     */
+    editInWindow?: boolean;
   }>(),
   {
     protocol: "ssh",
     packedTransfers: true,
     compact: false,
     initialPath: undefined,
+    editInWindow: false,
   },
 );
 
 const emit = defineEmits<{
   choosePanelPlacement: [placement: TerminalPanelPlacement];
+  /** A file was asked to open; the desktop's file window turns this into an editor-window tab. */
+  edit: [path: string];
 }>();
 
 /**
@@ -1398,6 +1411,12 @@ function open(entry: SftpEntry): void {
       label: t("files.action.download"),
       onClick: () => download([entry], false),
     });
+    return;
+  }
+  // The desktop's window takes the file; everywhere else the dialog opens it. Which surface this
+  // browser is drawn in is the difference, and it is the only difference.
+  if (props.editInWindow) {
+    emit("edit", entry.path);
     return;
   }
   editing.value = entry;

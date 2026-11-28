@@ -89,9 +89,9 @@ pub use session::{
     OpenOutcome, OpenTunnel, PresentedHostKey, SecretInput, SerialFlowControl, SerialParity, SerialPortInfo,
     SerialSettings, SerialStopBits, Session, SessionAuth, SessionExportSummary, SessionGroup, SessionImportOutcome,
     SessionImportSummary, SftpEntry, SftpListing, SftpOutcome, SftpPasteItem, SftpPasteOutcome, SshConfigHost,
-    TelnetSettings, TerminalEncoding, TerminalSettings, TransferDirection, TransferInfo, TransferState, TunnelFailure,
-    UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, WebDavSettings, WorkbenchPowerOutcome,
-    WorkbenchSettings, WslSettings,
+    TelnetSettings, TerminalEncoding, TerminalSettings, TextFile, TransferDirection, TransferInfo, TransferState,
+    TunnelFailure, UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, WebDavSettings,
+    WorkbenchPowerOutcome, WorkbenchSettings, WslSettings,
 };
 pub use settings::{
     AI_SESSION_RETENTION_DAYS_DEFAULT, AI_SESSION_RETENTION_DAYS_MAX, AI_SESSION_RETENTION_DAYS_MIN, AppLayout,

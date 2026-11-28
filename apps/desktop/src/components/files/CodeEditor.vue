@@ -1,0 +1,290 @@
+<script setup lang="ts">
+/**
+ * The editing surface: CodeMirror, dressed in this interface's tokens.
+ *
+ * This component owns the editor and nothing else — no backend, no dialog, no unsaved question. It
+ * takes text and gives text back, which is what lets one surface serve a dialog and a desktop window
+ * without either of them owning a second editor. [`FileEditor.vue`] is the dialog around it;
+ * [`WorkbenchEditorWindow.vue`] is the window.
+ *
+ * Three rules shape what happens here:
+ *
+ * 1. **The document leads while somebody types; the prop leads when it changes.** The watcher on
+ *    `modelValue` replaces the document only when the two really differ — a save that re-read the
+ *    file, a conflict resolved by taking the far side's version — so typing is never fought by a
+ *    re-render, and the caret stays where it was when nothing changed.
+ * 2. **The theme is the stylesheet's.** See `lib/files/editorTheme.ts`: every colour is a
+ *    `var(--token)`, so the light face, the dark face and all twelve palettes come out of the tokens
+ *    already on the document rather than out of a second theme kept in step by hand.
+ * 3. **The keys are offered here and owned above.** Ctrl+S and Ctrl+F are bound to callbacks this
+ *    component emits; what saving means, and whether it is allowed at all, is the caller's. A binding
+ *    that saved on its own would be a component writing to a file it was only asked to draw.
+ */
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
+import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  highlightWhitespace,
+  keymap,
+  lineNumbers,
+  placeholder as placeholderExtension,
+} from "@codemirror/view";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+
+import { languageOf, languageSupport } from "@/lib/files/editorLanguage";
+import { editorTheme } from "@/lib/files/editorTheme";
+
+const props = withDefaults(
+  defineProps<{
+    /** The buffer, as the caller holds it. Changed from outside when a save or a re-read lands. */
+    modelValue: string;
+    /** The file's name, which is what picks the grammar. A path is accepted and only its last part read. */
+    name: string;
+    /** Whether the text may be typed into. A file that could not be read is drawn locked. */
+    readonly?: boolean;
+    /** Whether long lines wrap. */
+    wrap?: boolean;
+    /** Whether spaces and tabs are drawn as marks. */
+    showWhitespace?: boolean;
+    /** Whether the line-number and fold gutters are drawn. */
+    showGutter?: boolean;
+    /** The face's size in pixels, so one setting moves every editor at once. */
+    fontSize?: number;
+    /** Something to say while the document is empty, for a caller that has nothing yet. */
+    placeholder?: string;
+  }>(),
+  {
+    readonly: false,
+    wrap: true,
+    showWhitespace: false,
+    showGutter: true,
+    fontSize: 12,
+    placeholder: undefined,
+  },
+);
+
+const emit = defineEmits<{
+  "update:modelValue": [value: string];
+  /** Ctrl/Cmd+S. Whether it saves is the caller's decision, including "not at all". */
+  save: [];
+  /** Ctrl/Cmd+F. The panel has been opened; this says so, for a caller that tracks it. */
+  find: [];
+}>();
+
+/** The element CodeMirror is mounted into. Null until `onMounted`, and again after a teardown. */
+const host = ref<HTMLElement | null>(null);
+let view: EditorView | null = null;
+
+/**
+ * The six things that can be reconfigured without rebuilding the document.
+ *
+ * Each is its own compartment because they change for different reasons at different times: the
+ * grammar is fixed when the file opens, wrapping and whitespace are switches somebody flips, the
+ * gutters and the size are view options, and readonly is what a failed read produces.
+ */
+const language = new Compartment();
+const wrapping = new Compartment();
+const whitespace = new Compartment();
+const editable = new Compartment();
+const gutters = new Compartment();
+const sizing = new Compartment();
+
+function languageExtension(): Extension {
+  const support = languageSupport(languageOf(props.name));
+  return support ?? [];
+}
+
+function wrappingExtension(): Extension {
+  return props.wrap ? EditorView.lineWrapping : [];
+}
+
+function whitespaceExtension(): Extension {
+  return props.showWhitespace ? highlightWhitespace() : [];
+}
+
+function editableExtension(): Extension {
+  return [EditorState.readOnly.of(props.readonly), EditorView.editable.of(!props.readonly)];
+}
+
+function guttersExtension(): Extension {
+  return props.showGutter ? [lineNumbers(), highlightActiveLineGutter(), foldGutter()] : [];
+}
+
+function sizingExtension(): Extension {
+  return EditorView.theme({ ".cm-content, .cm-gutter": { fontSize: `${props.fontSize}px` } });
+}
+
+/**
+ * Ctrl+S and Ctrl+F, ahead of everything else.
+ *
+ * Both return `true`, so the browser's own save page dialog and find bar never appear over a window
+ * that has already answered the key. `Mod` is Ctrl everywhere and Cmd on a Mac, which is what a person
+ * presses on either without being told.
+ */
+function appKeys(): Extension {
+  return keymap.of([
+    { key: "Mod-s", preventDefault: true, run: () => (emit("save"), true) },
+    {
+      key: "Mod-f",
+      preventDefault: true,
+      run: (target) => {
+        openSearchPanel(target);
+        emit("find");
+        return true;
+      },
+    },
+  ]);
+}
+
+/**
+ * Everything the editor is built with, in the order that matters.
+ *
+ * `search()` is part of the initial state rather than added later, because a panel toggled on
+ * afterwards is a panel whose own keymap was not in force when the document was created.
+ */
+function initialExtensions(): Extension[] {
+  return [
+    highlightSpecialChars(),
+    history(),
+    drawSelection(),
+    EditorState.allowMultipleSelections.of(true),
+    indentOnInput(),
+    indentUnit.of("  "),
+    bracketMatching(),
+    highlightActiveLine(),
+    highlightSelectionMatches(),
+    search({ top: true }),
+    appKeys(),
+    keymap.of([
+      // The find key is already taken above; the rest of the panel's keys (next match, replace) are
+      // what this contributes.
+      ...searchKeymap.filter((binding) => binding.key !== "Mod-f"),
+      ...foldKeymap,
+      indentWithTab,
+      ...historyKeymap,
+      ...defaultKeymap,
+    ]),
+    language.of(languageExtension()),
+    wrapping.of(wrappingExtension()),
+    whitespace.of(whitespaceExtension()),
+    editable.of(editableExtension()),
+    gutters.of(guttersExtension()),
+    sizing.of(sizingExtension()),
+    editorTheme(),
+    EditorView.updateListener.of((update) => {
+      if (!update.docChanged) {
+        return;
+      }
+      const text = update.state.doc.toString();
+      // Only when it really differs: the prop watcher compares the other way, and a round trip that
+      // emitted an unchanged value would put the two in a loop.
+      if (text !== props.modelValue) {
+        emit("update:modelValue", text);
+      }
+    }),
+    props.placeholder === undefined ? [] : placeholderExtension(props.placeholder),
+  ];
+}
+
+function create(): void {
+  if (host.value === null || view !== null) {
+    return;
+  }
+  view = new EditorView({
+    state: EditorState.create({ doc: props.modelValue, extensions: initialExtensions() }),
+    parent: host.value,
+  });
+}
+
+onMounted(create);
+onBeforeUnmount(() => {
+  view?.destroy();
+  view = null;
+});
+
+/**
+ * The prop changed underneath: a save re-read the file, or a conflict was resolved by taking the far
+ * side's version. The document is replaced only when it differs, so a re-render handing the same text
+ * back leaves the caret exactly where somebody left it.
+ *
+ * The selection is clamped rather than reset: the replacement is usually an edit to the same file, and
+ * jumping to the top would lose the line somebody was reading.
+ */
+watch(
+  () => props.modelValue,
+  (value) => {
+    if (view === null || view.state.doc.toString() === value) {
+      return;
+    }
+    const anchor = Math.min(view.state.selection.main.anchor, value.length);
+    const head = Math.min(view.state.selection.main.head, value.length);
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: value },
+      selection: { anchor, head },
+    });
+  },
+);
+
+watch(
+  () => props.name,
+  () => view?.dispatch({ effects: language.reconfigure(languageExtension()) }),
+);
+watch(
+  () => props.wrap,
+  () => view?.dispatch({ effects: wrapping.reconfigure(wrappingExtension()) }),
+);
+watch(
+  () => props.showWhitespace,
+  () => view?.dispatch({ effects: whitespace.reconfigure(whitespaceExtension()) }),
+);
+watch(
+  () => props.readonly,
+  () => {
+    view?.dispatch({ effects: editable.reconfigure(editableExtension()) });
+    // A document that became editable is one somebody just re-read, and the caret belongs in it.
+    if (!props.readonly) {
+      view?.focus();
+    }
+  },
+);
+watch(
+  () => props.showGutter,
+  () => view?.dispatch({ effects: gutters.reconfigure(guttersExtension()) }),
+);
+watch(
+  () => props.fontSize,
+  () => view?.dispatch({ effects: sizing.reconfigure(sizingExtension()) }),
+);
+
+/** Puts the keyboard in the document, for a window just opened or a tab just switched to. */
+function focus(): void {
+  view?.focus();
+}
+
+/** How many lines and characters the buffer has, for a caller drawing a status row. */
+function measure(): { lines: number; characters: number } {
+  if (view === null) {
+    return { lines: 0, characters: 0 };
+  }
+  return { lines: view.state.doc.lines, characters: view.state.doc.length };
+}
+
+/** Opens the find panel from outside, for a caller with a toolbar button rather than a key. */
+function openFind(): void {
+  if (view !== null) {
+    openSearchPanel(view);
+  }
+}
+
+defineExpose({ focus, measure, openFind });
+</script>
+
+<template>
+  <div ref="host" class="h-full min-h-0 w-full overflow-hidden" data-code-editor></div>
+</template>

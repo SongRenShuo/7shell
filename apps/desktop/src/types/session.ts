@@ -489,6 +489,21 @@ export interface SftpPasteOutcome {
 }
 
 /**
+ * A text file as the editor read it, from `sevenshell_types::TextFile`.
+ *
+ * `modifiedAt` is the far side's own modification time in seconds and is what the save carries back,
+ * so a file somebody else changed in between is a question rather than an overwrite. It is absent
+ * when the transport had no time to report — a container tar header spelling zero, an FTP server
+ * that omits the `MLST` time — and a save with no stamp is simply a save.
+ */
+export interface TextFile {
+  readonly content: string;
+  readonly modifiedAt?: number;
+  /** The length of what was read, which is what the editor's read-only threshold decides on. */
+  readonly size: number;
+}
+
+/**
  * One entry in the remote trash, from `sevenshell_types::TrashEntry`.
  *
  * `originalPath` is absent when no trashinfo could be paired with the entry — such an entry can be

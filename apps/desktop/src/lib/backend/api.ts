@@ -105,6 +105,7 @@ import type {
   SftpListing,
   SftpOutcome,
   SftpPasteOutcome,
+  TextFile,
   TransferInfo,
   SecretInput,
   Session,
@@ -497,10 +498,23 @@ export const backend = {
       forward("files_paste", () => desktop.filesPaste(handle, sources, destination, moving, overwrite)),
     remove: (handle: string, path: string, kind: string): Promise<void> =>
       forward("files_delete", () => desktop.filesDelete(handle, path, kind)),
-    readText: (handle: string, path: string): Promise<string> =>
+    /**
+     * A text file and the version it was.
+     *
+     * The stamp travels back on the save, so a file somebody else changed in between is a question
+     * rather than an overwrite. It is absent when the transport had no time to report, and a save
+     * with no stamp is simply a save.
+     */
+    readText: (handle: string, path: string): Promise<TextFile> =>
       forward("files_read_text", () => desktop.filesReadText(handle, path)),
-    writeText: (handle: string, path: string, text: string): Promise<void> =>
-      forward("files_write_text", () => desktop.filesWriteText(handle, path, text)),
+    /**
+     * Writes text back, refusing when the file changed since `expectedMtime` was read.
+     *
+     * `expectedMtime` omitted (or `null`) is the plain write this call used to be: a new file, a
+     * transport with no stamp, or somebody who has been told what is there and chosen to replace it.
+     */
+    writeText: (handle: string, path: string, text: string, expectedMtime?: number | null): Promise<void> =>
+      forward("files_write_text", () => desktop.filesWriteText(handle, path, text, expectedMtime)),
     close: (handle: string): Promise<void> => forward("files_close", () => desktop.filesClose(handle)),
     /** Uploads what a drop or a paste left behind. The interface never sees a path. */
     uploadDropped: (handle: string, directory: string, token: string, packed: boolean): Promise<UploadOutcome> =>

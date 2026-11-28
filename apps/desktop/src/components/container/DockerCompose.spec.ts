@@ -219,7 +219,7 @@ beforeEach(() => {
     listing: { path: "/", entries: [] },
     packed: false,
   });
-  readTextMock.mockReset().mockResolvedValue(WEB_YML);
+  readTextMock.mockReset().mockResolvedValue({ content: WEB_YML, modifiedAt: 1_700_000_000, size: WEB_YML.length });
   filesCloseMock.mockReset().mockResolvedValue(undefined);
   window.localStorage.clear();
   window.innerWidth = 1280;

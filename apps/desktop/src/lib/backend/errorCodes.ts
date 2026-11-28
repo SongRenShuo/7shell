@@ -57,6 +57,7 @@ export const ERROR_CATALOG = {
   // The text editor's own refusals
   "FILE-NOT-TEXT": "errors.file.notText",
   "FILE-TOO-LARGE": "errors.file.tooLarge",
+  "FILE-MODIFIED-SINCE-READ": "errors.file.modifiedSinceRead",
   // Local file grants
   "FS-GRANT-UNKNOWN": "errors.fs.grantUnknown",
   "FS-GRANT-EXPIRED": "errors.fs.grantExpired",

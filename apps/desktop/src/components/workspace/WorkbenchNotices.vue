@@ -28,7 +28,16 @@ export interface NoticeRow {
   readonly actionable: boolean;
 }
 
-export type NoticeSourceKey = "transfer" | "container" | "image" | "tail" | "power" | "browser" | "service" | "forward";
+export type NoticeSourceKey =
+  | "transfer"
+  | "container"
+  | "image"
+  | "tail"
+  | "power"
+  | "browser"
+  | "service"
+  | "forward"
+  | "editor";
 
 /** The groups in the order the panel draws them. */
 export const NOTICE_GROUPS: readonly NoticeSourceKey[] = [
@@ -38,10 +47,11 @@ export const NOTICE_GROUPS: readonly NoticeSourceKey[] = [
   "tail",
   "power",
   "browser",
-  // Appended rather than slotted in beside `power`: the two below are the phase-six sources, and a
-  // lane that adds a source should not have to renumber the ones already here.
+  // Appended rather than slotted in beside `power`: these are the phase-six sources, and a lane
+  // that adds a source should not have to renumber the ones already here.
   "service",
   "forward",
+  "editor",
 ];
 </script>
 

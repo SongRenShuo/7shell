@@ -540,7 +540,10 @@ async function readProjectYaml(project: ComposeProject): Promise<string> {
     throw new ChannelRefused();
   }
   try {
-    return await backend.files.readText(outcome.handle, path);
+    // The compose page reads the file to draw it and never writes it back: the stamp the read
+    // carries is for a save this page has no button for, so only the text is taken.
+    const file = await backend.files.readText(outcome.handle, path);
+    return file.content;
   } finally {
     await backend.files.close(outcome.handle);
   }

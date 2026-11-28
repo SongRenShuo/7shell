@@ -114,6 +114,7 @@ import type {
   SshConfigHost,
   SftpOutcome,
   SftpPasteOutcome,
+  TextFile,
   TrashEmptyOutcome,
   TrashEntry,
   TrashMoveOutcome,
@@ -1218,12 +1219,24 @@ export function trashMove(handle: string, entries: readonly TrashMoveRequest[]):
   return invoke<TrashMoveOutcome[]>("trash_move", { handle, entries });
 }
 
-export function filesReadText(handle: string, path: string): Promise<string> {
-  return invoke<string>("files_read_text", { handle, path });
+export function filesReadText(handle: string, path: string): Promise<TextFile> {
+  return invoke<TextFile>("files_read_text", { handle, path });
 }
 
-export function filesWriteText(handle: string, path: string, text: string): Promise<void> {
-  return invoke<void>("files_write_text", { handle, path, text });
+/**
+ * Writes text back, naming the version it read.
+ *
+ * `expectedMtime` omitted is the plain write this call was before the stamp existed: Tauri drops an
+ * `undefined` argument, and the Rust command's `expected_mtime` is an `Option`, so the two agree
+ * that "no stamp" is a save rather than a conflict.
+ */
+export function filesWriteText(
+  handle: string,
+  path: string,
+  text: string,
+  expectedMtime?: number | null,
+): Promise<void> {
+  return invoke<void>("files_write_text", { handle, path, text, expectedMtime: expectedMtime ?? undefined });
 }
 
 export function filesClose(handle: string): Promise<void> {

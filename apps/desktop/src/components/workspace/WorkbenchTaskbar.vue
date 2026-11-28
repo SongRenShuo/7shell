@@ -37,6 +37,14 @@ defineProps<{
     tone: string;
     /** Whether this is the window in front. */
     active: boolean;
+    /**
+     * Whether the window holds work that is not on the far side.
+     *
+     * Drawn as a mark beside the label, the way the window's own title bar carries a dot: the
+     * taskbar is where somebody looks to find the window they left an edit in, and a cell that says
+     * only the file's name says nothing about the edit.
+     */
+    unsaved?: boolean;
   }[];
   /** The time, already formatted by the owner; the bar adds no clock of its own. */
   clock: string;
@@ -133,6 +141,15 @@ const emit = defineEmits<{
         <span class="taskbar-mark" aria-hidden="true"></span>
         <span class="taskbar-plate" :style="{ background: entry.tone }">
           <component :is="entry.icon" :size="20" />
+          <!--
+            The unsaved dot, on the plate's corner: the cell's face says the application, and this
+            says the application has something in it nobody has written out.
+          -->
+          <span
+            v-if="entry.unsaved"
+            class="absolute -top-0.5 -right-0.5 size-2 rounded-full border border-[var(--workbench-surface-1)] bg-warning"
+            data-taskbar-unsaved
+          ></span>
         </span>
       </button>
 
@@ -297,6 +314,7 @@ const emit = defineEmits<{
 /* The plate is the entry's 32px picture: the icon inside it is smaller so the colour still reads. */
 .taskbar-plate {
   display: flex;
+  position: relative;
   width: 32px;
   height: 32px;
   align-items: center;

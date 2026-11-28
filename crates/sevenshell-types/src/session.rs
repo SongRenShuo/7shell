@@ -770,6 +770,26 @@ pub struct SftpListing {
     pub entries: Vec<SftpEntry>,
 }
 
+/// A text file as the editor read it: its content, and the version that content was.
+///
+/// The stamp is what makes a save answerable. `modifiedAt` is the far side's own modification time
+/// in seconds, sent back on the write so a file somebody else changed in between is a question
+/// rather than an overwrite. It is optional because not every transport reports one — a container's
+/// tar header may carry zero, an FTP `MLST` may omit the fact — and a save with no stamp to check
+/// is simply a save, which is the behaviour that existed before the stamp did.
+///
+/// `size` is the length of what was read, for the editor's own large-file preview: a read that
+/// succeeded is by definition within the limit, so this is the size somebody actually has in the
+/// buffer rather than what the metadata claimed before it was streamed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFile {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<u64>,
+    pub size: u64,
+}
+
 /// One item a paste moved or copied, and what became of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

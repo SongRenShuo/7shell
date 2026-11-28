@@ -145,7 +145,9 @@ impl Core {
             sevenshell_types::SftpOutcome::Opened { handle, .. } => handle,
             other => return Err(files_outcome_refusal(other)),
         };
-        let written = self.write_text_file(&handle, &yml_path, yml).await;
+        // Written with no stamp to check: the file this composes is one it generated, and a version
+        // somebody else left there is what it is replacing.
+        let written = self.write_text_file(&handle, &yml_path, yml, None).await;
         let _ = self.close_files(&handle).await;
         written
     }
