@@ -216,7 +216,10 @@ function discardWindow(): void {
 
 /** "Save all and close": each save is tried, and the first refusal keeps the window open. */
 async function saveWindowAndClose(): Promise<void> {
-  for (const document of [...tabs.value]) {
+  // A snapshot, because the loop awaits and the list is what those awaits are about: reading it
+  // again mid-loop would be reading a list the saves themselves are changing.
+  const snapshot = tabs.value;
+  for (const document of snapshot) {
     const pane = panes[document.id];
     if (pane === undefined || pane === null || !documents.isUnsaved(document.id)) {
       continue;
