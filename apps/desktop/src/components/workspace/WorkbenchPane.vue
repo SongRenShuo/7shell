@@ -31,7 +31,19 @@ export type WorkbenchWallpaperId = (typeof WORKBENCH_WALLPAPER_IDS)[number];
  * it is asked about first: the buttons open the same plain confirmation every destructive action
  * here uses, and the acknowledgement that a person answered it is what travels with the command.
  */
-import { ExternalLink, Folder, FolderPlus, Info, LayoutGrid, Power, RotateCw, Settings, X } from "@lucide/vue";
+import {
+  ExternalLink,
+  Folder,
+  FolderPlus,
+  Info,
+  LayoutGrid,
+  Minus,
+  Power,
+  RotateCw,
+  Settings,
+  Square,
+  X,
+} from "@lucide/vue";
 import type { Component } from "vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -1223,6 +1235,63 @@ function pressTaskbar(id: string): void {
 }
 
 /**
+ * What a window's cell offers when it is right-clicked.
+ *
+ * The three verbs a launch dock puts on a window, in the order the window's own chrome puts them:
+ * put it away, fill the desk with it (or give the desk back its size), close it. The middle one is
+ * the window's current mode said out loud — a maximised window offers "restore", everything else
+ * offers "maximize", and a minimised window is brought back by maximising it, which `setMaximized`
+ * already does.
+ *
+ * "Minimize" stands down on a window that is already away, the way the desktop cell stands down on
+ * an empty desk: a verb that would do nothing is drawn out of reach rather than answering a press
+ * with nothing.
+ */
+function openTaskbarMenu(id: string, event: MouseEvent): void {
+  const window = windows.value.find((entry) => entry.id === id);
+  if (window === undefined) {
+    return;
+  }
+  const maximized = window.mode === "max";
+  openMenu(
+    event,
+    { key: "workbench.desktop.title" },
+    [
+      {
+        kind: "action",
+        id: "taskbar-minimize",
+        labelKey: "workbench.desktop.shell.minimize",
+        icon: Minus,
+        disabled: window.mode === "min",
+        run: () => minimize(id),
+      },
+      {
+        kind: "action",
+        id: "taskbar-maximize",
+        labelKey: maximized ? "workbench.desktop.shell.restore" : "workbench.desktop.shell.maximize",
+        icon: Square,
+        run: () => {
+          if (maximized) {
+            restore(id);
+          } else {
+            maximize(id);
+          }
+        },
+      },
+      { kind: "separator", id: "taskbar-sep" },
+      {
+        kind: "action",
+        id: "taskbar-close",
+        labelKey: "workbench.desktop.shell.close",
+        icon: X,
+        run: () => close(id),
+      },
+    ],
+    { tone: "desktop" },
+  );
+}
+
+/**
  * The desktop button: empty the desk, or bring everything back.
  *
  * The button is a toggle between two desk-wide states, decided by what is on screen now — a desk
@@ -2099,6 +2168,7 @@ function hostInBrowser(): void {
       @starter="starterOpen = !starterOpen"
       @desktop="pressDesktop()"
       @launch="pressTaskbar($event)"
+      @entry-menu="openTaskbarMenu"
       @clock="openRecord('system', t('workbench.desktop.icons.system'), 'system')"
       @power="openPowerMenu()"
       @notices="toggleNotices()"

@@ -26,6 +26,7 @@ let launches: string[] = [];
 let clocks = 0;
 let powers = 0;
 let starters = 0;
+let menus: { id: string; event: MouseEvent }[] = [];
 let app: App | undefined;
 let root: HTMLDivElement | undefined;
 
@@ -38,6 +39,7 @@ function mount(align?: "left" | "center", unreadCount = 0, entries: typeof ENTRI
   clocks = 0;
   powers = 0;
   starters = 0;
+  menus = [];
   desks = 0;
   notices = 0;
   const Host = defineComponent({
@@ -58,6 +60,9 @@ function mount(align?: "left" | "center", unreadCount = 0, entries: typeof ENTRI
           },
           onLaunch: (id: string) => {
             launches.push(id);
+          },
+          onEntryMenu: (id: string, event: MouseEvent) => {
+            menus.push({ id, event });
           },
           onClock: () => {
             clocks += 1;
@@ -172,6 +177,30 @@ describe("the taskbar", () => {
     click(entryAt(1));
 
     expect(launches).toEqual(["tab-files"]);
+  });
+
+  /*
+   * The cell's own menu. The bar holds no state and owns no window, so what can only be asked here
+   * is that the press is announced at all, with the window it was about and the pointer it landed
+   * on — the entries themselves are the pane's, and `WorkbenchPane.spec.ts` says what they do.
+   */
+  it("announces a right-click on a window's cell, naming the window and the pointer", () => {
+    const cell = entryAt(1);
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 540 });
+    cell.dispatchEvent(event);
+
+    expect(menus.map((press) => press.id)).toEqual(["tab-files"]);
+    expect(menus[0]?.event.clientX, "the menu is drawn where the pointer was").toBe(120);
+    expect(event.defaultPrevented, "the browser's own menu never gets this press").toBe(true);
+    expect(launches, "a right-click is not also a plain click on the cell").toEqual([]);
+  });
+
+  it("leaves a right-click on the bar's own cells to their press, with no window menu", () => {
+    for (const name of ["starter", "desktop", "notices", "clock", "power"]) {
+      part(name).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    }
+
+    expect(menus, "a window menu names a window, and none of these cells is one").toEqual([]);
   });
 
   it("shows the clock exactly as it was handed", () => {

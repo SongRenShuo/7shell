@@ -1247,6 +1247,112 @@ describe("the workbench desktop", () => {
     expect(taskbarEntries(), "the second press brings the windows back").toHaveLength(2);
   });
 
+  /*
+   * The cell's menu: the three verbs a launch dock puts on a window. The bar's own suite says the
+   * press is announced; what is only visible here is that the entries are the window record's
+   * business — that each one runs the same handler the window's chrome runs, and that the middle
+   * verb is the window's mode said out loud rather than a fixed label.
+   */
+  function entryOf(idPrefix: string): HTMLElement {
+    const found = taskbarEntries().find((entry) => entry.dataset.entryId?.startsWith(idPrefix));
+    if (!found) {
+      throw new Error(`the taskbar has no cell for ${idPrefix}`);
+    }
+    return found;
+  }
+
+  /** Right-clicks a cell and answers the menu id of the row it offers, if it offers one. */
+  function menuIdsOf(cell: HTMLElement): string[] {
+    fire(cell, "contextmenu");
+    return lastMenu().entries.value.flatMap((entry) => (entry.kind === "action" ? [entry.id] : []));
+  }
+
+  it("offers minimize, maximize and close on a window's cell, and each one runs", async () => {
+    sessionOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "t1",
+      sessionId: desk.id,
+      tunnels: [],
+      tunnelFailures: [],
+    });
+    await render();
+    fire(iconByLabel("Terminal"), "dblclick");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    const cell = entryOf("terminal:");
+    expect(menuIdsOf(cell), "a window's menu is the three verbs, in the chrome's order").toEqual([
+      "taskbar-minimize",
+      "taskbar-maximize",
+      "taskbar-close",
+    ]);
+
+    await runMenuEntry(lastMenu(), "taskbar-minimize");
+    await nextTick();
+    expect(
+      taskbarEntries().find((entry) => entry.dataset.entryId?.startsWith("terminal:"))?.dataset.active,
+      "a minimised window is no longer the front",
+    ).toBeUndefined();
+
+    // The same cell, now offering the window back: maximizing a minimised window shows it, which
+    // is the record's own rule and the reason this menu does not need a fourth verb.
+    menuIdsOf(entryOf("terminal:"));
+    await runMenuEntry(lastMenu(), "taskbar-maximize");
+    await nextTick();
+    expect(
+      host.querySelector<HTMLElement>('[data-workbench-window][data-window-state="max"]'),
+      "maximize fills the desk with the window it names",
+    ).not.toBeNull();
+
+    // A maximised window's middle verb is the way back, worded from its mode rather than fixed.
+    menuIdsOf(entryOf("terminal:"));
+    const restoreRow = lastMenu().entries.value.find(
+      (entry) => entry.kind === "action" && entry.id === "taskbar-maximize",
+    );
+    expect(
+      restoreRow?.kind === "action" ? restoreRow.labelKey : undefined,
+      "a maximised window offers to give the desk its size back",
+    ).toBe("workbench.desktop.shell.restore");
+    await runMenuEntry(lastMenu(), "taskbar-maximize");
+    await nextTick();
+    expect(
+      host.querySelector<HTMLElement>("[data-workbench-window]")?.dataset.windowState,
+      "and running it puts the window back",
+    ).toBe("normal");
+
+    menuIdsOf(entryOf("terminal:"));
+    await runMenuEntry(lastMenu(), "taskbar-close");
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    await nextTick();
+    expect(taskbarEntries(), "close takes the window, and the tab under it, away").toHaveLength(0);
+    expect(useTerminalsStore().tabs, "the terminal's own tab went with the window").toHaveLength(1);
+  });
+
+  it("stands the minimize verb down on a window that is already away", async () => {
+    sessionOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "t1",
+      sessionId: desk.id,
+      tunnels: [],
+      tunnelFailures: [],
+    });
+    await render();
+    fire(iconByLabel("Terminal"), "dblclick");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    menuIdsOf(entryOf("terminal:"));
+    await runMenuEntry(lastMenu(), "taskbar-minimize");
+    await nextTick();
+
+    menuIdsOf(entryOf("terminal:"));
+    const row = lastMenu().entries.value.find((entry) => entry.kind === "action" && entry.id === "taskbar-minimize");
+    expect(
+      row?.kind === "action" ? row.disabled : undefined,
+      "a verb that would do nothing is drawn out of reach, not answered with nothing",
+    ).toBe(true);
+  });
+
   it("draws a clock at the far end of the taskbar, and clicking it opens the system panel", async () => {
     systemOverviewMock.mockResolvedValue({
       services: [],
