@@ -73,6 +73,7 @@
         "mountpoint": "Mountpoint on the engine's host",
         "size": "Size",
         "createdAt": "Created",
+        "usedBy": "Containers",
         "menu": "Volume {name}",
         "remove": "Remove",
         "removeTitle": "Remove the volume “{name}”?",

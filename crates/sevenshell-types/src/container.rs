@@ -353,6 +353,15 @@ pub struct VolumeSummary {
     pub size: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub created_at: String,
+    /// The containers mounted from this volume right now, by id, in the order the engine listed
+    /// them.
+    ///
+    /// `volume ls` says nothing about who holds a volume; the mount table comes from the container
+    /// list, which the volumes page has to read anyway to answer "can I delete this". An empty list
+    /// here means nothing mounted it — which is exactly what lets a removal through — so the page
+    /// draws it as a zero rather than a dash, the way the networks page draws its count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<String>,
 }
 
 /// What one prune came back with: the bytes the engine says it gave back and the objects it named

@@ -194,6 +194,11 @@ export interface VolumeSummary {
   /** The size the engine printed, when its listing prints sizes at all; empty means it gave none. */
   readonly size?: string;
   readonly createdAt?: string;
+  /**
+   * The containers mounted from this volume right now, by id. Empty means nothing mounts it —
+   * which is the state a removal is allowed in — so the page draws a zero, not a dash.
+   */
+  readonly containers?: readonly string[];
 }
 
 /**

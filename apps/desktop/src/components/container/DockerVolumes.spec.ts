@@ -61,9 +61,13 @@ function session(): ContainerSession {
   };
 }
 
-async function mount(): Promise<void> {
+async function mount(onViewContainers?: (ids: readonly string[]) => void): Promise<void> {
   app = createApp({
-    render: () => h(DockerVolumes, { session: session() }),
+    render: () =>
+      h(DockerVolumes, {
+        session: session(),
+        "onView-containers": (ids: readonly string[]) => onViewContainers?.(ids),
+      }),
   });
   app.use(i18n);
   host = document.createElement("div");
@@ -208,5 +212,70 @@ describe("the removal", () => {
     // refusal nobody has read yet.
     expect(listMock).toHaveBeenCalledTimes(1);
     expect(body()).not.toContain("Volume  is removed");
+  });
+});
+
+/**
+ * The reference column and the jump: what the listing cannot answer, and what a person does with
+ * the answer. The count comes from the Rust fold of one mount table; the page draws it and hands
+ * the ids up, because a count names nothing the container list could be filtered by.
+ */
+describe("the containers a volume is mounted by", () => {
+  const HELD: VolumeSummary = { ...NAMED, containers: ["aaa111", "bbb222"] };
+
+  it("draws the count the mount read answered, and a zero for a volume nothing holds", async () => {
+    listMock.mockResolvedValue([HELD, UNSIZED]);
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows()).toHaveLength(2);
+    });
+
+    const held = rows().find((row) => row.textContent?.includes("site-data"));
+    expect(held?.querySelector("[data-volumes-used-by]")?.textContent?.trim()).toBe("2");
+
+    const free = rows().find((row) => row.textContent?.includes("legacy"));
+    expect(
+      free?.querySelector("[data-volumes-used-by]")?.textContent?.trim(),
+      "nothing mounts it, which is the remove-able state — a zero, not a dash",
+    ).toBe("0");
+  });
+
+  it("hands the mounting containers' ids up when a row is clicked, which is the jump's aim", async () => {
+    listMock.mockResolvedValue([HELD, UNSIZED]);
+    const seen: (readonly string[])[] = [];
+    await mount((ids) => seen.push(ids));
+    await vi.waitFor(() => {
+      expect(rows()).toHaveLength(2);
+    });
+
+    rows()
+      .find((row) => row.textContent?.includes("site-data"))
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(seen).toEqual([["aaa111", "bbb222"]]);
+
+    // A volume nothing holds still jumps — to an empty list, which is the true answer — rather
+    // than doing nothing and leaving the person wondering whether the click landed.
+    rows()
+      .find((row) => row.textContent?.includes("legacy"))
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(seen).toEqual([["aaa111", "bbb222"], []]);
+  });
+
+  it("keeps the row's menu from opening the jump as well", async () => {
+    listMock.mockResolvedValue([HELD, UNSIZED]);
+    const seen: (readonly string[])[] = [];
+    await mount((ids) => seen.push(ids));
+    await vi.waitFor(() => {
+      expect(rows()).toHaveLength(2);
+    });
+
+    const more = rows()
+      .find((row) => row.textContent?.includes("site-data"))
+      ?.querySelector("button");
+    more?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    expect(seen, "the menu is the menu, not a jump").toEqual([]);
   });
 });

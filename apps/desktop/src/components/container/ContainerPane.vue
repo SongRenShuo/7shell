@@ -630,7 +630,11 @@ onBeforeUnmount(() => {
           />
           <!-- The volumes page reads and asks about removals; the cleanup page reads first and
                prunes second. Both stay mounted across views like every other page here. -->
-          <DockerVolumes v-show="desktop && view === 'volumes'" :session="session" />
+          <DockerVolumes
+            v-show="desktop && view === 'volumes'"
+            :session="session"
+            @view-containers="showContainerIds"
+          />
           <DockerCleanup v-show="desktop && view === 'cleanup'" :session="session" />
         </div>
       </div>

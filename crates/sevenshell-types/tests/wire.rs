@@ -2061,12 +2061,18 @@ fn disk_usage_volumes_and_prune_reports_keep_their_camel_case_fields() {
             mountpoint: "/var/lib/docker/volumes/site-data/_data".to_owned(),
             size: "1.5GB".to_owned(),
             created_at: "2026-11-10T10:00:00Z".to_owned(),
+            containers: vec!["aaa111".to_owned(), "bbb222".to_owned()],
         },
         "VolumeSummary",
     );
     assert_eq!(
         volume["mountpoint"],
         serde_json::json!("/var/lib/docker/volumes/site-data/_data")
+    );
+    assert_eq!(
+        volume["containers"],
+        serde_json::json!(["aaa111", "bbb222"]),
+        "the reference list travels as the field the page draws its count from"
     );
     // A listing that prints no sizes leaves the field off the wire, and the mirror reads it as
     // optional — a zero would read as "nothing stored", which nobody said.
@@ -2077,11 +2083,13 @@ fn disk_usage_volumes_and_prune_reports_keep_their_camel_case_fields() {
             mountpoint: "/var/lib/docker/volumes/site-data/_data".to_owned(),
             size: String::new(),
             created_at: String::new(),
+            containers: Vec::new(),
         },
         "VolumeSummary::no_size",
     );
     assert!(unsized_row.get("size").is_none());
     assert!(unsized_row.get("createdAt").is_none());
+    assert!(unsized_row.get("containers").is_none());
 
     let report = check(
         &ContainerPruneReport {

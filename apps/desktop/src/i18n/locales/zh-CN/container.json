@@ -73,6 +73,7 @@
         "mountpoint": "引擎宿主上的挂载点",
         "size": "大小",
         "createdAt": "创建时间",
+        "usedBy": "关联容器",
         "menu": "卷 {name}",
         "remove": "删除",
         "removeTitle": "删除卷“{name}”？",

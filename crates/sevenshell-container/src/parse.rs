@@ -1444,12 +1444,15 @@ fn df_size(map: &Map<String, Value>, keys: &[&str]) -> u64 {
     parse_size(raw)
 }
 
-/// The volumes a `volume ls` answer carries, in the order the engine gave them.
+/// The volumes a `volume ls` answer carries, in the order the engine gave them, with the
+/// containers that mount them folded in from the `ps` mount table beside it.
 ///
 /// The listing of an older daemon names no sizes and no creation dates; the row is still shown —
 /// a volume the engine cannot size is a volume the engine holds — and the empty reading draws a
-/// dash rather than a zero, which would read as "nothing stored".
-pub(crate) fn volumes(output: &str) -> Vec<VolumeSummary> {
+/// dash rather than a zero, which would read as "nothing stored". The reference list is the one
+/// field the listing never carries, which is why it arrives as a second answer.
+pub(crate) fn volumes(output: &str, mounts: &str) -> Vec<VolumeSummary> {
+    let references = volume_references(mounts);
     documents(output)
         .into_iter()
         .take(MAX_ITEMS)
@@ -1458,15 +1461,61 @@ pub(crate) fn volumes(output: &str) -> Vec<VolumeSummary> {
             if name.is_empty() {
                 return None;
             }
+            let containers = references.get(&name).cloned().unwrap_or_default();
             Some(VolumeSummary {
                 name,
                 driver: text(&row, &["Driver", "driver"]),
                 mountpoint: text(&row, &["Mountpoint", "mountpoint"]),
                 size: text(&row, &["Size", "size"]),
                 created_at: text(&row, &["CreatedAt", "createdAt"]),
+                containers,
             })
         })
         .collect()
+}
+
+/// Which containers mount which named volumes, read from the `ps` mount table.
+///
+/// The engine prints `.Mounts` as one comma-separated list per container, each entry
+/// `volume:/path` for a named volume or a bare path for a bind. Only the named form names a volume
+/// this page draws; a bind is a host directory and belongs to no volume row. The same volume
+/// mounted twice by one container is one reference, because the question the page asks is "how many
+/// containers", not "how many mounts".
+fn volume_references(mounts: &str) -> HashMap<String, Vec<String>> {
+    let mut references: HashMap<String, Vec<String>> = HashMap::new();
+    for line in capped(mounts).lines().take(MAX_ITEMS) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // `splitn` rather than `split`: a mount entry may contain the separator in a path, and the
+        // id is the only field on the left.
+        let (id, list) = match line.split_once('|') {
+            Some((id, list)) => (id.trim(), list),
+            None => continue,
+        };
+        if id.is_empty() {
+            continue;
+        }
+        for entry in list.split(',').take(MAX_MOUNTS) {
+            let entry = entry.trim();
+            let Some((source, _)) = entry.split_once(':') else {
+                // A bind mount prints a bare path — a host directory, not a volume row.
+                continue;
+            };
+            let source = source.trim();
+            // A Windows path (`C:\data:/in/container`) would read as the volume "C": the engine
+            // prints it that way, and the volume list never carries a one-letter name.
+            if source.is_empty() || source.len() < 2 {
+                continue;
+            }
+            let named = references.entry(source.to_owned()).or_default();
+            if !named.iter().any(|existing| existing == id) {
+                named.push(id.to_owned());
+            }
+        }
+    }
+    references
 }
 
 /// Reads a `prune -f` answer: the objects the engine said it deleted, and the bytes it said it
@@ -2133,7 +2182,7 @@ mod tests {
 
     #[test]
     fn volume_rows_carry_what_the_listing_printed_and_no_row_without_a_name() {
-        let rows = volumes(DOCKER_VOLUMES);
+        let rows = volumes(DOCKER_VOLUMES, "");
         assert_eq!(rows.len(), 4, "{rows:?}");
         assert_eq!(rows[0].name, "site-data");
         assert_eq!(rows[0].driver, "local");
@@ -2146,6 +2195,44 @@ mod tests {
         assert!(rows[2].size.is_empty());
         assert!(rows[2].created_at.is_empty());
         assert_eq!(rows[3].driver, "nfs");
+        // With no mount table read at all, every row says nothing holds it — which is what lets a
+        // removal through, and what the engine's own refusal corrects if it disagrees.
+        assert!(rows.iter().all(|row| row.containers.is_empty()));
+    }
+
+    /// The reference list: which containers mount which named volumes, read from one mount table.
+    #[test]
+    fn the_mount_table_names_the_containers_holding_each_volume_and_ignores_binds() {
+        let listing = concat!(
+            "{\"Name\":\"site-data\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/site-data/_data\"}\n",
+            "{\"Name\":\"logs\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/logs/_data\"}\n",
+            "{\"Name\":\"spare\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/spare/_data\"}\n"
+        );
+        let mounts = concat!(
+            // Two volumes, one of them twice, plus a bind that must not become a volume row.
+            "aaa111|site-data:/usr/share/nginx/html,/host/code:/app,site-data:/backup\n",
+            // A container with nothing mounted prints an empty table.
+            "bbb222|\n",
+            "ccc333|logs:/var/log/nginx\n"
+        );
+        let rows = volumes(listing, mounts);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[0].containers,
+            vec!["aaa111".to_owned()],
+            "one container mounting the same volume twice is one reference, and a bind names no volume"
+        );
+        assert_eq!(rows[1].containers, vec!["ccc333".to_owned()]);
+        assert!(
+            rows[2].containers.is_empty(),
+            "a volume nothing mounts says so, which is the remove-able state"
+        );
+
+        // A container id that names nothing mounted, and a Windows-style bind whose drive letter
+        // looks like a source: neither invents a volume reference.
+        let odd = "ddd444|C:\\data:/in/container\n";
+        let rows = volumes(listing, odd);
+        assert!(rows.iter().all(|row| row.containers.is_empty()));
     }
 
     #[test]
