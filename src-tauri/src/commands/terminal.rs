@@ -20,11 +20,13 @@ use sevenshell_types::{
     ConnectionTestOutcome, HostSystem, LocalForward, LocalShell, OpenOutcome, OpenTunnel, SecretInput, SerialPortInfo,
     Session, TerminalEncoding,
 };
+use sevenshell_web::should_feed;
 use tauri::{AppHandle, Emitter as _, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::io::AsyncWriteExt;
 
 use crate::state::ShellState;
+use crate::webhost::WebHost;
 
 /// Output from a terminal, as it arrives at the interface.
 #[derive(Debug, Clone, Serialize)]
@@ -237,15 +239,32 @@ fn notice(app: &AppHandle, handle: &str, kind: &'static str, name: Option<String
 /// The detector advances only when it is fed. A send that is waiting on a file read produces no
 /// terminal output of its own, so an empty feed is given to every active session on a short tick;
 /// without it a real `rz` receives the ZDATA header and then waits forever for the file.
+///
+/// **While a browser tab is carrying terminals, this pump stands down.** One terminal has exactly
+/// one ZMODEM detector, and while the embedded host is serving, the detector is the host's: the
+/// tab's page asks for the file, receives the bytes and answers the far side. Both detectors see
+/// the same terminal output, so both would answer the same frame — the far side would get two
+/// replies to one frame and two state machines would race one transfer. So every feed is gated on
+/// [`sevenshell_web::should_feed`], the same rule the host reads, and a yielding pump neither
+/// detects nor writes.
+///
+/// The window that gate cannot close: a tab that reloads drops its `/events` socket for the moment
+/// of the reconnect, the count reads zero, and this pump carries the terminal until the socket is
+/// back. A handshake telling the two hosts apart would outlive what it protects; the window is one
+/// reload and the far side's own retry outlasts it.
 pub fn pump_events(
     app: AppHandle,
     core: Arc<Core>,
+    webhost: Arc<WebHost>,
     web_events: tokio::sync::broadcast::Sender<sevenshell_core::CoreEvent>,
     mut events: tokio::sync::mpsc::Receiver<sevenshell_core::CoreEvent>,
 ) {
     tauri::async_runtime::spawn(async move {
         let mut sessions: HashMap<String, ZmodemSession> = HashMap::new();
         let mut ticker = tokio::time::interval(Duration::from_millis(25));
+        // Whether the pump is currently standing down, so the first turn of a yield is the one that
+        // puts the detectors away.
+        let mut yielding = false;
         loop {
             tokio::select! {
                 event = events.recv() => {
@@ -254,11 +273,20 @@ pub fn pump_events(
                     // consumer, so they are fanned out here — and only while the host actually
                     // holds a subscriber: a host that is not serving costs the terminal stream
                     // nothing. Each event is copied once for the second consumer while it lasts.
+                    // The fan-out comes before the gate on purpose: while standing down, the
+                    // browser host is the one that consumes this copy.
                     if web_events.receiver_count() > 0 {
                         let _ = web_events.send(event.clone());
                     }
                     match event.event {
                         sevenshell_session::TerminalEvent::Data(bytes) => {
+                            // Read once per chunk, before anything is fed: the answer is the whole
+                            // reason this branch may do nothing at all.
+                            if !should_feed(webhost.a_browser_is_served()) {
+                                stand_by(&mut sessions, &mut yielding);
+                                continue;
+                            }
+                            yielding = false;
                             let state = sessions.entry(event.handle.clone()).or_default();
                             feed_zmodem(&app, &core, &event.handle, state, bytes).await;
                         }
@@ -275,6 +303,14 @@ pub fn pump_events(
                     }
                 }
                 _ = ticker.tick() => {
+                    // The same gate on the tick: a standby pump must not reach a detector through
+                    // the empty feed either, because that feed is what advances a send the host is
+                    // already driving.
+                    if !should_feed(webhost.a_browser_is_served()) {
+                        stand_by(&mut sessions, &mut yielding);
+                        continue;
+                    }
+                    yielding = false;
                     for (handle, session) in sessions.iter_mut() {
                         if session.detector.active().is_some() {
                             feed_zmodem(&app, &core, handle, session, Vec::new()).await;
@@ -284,6 +320,24 @@ pub fn pump_events(
             }
         }
     });
+}
+
+/// Puts every detector away while the browser host is the one carrying the terminals.
+///
+/// Standing down is not the same as pausing: the host's detector is consuming the same bytes, so a
+/// detector here that merely stops being fed would resume mid-stream on bytes belonging to the
+/// middle of the host's session. Its first check would fail and it would answer the far side with
+/// an abort — killing the transfer the browser is in the middle of. Forgetting the sessions instead
+/// makes the handover one-way and clean: the desktop comes back on a plain stream with no state to
+/// rejoin, which is exactly what the `/events` socket closing and reopening leaves it.
+///
+/// `yielding` is the pump's latch, so the map is cleared on the first turn of a stand-down rather
+/// than on all 40 turns a second.
+fn stand_by(sessions: &mut HashMap<String, ZmodemSession>, yielding: &mut bool) {
+    if !*yielding {
+        *yielding = true;
+        sessions.clear();
+    }
 }
 
 async fn feed_zmodem(app: &AppHandle, core: &Core, handle: &str, session: &mut ZmodemSession, bytes: Vec<u8>) {
@@ -487,4 +541,87 @@ async fn pick_file(app: &AppHandle) -> Option<PathBuf> {
         let _ = sender.send(path);
     });
     receiver.await.ok().flatten()?.into_path().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use sevenshell_vault::Vault;
+
+    use super::*;
+    use crate::webhost::WebHost;
+
+    /// A host with no listener behind it: the counter is what the pump reads, and a test connects
+    /// by taking a session guard rather than by opening a socket.
+    fn a_host(directory: &std::path::Path) -> Arc<WebHost> {
+        let vault = Arc::new(Vault::open_at(directory.join("vault.json")));
+        vault
+            .create("the-test-password")
+            .expect("a fresh vault is unlocked by its creation");
+        let (core, _events) = Core::new(Arc::clone(&vault));
+        Arc::new(WebHost::new(core, vault, None))
+    }
+
+    /// The pump's own expression, spelled once so the assertion below is about the wiring rather
+    /// than about a copy of the rule.
+    fn the_pump_feeds(host: &WebHost) -> bool {
+        should_feed(host.a_browser_is_served())
+    }
+
+    /// The gate the pump reads is wired to the host's counter, in the direction that matters: a
+    /// connected tab makes the desktop stand down, and its departure hands the terminal back.
+    #[tokio::test]
+    async fn the_pump_stands_down_while_a_browser_tab_is_connected() {
+        let directory = tempfile::tempdir().expect("a temp directory");
+        let host = a_host(directory.path());
+
+        assert!(!host.a_browser_is_served(), "nothing is connected before a tab arrives");
+        assert!(the_pump_feeds(&host), "an unserved terminal is the desktop's to detect");
+
+        let tab = host.session_counter_for_test().enter();
+        assert!(host.a_browser_is_served(), "one open socket is one connected tab");
+        assert!(
+            !the_pump_feeds(&host),
+            "while a tab carries the terminal the pump must neither feed nor answer"
+        );
+
+        let second = host.session_counter_for_test().enter();
+        assert!(!the_pump_feeds(&host), "a second tab changes nothing about the rule");
+        drop(second);
+
+        drop(tab);
+        assert!(
+            !host.a_browser_is_served(),
+            "the last socket closing leaves nobody looking"
+        );
+        assert!(the_pump_feeds(&host), "the terminal is the desktop's again");
+    }
+
+    /// A detector that stopped being fed and later resumed would answer the middle of the host's
+    /// session with an abort. Standing down forgets the sessions instead, so the desktop comes back
+    /// on a plain stream — and it does that once per stand-down, not on every turn of it.
+    #[test]
+    fn standing_down_forgets_the_detectors_and_does_it_once() {
+        let mut sessions: HashMap<String, ZmodemSession> = HashMap::new();
+        sessions.insert("terminal-1".to_owned(), ZmodemSession::default());
+        let mut yielding = false;
+
+        stand_by(&mut sessions, &mut yielding);
+        assert!(yielding, "the pump has stood down");
+        assert!(
+            sessions.is_empty(),
+            "a detector parked mid-session would resume on the host's bytes and abort its transfer"
+        );
+
+        // A session arriving during the stand-down is left alone by the latch: cleared on the first
+        // turn already, and the pump is not feeding anything to put here again until it resumes.
+        sessions.insert("terminal-2".to_owned(), ZmodemSession::default());
+        stand_by(&mut sessions, &mut yielding);
+        assert_eq!(
+            sessions.len(),
+            1,
+            "the clear happens once per stand-down, not on every turn of it"
+        );
+    }
 }

@@ -65,6 +65,12 @@ mod policy;
 mod sync;
 mod zmodem;
 
+/// Whether a host sharing a terminal with another host may advance its ZMODEM detector.
+///
+/// Exported because the desktop's pump asks the same question this crate's pump answers: one
+/// terminal has exactly one detector, and the rule for choosing it belongs in one place.
+pub use zmodem::{should_feed, should_feed_as_browser};
+
 pub const HELP: &str = r#"Usage: sshell-web [OPTION]
 
 Serve the 7Shell interface on this machine and let the system browser open it.
@@ -1992,10 +1998,22 @@ async fn pump_core_events(
     mut receiver: mpsc::Receiver<CoreEvent>,
     events: broadcast::Sender<String>,
     zmodem: Arc<zmodem::Zmodem>,
+    sessions: Arc<BrowserSessions>,
 ) {
     while let Some(event) = receiver.recv().await {
         match event.event {
-            TerminalEvent::Data(bytes) => zmodem.feed(&event.handle, bytes).await,
+            // Only while a tab is actually watching. A host whose last tab has closed still pumps
+            // for the 120-second idle grace — the interval a reload needs — and this pump runs from
+            // the moment the router is built, before the first tab's socket opens. In both of those
+            // intervals the count is zero, the terminal belongs to the desktop's pump, and feeding
+            // here would hand the desktop's transfer to a detector no browser will ever see the
+            // replies from. The rule is the desktop's rule read the other way, so the two can never
+            // both believe the terminal is theirs (`sevenshell_web::should_feed_as_browser`).
+            TerminalEvent::Data(bytes) => {
+                if should_feed_as_browser(sessions.count() > 0) {
+                    zmodem.feed(&event.handle, bytes).await;
+                }
+            }
             TerminalEvent::Closed { reason } => {
                 zmodem.forget(&event.handle).await;
                 let payload = json!({ "handle": event.handle, "reason": reason });
@@ -2052,7 +2070,12 @@ pub async fn host_router(port: u16, config: ServeConfig) -> Result<Router, Shell
     let staging = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let zmodem = Arc::new(zmodem::Zmodem::new(core.clone(), event_sender.clone(), staging.clone()));
     zmodem.spawn_ticker();
-    tokio::spawn(pump_core_events(core_events, event_sender.clone(), zmodem.clone()));
+    tokio::spawn(pump_core_events(
+        core_events,
+        event_sender.clone(),
+        zmodem.clone(),
+        Arc::clone(&sessions),
+    ));
 
     let policy_log = Arc::new(match policy::default_path() {
         Ok(path) => policy::PolicyLog::new(path),

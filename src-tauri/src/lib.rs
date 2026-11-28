@@ -79,10 +79,13 @@ pub fn run() {
 
             let (shell_state, events) = state::ShellState::new(app.handle());
             // The browser host's tap rides along: the pump is the only consumer of the core's
-            // events, and the tap is how the embedded host's pump sees them while it serves.
+            // events, and the tap is how the embedded host's pump sees them while it serves. The
+            // host rides along as well, because while it is serving a tab the terminal's ZMODEM
+            // detector is the host's one and this pump stands down rather than feeding a second.
             commands::terminal::pump_events(
                 app.handle().clone(),
                 shell_state.core_arc(),
+                shell_state.webhost_arc(),
                 shell_state.webhost().core_event_tap(),
                 events,
             );
