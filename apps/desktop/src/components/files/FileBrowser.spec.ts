@@ -1726,3 +1726,84 @@ describe("the icon view", () => {
     ).toBeNull();
   });
 });
+
+/**
+ * What is selected, said in the panel's own footer.
+ *
+ * Multi-select has been there since the rows learned shift and ctrl; what was missing was the
+ * panel saying what it added up to. The footer is drawn only while something is selected, which is
+ * the part worth pinning: an empty bar under a directory nobody has clicked on is chrome about
+ * nothing.
+ */
+describe("the selection in the footer", () => {
+  it("is not drawn while nothing is selected", async () => {
+    await render(unsorted);
+
+    expect(host.querySelector("[data-files-selection]")).toBeNull();
+  });
+
+  it("counts what is selected, and goes away when the selection is let go", async () => {
+    await render(unsorted);
+
+    await clickRow(1);
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain("1 selected");
+
+    await clickRow(2, "ctrl");
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain("2 selected");
+
+    await clickRow(0);
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain("1 selected");
+
+    await press("Escape");
+    expect(host.querySelector("[data-files-selection]"), "nothing chosen, nothing to say").toBeNull();
+  });
+
+  it("counts a select-all the same way", async () => {
+    await render(unsorted);
+
+    await press("a", "ctrl");
+
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain(`${unsorted.length} selected`);
+  });
+
+  it("takes the selection away from its own clear button", async () => {
+    await render(unsorted);
+    await clickRow(1);
+
+    host.querySelector<HTMLButtonElement>("[data-files-selection-clear]")?.click();
+    await nextTick();
+
+    expect(selectedRows()).toEqual([]);
+    expect(host.querySelector("[data-files-selection]")).toBeNull();
+  });
+
+  it("downloads the whole selection from its own button", async () => {
+    vi.mocked(filesDownload).mockClear();
+    await render(unsorted);
+    await clickRow(0);
+    await clickRow(2, "ctrl");
+
+    host.querySelector<HTMLButtonElement>("[data-files-selection-download]")?.click();
+    await nextTick();
+
+    // The two rows chosen, in the order the listing draws them: the folder first, then the file.
+    expect(vi.mocked(filesDownload)).toHaveBeenCalledWith(
+      HANDLE,
+      ["/home/user/logs", "/home/user/b.txt"],
+      "Choose the folder to download into",
+      "",
+      expect.any(Boolean),
+    );
+  });
+
+  it("asks about the whole selection from its own delete button", async () => {
+    await render(unsorted);
+    await clickRow(1);
+    await clickRow(2, "ctrl");
+
+    host.querySelector<HTMLButtonElement>("[data-files-selection-delete]")?.click();
+    await nextTick();
+
+    expect(confirmDialog().textContent).toContain("Delete these 2 items?");
+  });
+});

@@ -31,6 +31,7 @@ import {
   RefreshCw,
   Search,
   Terminal,
+  Trash2,
   Upload,
   X,
 } from "@lucide/vue";
@@ -2784,6 +2785,61 @@ function openAreaMenu(event: MouseEvent): void {
         </div>
       </div>
     </div>
+
+    <!--
+      What is selected, when something is.
+
+      A multi-select is only useful if the panel says what is in it: a person who has ctrl-clicked
+      their way down a column of files needs the count and the two actions they came for, in one
+      place that does not move as the selection grows. It is drawn only while something is selected —
+      an empty bar under a directory nobody has clicked on would be chrome about nothing — and it
+      sits below the listing because the listing is what it is about.
+
+      The two actions are the ones the menu already carries, reached without opening it: download
+      the selection, and delete it. Everything else — copy, cut, permissions, properties — is one
+      edit or one dialog at a time, and a row of buttons for each of those would be a toolbar of
+      things most selections do not want.
+    -->
+    <footer
+      v-if="chosen.length > 0"
+      data-files-selection
+      class="flex shrink-0 items-center gap-2 border-t border-border px-3 py-1.5 text-[11px]"
+    >
+      <span class="min-w-0 truncate text-muted-foreground" role="status">
+        {{ t("files.selection.count", { count: chosen.length }) }}
+      </span>
+      <button
+        type="button"
+        data-files-selection-clear
+        class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('files.selection.clear')"
+        :aria-label="t('files.selection.clear')"
+        @click="selection = clear()"
+      >
+        <X :size="11" />
+      </button>
+      <span class="flex-1"></span>
+      <button
+        type="button"
+        data-files-selection-download
+        class="flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('files.action.download')"
+        @click="download(chosen, supportsPacked && preferences.packedTransfer)"
+      >
+        <Download :size="11" />
+        {{ t("files.action.download") }}
+      </button>
+      <button
+        type="button"
+        data-files-selection-delete
+        class="flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-destructive transition-colors hover:bg-destructive/10"
+        :title="t('files.action.remove')"
+        @click="startRemove(chosen)"
+      >
+        <Trash2 :size="11" />
+        {{ t("files.action.remove") }}
+      </button>
+    </footer>
 
     <FileEditor
       :open="editing !== null"

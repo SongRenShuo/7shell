@@ -14,6 +14,10 @@
       "icons": "以图标显示",
       "list": "以列表显示"
     },
+    "selection": {
+      "count": "已选 {count} 项",
+      "clear": "取消选择"
+    },
     "columns": {
       "title": "自定义表头"
     },

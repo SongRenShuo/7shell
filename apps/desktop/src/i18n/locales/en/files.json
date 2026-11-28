@@ -14,6 +14,10 @@
       "icons": "Show icons",
       "list": "Show as list"
     },
+    "selection": {
+      "count": "{count} selected",
+      "clear": "Clear the selection"
+    },
     "columns": {
       "title": "Columns"
     },
