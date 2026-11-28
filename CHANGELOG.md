@@ -4,6 +4,133 @@ All notable changes to 7Shell are documented in this file. The format is
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### English
+
+The closeout release. Three defects the plans had stopped describing are fixed: the delete-mode
+setting said a file went to the trash while the delete path never read it, a desktop handed to a
+browser fed the same terminal's ZMODEM detector from both hosts, and the desktop Docker window's
+image page could not push, tag, prune or load while the flat view had done all four for months.
+Alongside them the remainder of phase six lands — the editor becomes CodeMirror in a window of its
+own, the file browser grows an icon view, the terminal window holds several shells as tabs, the
+trash searches and acts in batches, the system panel narrows what it reads — and the desktop learns
+to answer a narrow window, to name a sans face it actually ships, and to draw every palette's
+swatch on the dark card.
+
+#### Added
+
+- A delete in the file browser lands in the machine's freedesktop trash when the setting says
+  trash: the store is the one judge, an SFTP browser is the only door that can offer it, and a path
+  that could not be moved is named in the refusal rather than quietly deleted. The menu and the
+  question speak both modes, and the destructive tone is kept for the one that cannot be undone
+  (3f6f453d, 067985df).
+- The file browser draws its listing as a grid of icons beside the list, from the same sticker
+  language the desktop icons wear, remembers the choice per session, and keeps selection, marquee
+  and keyboard behaviour identical in both views (2ddfc3fb). A footer under the listing says how many
+  rows are chosen and offers the two verbs that matter (b7143e4f).
+- A directory's own menu offers a terminal where you stand: an existing shell is reused and told to
+  change directory, and a session with none gets one opened for it (59cc2eff).
+- The editor is CodeMirror 6: line numbers, syntax highlighting per language, the find panel on
+  Mod+F and a save on Mod+S, wrapping and whitespace switches, a size of its own, and a read-only
+  mode for files too large to edit comfortably. It opens as a window on the desktop with a tab per
+  file, and stays a dialog in the application (2bfe7964, 90860968, 92a9cd60, 0f952049, 888dd030).
+- A text read now carries the file's version and a save can refuse a stale one: the read answers a
+  stamp the write sends back, and a mismatch is `FILE-MODIFIED-SINCE-READ` with three ways out —
+  overwrite, save beside it, or re-read and merge (a0508682).
+- One terminal window holds a shell per tab: the terminal door reuses the window it opened instead
+  of making a new one, each tab keeps its own PTY alive across a switch, and the window closes only
+  with its last tab (2f27d07d).
+- The trash searches by name and original path, selects several rows the way every file manager
+  does, restores them one by one and removes them behind one question — with an acknowledgement per
+  path, never one for the batch (c46be8e4).
+- The notification centre hears about services and forwards: a verb that ran, naming the unit or the
+  bound address, each with a jump to the window it belongs to (40b45d33).
+- The system panel narrows what it reads: a keyword over the services table with a not-running
+  count, and a journal read narrowed by unit and level on the far side, judged against a whitelist
+  before the command is built (ed92fa7d, a8ac9ce8). The process page takes several rows and ends
+  them one question at a time, stopping at the first refusal and summing the failures (1dc475f6).
+  The report's third chart draws the network's two directions on the same scale as the other two
+  (d67377a6).
+- The desktop Docker window's image page gains the writes the flat view already had: push, tag,
+  prune quoted against the reclaimable total, an archive to load and a registry sign-in
+  (c7c58c54). A network row opens its own drawer with the containers attached (d35c8723); a volume
+  row says who mounts it and jumps there (91a890e0); every failure strip offers the step that
+  failed last, reads retried in place and writes back to their question (25a3ac52); Mod+K jumps
+  anywhere in the Docker window (3941aaca); and a Compose start shows what it is doing (bf50bb77).
+- Inter and JetBrains Mono travel in the bundle, subset to latin and latin-ext, with the CJK faces
+  the stacks were missing named after them — the sans face the stylesheet had always named first is
+  now a file the build ships (ddccd50b).
+- Every palette's swatch has a face for the dark card, chosen from each palette's own dark primary
+  rather than from taste: the previous tints measured 1.04–1.37:1 there, and three of them were
+  within 0.04 OKLab distance of each other (1f9c84b4).
+- The desktop answers a narrow window: the desk re-stacks on one breakpoint, the system panel folds
+  its tabs and floors its tables, the Docker page folds its rail and its toolbar, and the three
+  desktop windows ask their own width through container queries (66a05ef8, d8a39be9, a83c1a7e,
+  12fb479d, 00093410, 0c7bb000).
+- A taskbar cell answers a right-click with the window's verbs, the desk takes a rectangle so
+  several icons can be chosen at once, and the shortcuts the desktop listens for are a table the
+  help overlay reads rather than a list somebody retypes (25891333, 3aaf36fa).
+- The Linux desktop workbench has the documentation it never had: a section in `architecture.md`
+  for the embedded browser host (including the `Host`/`Origin` check it does not inherit), a page
+  in the guide, and rows in both READMEs (bd37cee7, 5860ac88, 3e00d9fd).
+
+#### Fixed
+
+- A desktop handed to a browser no longer feeds one terminal from two ZMODEM detectors. The desktop
+  stands down while a tab carries it, the host feeds only while a tab is watching, and the two
+  answers are one rule read two ways, so a test can assert that exactly one host feeds in every
+  state of the world (222fde80, 9f53a2ce).
+- `pnpm docs:build` had been failing on the tree since two charters quoted a `{{…}}` format string
+  the Vue template compiler reads as an interpolation; both are marked `v-pre` and the site builds
+  again (de4f6aa2).
+- The plans catch up with the code in both directions: a dozen items the checkboxes still called
+  open are ticked with the commits that did them, two the code had never done are not, and the
+  compression the acceptance list promised is recorded as not wired (5077ca7b, 0afb4705, 12245910,
+  0fc84bce).
+
+#### Known
+
+- CodeMirror and the new editor add roughly 411 kB to the interface's main chunk (2.81 MB → 3.22 MB
+  raw, about +4.8% by gzip), which is the price of the first runtime dependency the interface has
+  taken on for an editing surface.
+- The volume reference counts read `docker ps`'s `.Mounts` template field, whose exact string is
+  taken from Docker's documented shape and the existing parse fixtures rather than measured against
+  a live daemon. A daemon that prints differently reads zero, which is visible rather than silent.
+
+### 中文
+
+收口版本。计划已经不再描述的三处缺陷被修掉：删除模式的设置说文件进回收站而删除路径从不读它、交接给浏览器的桌面让两个宿主同时喂同一个终端的 ZMODEM 检测器、桌面 Docker 窗的镜像页做不了 push/tag/prune/load 而 flat 视图早已全会。与之并列，六期剩下的部分落地——编辑器 CodeMirror 化并有了自己的窗口、文件浏览器多了图标视图、终端窗口用标签承载多个 shell、回收站能搜索并批量操作、系统面板收窄它读的东西——桌面还学会回答窄窗、说清它真正打包了哪款无衬线字体、并给每个配色在深色卡片上画出自己的色卡。
+
+#### 新增
+
+- 设置说「移入回收站」时，文件浏览器的删除真的落进机器的 freedesktop 回收站：判据只有 store 一处，能提供回收站的只有 SFTP 这道门，没能移动的路径在拒绝里被点名而不是悄悄删掉。菜单与确认框两种模式都说自己的话，危险语气只留给无法撤销的那种（3f6f453d、067985df）。
+- 文件浏览器在列表旁多出图标网格视图，用桌面图标那套贴纸语言，按会话记住选择，两种视图下的选中/框选/键盘行为完全一致（2ddfc3fb）。列表下方多一条页脚，说清选了几行并给出最常用的两个动作（b7143e4f）。
+- 目录自己的菜单里多出「在此打开终端」：有 shell 就复用并让它切目录，没有就开一个（59cc2eff）。
+- 编辑器换成 CodeMirror 6：行号、按语言的高亮、Mod+F 查找面板与 Mod+S 保存、换行与空白显示开关、自己的字号、以及给过大文件准备的只读模式。桌面域以窗口打开、一个文件一个标签，应用域仍是对话框（2bfe7964、90860968、92a9cd60、0f952049、888dd030）。
+- 文本读取现在带回文件的版本，保存可以拒绝过期的读：读回答一个戳、写把它送回来，不匹配即 `FILE-MODIFIED-SINCE-READ`，并给出三条出路——覆盖、另存副本、重读合并（a0508682）。
+- 一个终端窗口用标签承载多个 shell：终端门复用已开的窗口而不是再造一个，每个标签的 PTY 在切换时保持存活，窗口只在最后一个标签关闭时才关（2f27d07d）。
+- 回收站可按名称与原路径搜索，像任何文件管理器那样多选，逐条恢复、在一次确认后批量彻底删除——**每条路径各带自己的 ack，绝不一个覆盖整批**（c46be8e4）。
+- 通知中心开始听见服务与转发：真跑过的动词，点名 unit 或绑定地址，每条都能跳到所属窗口（40b45d33）。
+- 系统面板收窄它读的东西：服务表上有关键词与未运行计数，journal 的读按 unit 与等级在对端收窄，判据是白名单且在命令拼装之前（ed92fa7d、a8ac9ce8）。进程页可多选，逐个确认结束，遇到拒绝即停并汇总失败（1dc475f6）。报告页第三张图把网络两个方向画在与另两张相同的刻度上（d67377a6）。
+- 桌面 Docker 窗的镜像页补上 flat 视图早已有的写操作：push、tag、对着可回收总量报价的 prune、归档导入与仓库登录（c7c58c54）。网络行打开自己的抽屉并列出接入的容器（d35c8723）；卷行说清谁挂载了它并可跳转（91a890e0）；每个失败条都给出刚才失败的那一步，读操作原地重试、写操作回确认步（25a3ac52）；Mod+K 在 Docker 窗内随处跳转（3941aaca）；Compose 启动会显示它正在做什么（bf50bb77）。
+- Inter 与 JetBrains Mono 随包走，子集到 latin 与 latin-ext，并在其后补上字体栈一直缺的中文字面——样式表一直写在首位的无衬线字体，现在真的是构建里发出去的文件（ddccd50b）。
+- 每个配色的色卡都有了能在深色卡片上看清的一面，取值来自各配色自己的深色 primary 而非品味：先前那批浅色在深色面上实测 1.04–1.37:1，其中三个彼此 OKLab 距离不到 0.04（1f9c84b4）。
+- 桌面学会回答窄窗：桌面在一条断点上重排，系统面板折起页签并给表格留地板，Docker 页折起左栏与工具栏，三个桌面窗口用容器查询问自己的宽度（66a05ef8、d8a39be9、a83c1a7e、12fb479d、00093410、0c7bb000）。
+- 任务栏窗口格右键给出该窗口的动词，桌面可以拉出一个矩形一次选中多个图标，而桌面监听的键位成为一张表、由帮助层读取，而不是谁都要重抄一遍（25891333、3aaf36fa）。
+- Linux 桌面工作台有了它从来没写过的文档：`architecture.md` 里内嵌浏览器宿主一节（含它**没有**继承的 `Host`/`Origin` 校验）、指南里的一页、两份 README 里的条目（bd37cee7、5860ac88、3e00d9fd）。
+
+#### 修复
+
+- 交接给浏览器的桌面不再用两个 ZMODEM 检测器喂同一个终端。桌面在标签承载时让位，宿主只在有标签看着时喂，两个答案是从同一条规则读出来的两个方向，因此测试可以断言「任何状态下恰好一个宿主在喂」（222fde80、9f53a2ce）。
+- `pnpm docs:build` 自两份章程引用了一处 `{{…}}` 格式串起就一直失败——Vue 模板编译器把它当插值。两处改用 `v-pre`，站点重新可构建（de4f6aa2）。
+- 计划在两个方向上对回了代码：十几个复选框仍称开放的项目被勾上并附交付提交，两个代码从没做过的没有勾，验收清单许诺的压缩被如实记为未接线（5077ca7b、0afb4705、12245910、0fc84bce）。
+
+#### 已知
+
+- CodeMirror 与新编辑器给界面主 chunk 增加约 411 kB（2.81 MB → 3.22 MB 原始，gzip 约 +4.8%），这是界面为编辑面承担的第一个运行时依赖的代价。
+- 卷的引用计数读的是 `docker ps` 的 `.Mounts` 模板字段，其确切字符串取自 Docker 文档形态与既有解析夹具，未对活守护进程实测。打印方式不同的守护进程会读成零——这是可见的失败而非静默的错误。
+
 ## [0.6.0] - 2026-11-22
 
 ### English
