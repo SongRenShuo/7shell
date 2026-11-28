@@ -45,6 +45,7 @@
     "downloadItems": "下载 {count} 项",
     "downloadSeveral": "下载 {count} 个文件",
     "deleteItems": "删除 {count} 项",
+    "trashItems": "把 {count} 项移到回收站",
     "copyNames": "复制 {count} 个名称",
     "copyPaths": "复制 {count} 个路径",
     "copyTarget": "复制链接目标",

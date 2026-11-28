@@ -45,6 +45,7 @@
     "downloadItems": "Download {count} items",
     "downloadSeveral": "Download {count} files",
     "deleteItems": "Delete {count} items",
+    "trashItems": "Move {count} items to trash",
     "copyNames": "Copy {count} names",
     "copyPaths": "Copy {count} paths",
     "copyTarget": "Copy link target",
