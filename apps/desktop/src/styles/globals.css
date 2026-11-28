@@ -3,6 +3,78 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
+ * The two families this build draws with, carried in the bundle rather than fetched.
+ *
+ * `--font-sans` has named Inter since this file was written and the family was never loaded: no
+ * `@font-face` existed anywhere in the repository, so the stack's first entry resolved to nothing
+ * and every window was drawn in the second — `Segoe UI` on Windows, the system face elsewhere. A
+ * stack whose first name is a fiction is worse than no stack, because the file says one thing and
+ * the screen says another.
+ *
+ * **In the bundle, not on a content delivery network, and the policy untouched.** `font-src 'self'
+ * data:` is what `tauri.conf.json` allows, and it is allowed deliberately: the interesting directive
+ * next to it is `style-src 'unsafe-inline'`, which the terminal needs because xterm.js writes its
+ * own stylesheet at runtime (see `scripts/tests/windowCsp.test.mjs`). Widening the policy to reach a
+ * font host would mean touching the one line that guard exists to hold still, so the files travel
+ * with the application instead — which is also what a program that has to work on a machine with no
+ * route out should do anyway.
+ *
+ * **Latin only, on purpose.** Both families are loaded as their `latin` and `latin-ext` subsets and
+ * nothing else: those are the two the interface's own text needs, and the rest of the ranges are
+ * ~150 KB of Cyrillic, Greek and Vietnamese that this build does not say anything in. Chinese,
+ * Japanese and Korean characters are *not* here at all — a CJK face is tens of megabytes and
+ * bundling one would make the download a different order of thing (see the stacks below, which end
+ * in the system's own CJK faces).
+ *
+ * The files are the variable cuts, so one file per subset covers every weight the interface asks
+ * for; `font-style: normal` is the only style, because nothing in this window is italic and an
+ * italic file nothing selects is weight carried for nothing.
+ *
+ * `font-display: swap` rather than `block`: a bundled file arrives fast, but a first paint that
+ * waits on a font is a window that looks broken for a moment, and the whole point of naming a
+ * fallback chain is that the chain is worth seeing.
+ */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/inter-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/inter-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("../assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("../assets/fonts/jetbrains-mono-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/*
  * Design tokens. Colours are declared once per theme in oklch and mapped into
  * Tailwind's namespace below, so a component only ever writes `bg-card` or
  * `text-muted-foreground` and never a literal colour.
@@ -1149,8 +1221,26 @@
   --radius-wb-window: var(--wb-radius-window);
   --radius-wb-content: var(--wb-radius-content);
 
-  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
+  /*
+   * The two stacks, ending in the system's own Chinese faces rather than in a bundled one.
+   *
+   * Neither family above carries a CJK glyph, and that is the design: an interface that is read in
+   * Chinese needs a Chinese face, and the ones people already have are better hinted for their own
+   * platform and cost the download nothing. The three named here are the three that matter — PingFang
+   * on macOS, YaHei on Windows, Noto Sans CJK on Linux — and they sit *after* the Latin families so
+   * that a browser falls through to them only for the characters the Latin cut does not have. A
+   * Chinese face first would draw the Latin text in it too, which is the look this stack exists to
+   * avoid.
+   *
+   * `--font-mono` keeps its own order for the same reason, with one addition the proportional stack
+   * does not need: a monospaced terminal that renders Chinese in a proportional face loses the grid
+   * the pane is drawn on, so the CJK faces come before the final `monospace` keyword rather than
+   * after the system keyword.
+   */
+  --font-sans:
+    Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono:
+    "JetBrains Mono", Consolas, ui-monospace, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
 }
 
 @layer utilities {
