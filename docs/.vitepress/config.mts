@@ -36,6 +36,7 @@ export default defineConfig({
         items: [
           { text: "Install", link: "/guide/install" },
           { text: "Getting started", link: "/guide/getting-started" },
+          { text: "The Linux desktop workbench", link: "/guide/desktop" },
           { text: "Keyboard shortcuts", link: "/guide/shortcuts" },
           { text: "Troubleshooting", link: "/guide/troubleshooting" },
           { text: "FAQ", link: "/guide/faq" },
@@ -67,6 +68,7 @@ export default defineConfig({
         items: [
           { text: "Install", link: "/guide/install" },
           { text: "Getting started", link: "/guide/getting-started" },
+          { text: "The Linux desktop workbench", link: "/guide/desktop" },
           { text: "Keyboard shortcuts", link: "/guide/shortcuts" },
           { text: "Troubleshooting", link: "/guide/troubleshooting" },
           { text: "FAQ", link: "/guide/faq" },
