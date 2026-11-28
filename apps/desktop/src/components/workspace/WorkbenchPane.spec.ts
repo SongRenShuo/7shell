@@ -891,6 +891,36 @@ describe("the workbench desktop", () => {
     expect(iconLabels()).toEqual(DEFAULT_ICON_LABELS);
   });
 
+  it("draws the settings card as its own container, so the two checklists reflow by the card's width", async () => {
+    // The card is 22rem wide on a full desk and takes whatever the window can give it on a narrow
+    // one; ten door names in two columns there would truncate, and in one column on a wide desk
+    // would waste half the card. The container is the card, not the window, which is why the
+    // reflow is the card's own — a dialog that answered to the window would draw differently
+    // depending on a window it is not sized against.
+    await render();
+    await openSettings();
+
+    const card = document.body.querySelector<HTMLElement>("[data-workbench-settings]");
+    expect(card, "the settings card is drawn").not.toBeNull();
+    expect(card!.className, "the card is the container its checklists answer to").toContain("@container/settings");
+    expect(card!.className, "and it never outgrows the window it is centred in").toContain(
+      "w-[min(22rem,calc(100vw-2rem))]",
+    );
+
+    const lists = [...document.body.querySelectorAll<HTMLElement>("[data-workbench-settings] .grid")].filter(
+      (list) => list.querySelector("[data-workbench-setting-door], [data-workbench-setting-widget]") !== null,
+    );
+    expect(lists.length, "the hidden-door list and the widget list").toBe(2);
+    for (const list of lists) {
+      expect(list.className, "one column until the card has room for two").toContain("grid-cols-1");
+      expect(list.className, "and two once it does").toContain("@[16rem]/settings:grid-cols-2");
+    }
+
+    // Nothing was taken away to make room: every door and every widget is still a checkbox.
+    expect(document.body.querySelectorAll("[data-workbench-setting-door]").length).toBe(10);
+    expect(document.body.querySelectorAll("[data-workbench-setting-widget]").length).toBe(4);
+  });
+
   it("hides a door from the grid and the starter when the settings ask, and remembers the choice", async () => {
     await render();
 

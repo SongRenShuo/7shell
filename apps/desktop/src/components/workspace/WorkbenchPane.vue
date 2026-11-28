@@ -2256,7 +2256,7 @@ function hostInBrowser(): void {
       <DialogPortal>
         <DialogOverlay class="fixed inset-0 z-50 bg-overlay" />
         <DialogContent
-          class="fixed left-1/2 top-1/2 z-50 w-[22rem] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-4 shadow-lg"
+          class="fixed left-1/2 top-1/2 z-50 w-[min(22rem,calc(100vw-2rem))] @container/settings -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-4 shadow-lg"
           data-workbench-settings
         >
           <h2 class="text-sm font-medium">{{ t("workbench.desktop.settings.title") }}</h2>
@@ -2399,6 +2399,11 @@ function hostInBrowser(): void {
             The doors this desktop hides, checked off one by one. A checked box is a door taken off
             the wall — its icon leaves the grid and the starter, and its open path stays intact, so
             unchecking it puts it back exactly where the arrangement says it goes.
+
+            Two columns while the card has room for them, one when it does not: this is the
+            dialog's own width (`@container/settings` on the card above), not the window's — the
+            same desk draws the same card whatever the window is doing, and a card squeezed to its
+            minimum holds ten door names in one column without truncating any of them.
           -->
           <h3 class="mb-1 mt-3 text-[11px] font-medium text-muted-foreground">
             {{ t("workbench.desktop.settings.hidden") }}
@@ -2406,7 +2411,7 @@ function hostInBrowser(): void {
           <p class="mb-1.5 text-[11px] leading-relaxed text-muted-foreground">
             {{ t("workbench.desktop.settings.hiddenHelp") }}
           </p>
-          <div class="grid grid-cols-2 gap-0.5">
+          <div class="grid grid-cols-1 gap-0.5 @[16rem]/settings:grid-cols-2">
             <label
               v-for="(labelKey, id) in HIDEABLE_DOOR_LABEL_KEYS"
               :key="id"
@@ -2456,7 +2461,7 @@ function hostInBrowser(): void {
           <h3 class="mb-1 mt-3 text-[11px] font-medium text-muted-foreground">
             {{ t("workbench.desktop.settings.widgets") }}
           </h3>
-          <div class="grid grid-cols-2 gap-0.5">
+          <div class="grid grid-cols-1 gap-0.5 @[16rem]/settings:grid-cols-2">
             <label
               v-for="id in WORKBENCH_WIDGET_IDS"
               :key="id"
