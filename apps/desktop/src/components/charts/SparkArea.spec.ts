@@ -119,6 +119,51 @@ describe("the area chart", () => {
   });
 });
 
+/**
+ * The second series: a companion drawn over the first on one shared scale.
+ *
+ * The reason it exists is the scale. A pair of areas normalized apart is the classic way a two-line
+ * chart lies — the quiet direction fills the box the moment it moves a little — so what is asserted
+ * is that both are drawn against the taller of the two, and that the companion is told apart by more
+ * than its colour.
+ */
+describe("a companion series", () => {
+  it("draws the second direction as its own edge, and no second fill", async () => {
+    await mount({ label: "network", values: [1, 2], companion: { values: [1, 2], tone: "warn", label: "sent" } });
+
+    const filled = [...chart().querySelectorAll("path")].filter((path) => path.getAttribute("fill") !== "none");
+    expect(filled, "one band, not two translucent ones over each other").toHaveLength(1);
+
+    const sent = chart().querySelector("[data-companion-line]");
+    expect(sent?.getAttribute("stroke"), "it wears its own tone").toBe("var(--warning)");
+    expect(sent?.getAttribute("stroke-dasharray"), "and is distinguishable without colour").not.toBeNull();
+  });
+
+  it("scales both series to the taller one's peak, not to each series' own", async () => {
+    await mount({ label: "network", values: [0, 1], companion: { values: [0, 4], tone: "warn", label: "sent" } });
+
+    const sent = chart().querySelector("[data-companion-line]")?.getAttribute("d") ?? "";
+    const received = [...chart().querySelectorAll("path")].at(-1)?.getAttribute("d") ?? "";
+
+    expect(sent, "the taller reaches the top").toContain("290.0,1.0");
+    // A quarter of the peak, in a 74-high box inset by one: 74 - (0.25 x 72) - 1.
+    expect(received, "the shorter keeps a quarter of the same peak").toContain("290.0,55.0");
+  });
+
+  it("names both series to a reader who cannot see the chart", async () => {
+    await mount({ label: "network", values: [1, 2], companion: { values: [1, 2], tone: "warn", label: "sent" } });
+
+    expect(chart().querySelector("svg")?.getAttribute("aria-label")).toBe("network — sent");
+  });
+
+  it("draws nothing when the series is too young, the rule the primary series keeps", async () => {
+    await mount({ label: "network", values: [1], companion: { values: [1], tone: "warn", label: "sent" } });
+
+    expect(chart().querySelector("svg")).toBeNull();
+    expect(chart().textContent).toContain("—");
+  });
+});
+
 describe("the sampling discipline", () => {
   /**
    * The chart does not sample — a feeder the way the Docker overview runs one does. The pattern is

@@ -90,6 +90,9 @@ function seedReadings(memoryHistory: number[] = [50, 48, 43]): void {
   monitor.cpuShares = shares();
   monitor.cpuHistory = [5, 12.5, 8];
   monitor.memoryHistory = memoryHistory;
+  // The network chart's two directions, as a few intervals of a live connection would leave them.
+  monitor.receivedHistory = [1_000_000, 2_400_000, 900_000];
+  monitor.transmittedHistory = [400_000, 1_200_000, 250_000];
 }
 
 /** The full breakdown, as the store holds it once two samples have been compared. */
@@ -240,6 +243,108 @@ describe("the first screen", () => {
 
     expect(report("memory").querySelector("svg")).toBeNull();
     expect(report("memory").textContent).toContain("no swap space");
+  });
+});
+
+/**
+ * The network chart: a third reading of the same clock as the processor and the memory.
+ *
+ * Two things are asserted and they are the two that a wrong chart would get wrong. Both directions
+ * are drawn — one fill for what came in, one dashed edge for what went out — and they share a scale,
+ * because in and out of one interface are the same measure: two areas normalized apart would cross
+ * the moment the quieter direction moved, which is a picture of nothing.
+ */
+describe("the network trend", () => {
+  it("draws both directions on the chart the report already has room for", async () => {
+    await mount(true);
+    seedReadings();
+    await nextTick();
+
+    const chart = report("chart-network");
+    const svg = chart.querySelector("svg");
+    expect(svg, "the network has readings to draw").not.toBeNull();
+
+    // Three paths: the received band's fill, its edge, and the sent direction's edge over them.
+    const paths = [...chart.querySelectorAll("path")];
+    expect(paths, "one fill and two edges").toHaveLength(3);
+    const sent = chart.querySelector<SVGPathElement>("[data-companion-line]");
+    expect(sent, "the sent direction is drawn as its own line").not.toBeNull();
+    expect(sent?.getAttribute("stroke-dasharray"), "and is told apart without colour alone").not.toBeNull();
+    expect(sent?.getAttribute("stroke"), "it wears its own tone").toBe("var(--warning)");
+    expect(paths[0]?.getAttribute("fill"), "the received band wears the ok tone").toBe("var(--success)");
+  });
+
+  it("draws the two directions against one shared scale, not one each", async () => {
+    await mount(true);
+    const monitor = useMonitorStore();
+    seedReadings();
+    // A height of 74 with the band inset by one: the tallest of the two series must reach the top,
+    // and the other must sit at its true share of that same peak rather than filling the box too.
+    monitor.receivedHistory = [0, 1_000_000];
+    monitor.transmittedHistory = [0, 2_000_000];
+    await nextTick();
+
+    const chart = report("chart-network");
+    const sent = chart.querySelector<SVGPathElement>("[data-companion-line]")?.getAttribute("d") ?? "";
+    const received = [...chart.querySelectorAll("path")].at(-1)?.getAttribute("d") ?? "";
+
+    // The peak of the two series together is the sent one's two million, so its edge ends at the top
+    // of the box (`…,1.0`) and the received edge ends halfway up — at `,37.0`, not at the top. Had
+    // each series been normalized to its own maximum, both would end at `,1.0`.
+    expect(sent, "the taller series reaches the top").toContain("290.0,1.0");
+    expect(received, "the shorter one keeps its share of the same peak").not.toContain("290.0,1.0");
+    expect(received, "half of the peak is halfway up the box").toContain("290.0,37.0");
+  });
+
+  it("says a too-young chart honestly, with the dash the numbers use", async () => {
+    await mount(true);
+    seedReadings();
+    const monitor = useMonitorStore();
+    monitor.receivedHistory = [1];
+    monitor.transmittedHistory = [];
+    await nextTick();
+
+    const chart = report("chart-network");
+    expect(chart.querySelector("svg"), "one point is not a trend").toBeNull();
+    expect(chart.textContent).toContain("—");
+  });
+
+  it("names both directions and their newest rates in the legend", async () => {
+    await mount(true);
+    seedReadings();
+    await nextTick();
+
+    // The legend is the sentence a chart cannot say: which line is which, and what each is now.
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("Network received");
+    expect(text).toContain("sent");
+    // The newest received reading is 900 kB/s and the newest sent is 250 kB/s.
+    expect(text).toContain("900");
+    expect(text).toContain("250");
+  });
+
+  /**
+   * The chart draws the store's buffers and nothing else — it keeps no history of its own and asks
+   * for no samples. That is the "nobody looking, no sampling" rule seen from this side: a page that
+   * gathered its own points would keep gathering them with the window behind something else.
+   */
+  it("draws what the store holds and keeps no history of its own", async () => {
+    await mount(true);
+    seedReadings();
+    await nextTick();
+
+    const monitor = useMonitorStore();
+    const before = [...monitor.receivedHistory];
+    // Nothing in the page can add to the buffer: the only writer is a sample arriving.
+    await nextTick();
+    await nextTick();
+    expect(monitor.receivedHistory).toEqual(before);
+
+    // And a buffer the store empties draws the dash rather than a stale chart.
+    monitor.receivedHistory = [];
+    monitor.transmittedHistory = [];
+    await nextTick();
+    expect(report("chart-network").querySelector("svg")).toBeNull();
   });
 });
 

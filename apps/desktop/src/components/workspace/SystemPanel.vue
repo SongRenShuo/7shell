@@ -21,14 +21,30 @@
  *    and the button that grows it is a person's decision rather than a stream.
  *
  * The services section opens onto a summary — how many units run, how many failed, how many are
- * neither — with the failed count the one that acts, narrowing the table to the failures. The
+ * neither — with the failed count the one that acts, narrowing the table to the failures. Two
+ * further narrowings sit under it: a count of the units that are not running, which is the other
+ * subset worth a press, and a keyword field over the unit's name and description. The three
+ * compose rather than replace one another, and all of them filter locally — the overview already
+ * carried every unit, so a search box that ran `systemctl` per keystroke would be a command per
+ * letter on somebody's server. The
  * machine's own facts (distribution, kernel, uptime, timezone) draw on a line of their own under
  * the tabs and wrap rather than truncate: a timezone cut at the margin is a fact the panel was
  * showing and hiding at once.
  */
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Boxes, CalendarClock, HardDrive, History, Network, RefreshCw, ScrollText, Users, X } from "@lucide/vue";
+import {
+  Boxes,
+  CalendarClock,
+  HardDrive,
+  History,
+  Network,
+  RefreshCw,
+  ScrollText,
+  Search,
+  Users,
+  X,
+} from "@lucide/vue";
 
 import { describeShellError } from "@/i18n/errors";
 import { useToast } from "@/composables/useToast";
@@ -85,6 +101,51 @@ const busyUnit = ref<string | null>(null);
 const askingStop = ref<{ unit: string } | null>(null);
 const failure = ref<ShellError | null>(null);
 const journalLines = ref(200);
+
+/**
+ * The journal's two narrowings, and the keyword that narrows what they returned.
+ *
+ * The first two go to the host: `journalctl` can filter by unit and by level, and letting it do
+ * that is both cheaper and more honest than reading the whole journal and hiding most of it here —
+ * a 500-line tail that was narrowed on the far side is 500 relevant lines rather than the handful
+ * that survived a local filter. The keyword is the opposite case: it is free text over messages, it
+ * changes per keystroke, and a command per keystroke on somebody's server is exactly what the
+ * panel's rule against typed values in commands exists to prevent. So it filters the lines already
+ * held, and the field says so.
+ *
+ * Both narrowings are judged on the far side before the command is built. A unit name outside the
+ * whitelist and a level outside the fixed set come back refused, and the refusal is drawn where
+ * every other read failure is.
+ */
+const journalUnit = ref("");
+const journalPriority = ref("");
+const journalKeyword = ref("");
+
+/** The levels the panel offers, which is the set the far side accepts. */
+const JOURNAL_PRIORITIES = ["err", "warn", "info", "debug"] as const;
+const journalLevels = computed(() =>
+  JOURNAL_PRIORITIES.map((level) => ({ value: level, label: t(`workbench.system.journal.levels.${level}`) })),
+);
+
+/** What the tail draws: the host's narrowing, then the keyword over the lines it returned. */
+const shownJournalLines = computed(() => {
+  const lines = journal.value?.lines ?? [];
+  const wanted = journalKeyword.value.trim().toLowerCase();
+  if (wanted === "") {
+    return lines;
+  }
+  return lines.filter(
+    (line) => line.message.toLowerCase().includes(wanted) || line.unit.toLowerCase().includes(wanted),
+  );
+});
+
+/**
+ * Asks again with whatever narrowings are set. Each change is one read rather than a read per
+ * keystroke, which is what the two dropdowns are: a closed set has no intermediate values.
+ */
+function rejournal(): void {
+  void readJournal();
+}
 
 const sections = computed(() => [
   { id: "services" as const, label: t("workbench.system.sections.services"), icon: Boxes },
@@ -159,12 +220,67 @@ const failedOnly = ref(false);
  * failure widens the table back rather than drawing an empty room behind a pressed button. */
 const failedFilterOn = computed(() => failedOnly.value && servicesFailed.value > 0);
 
+/**
+ * The other subset worth a press: the units that are not running.
+ *
+ * It is not the same question as the failures — a failed unit is not running, but so is one that
+ * was stopped on purpose, and "what is not up right now" is what a person asks while looking for
+ * the thing they expected to be up. Like the failed count, it only stands while there is
+ * something in it.
+ */
+const notRunningOnly = ref(false);
+const servicesNotRunning = computed(() => services.value.length - servicesRunning.value);
+const notRunningFilterOn = computed(() => notRunningOnly.value && servicesNotRunning.value > 0);
+
+/**
+ * The filter field, over the unit's name and its description.
+ *
+ * Filtered here rather than on the host: the overview already carried every unit, and a search
+ * box that ran `systemctl` again for every keystroke would be a command per letter on somebody's
+ * server. Case and surrounding space are ignored because neither is something a person means to
+ * type.
+ */
+const search = ref("");
+const needle = computed(() => search.value.trim().toLowerCase());
+
+function matchesSearch(service: ServiceEntry): boolean {
+  const wanted = needle.value;
+  if (wanted === "") {
+    return true;
+  }
+  return service.name.toLowerCase().includes(wanted) || (service.description ?? "").toLowerCase().includes(wanted);
+}
+
+/**
+ * What the table draws: the three narrowings, combined.
+ *
+ * They compose rather than replace one another — "failed" and "not running" happen to overlap,
+ * while a keyword narrows either of them further — because a person who pressed a filter and then
+ * typed is asking about the intersection, and a filter that silently dropped the other one would
+ * be showing rows they had already said no to.
+ */
 const shownServices = computed(() =>
-  failedFilterOn.value ? services.value.filter((service) => service.active === "failed") : services.value,
+  services.value.filter(
+    (service) =>
+      (!failedFilterOn.value || service.active === "failed") &&
+      (!notRunningFilterOn.value || service.active !== "active") &&
+      matchesSearch(service),
+  ),
 );
+
+/** Whether anything is narrowing the table at all, which decides whether the count line is drawn. */
+const servicesFiltered = computed(() => failedFilterOn.value || notRunningFilterOn.value || needle.value !== "");
 
 function toggleFailedFilter(): void {
   failedOnly.value = !failedOnly.value;
+}
+
+function toggleNotRunningFilter(): void {
+  notRunningOnly.value = !notRunningOnly.value;
+}
+
+function clearSearch(): void {
+  search.value = "";
 }
 
 /**
@@ -291,7 +407,12 @@ async function read(): Promise<void> {
 
 async function readJournal(): Promise<void> {
   try {
-    journal.value = await backend.system.journal(props.handle, journalLines.value);
+    journal.value = await backend.system.journal(
+      props.handle,
+      journalLines.value,
+      journalUnit.value === "" ? undefined : journalUnit.value,
+      journalPriority.value === "" ? undefined : journalPriority.value,
+    );
   } catch (error) {
     failure.value = asShellError(error, "system_journal");
   }
@@ -439,7 +560,63 @@ watch(
             {{ t("workbench.system.servicesSummary.failed", { count: servicesFailed }) }}
           </button>
           <span class="nums">{{ t("workbench.system.servicesSummary.inactive", { count: servicesInactive }) }}</span>
+          <button
+            type="button"
+            class="nums inline-flex items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            :aria-pressed="notRunningFilterOn"
+            :title="t('workbench.system.servicesSummary.notRunningHint')"
+            :disabled="servicesNotRunning === 0"
+            data-workbench-system-not-running-filter
+            @click="toggleNotRunningFilter()"
+          >
+            <span
+              aria-hidden="true"
+              class="size-1.5 shrink-0 rounded-full"
+              :class="notRunningFilterOn ? 'border border-muted-foreground' : 'border border-muted-foreground/60'"
+            ></span>
+            {{ t("workbench.system.servicesSummary.notRunning", { count: servicesNotRunning }) }}
+          </button>
         </p>
+
+        <!--
+          The keyword field, over the unit's name and its description. It sits above the table and
+          beneath the summary because it narrows whatever the summary's two counts already chose:
+          the counts say how many there are, the field says which, and the line under it says how
+          many the two together left.
+        -->
+        <div class="flex items-center gap-2">
+          <label class="relative flex min-w-0 flex-1 items-center">
+            <Search :size="11" class="pointer-events-none absolute left-2 shrink-0 text-muted-foreground" />
+            <input
+              v-model="search"
+              type="search"
+              class="h-6 w-full rounded-md border border-border bg-background pr-2 pl-6 text-[11px] placeholder:text-muted-foreground focus:border-[var(--workbench-accent)] focus:outline-none"
+              :placeholder="t('workbench.system.servicesSearch.placeholder')"
+              :aria-label="t('workbench.system.servicesSearch.placeholder')"
+              data-workbench-system-search
+            />
+          </label>
+          <button
+            v-if="needle !== ''"
+            type="button"
+            class="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            :title="t('workbench.system.servicesSearch.clear')"
+            :aria-label="t('workbench.system.servicesSearch.clear')"
+            data-workbench-system-search-clear
+            @click="clearSearch()"
+          >
+            <X :size="10" />
+          </button>
+          <!-- How many the filters left, only while something is narrowing: a total beside no
+               filter is a number nobody asked for. -->
+          <span
+            v-if="servicesFiltered"
+            class="nums shrink-0 text-[11px] text-muted-foreground"
+            data-workbench-system-matched
+          >
+            {{ t("workbench.system.servicesSearch.matched", { count: shownServices.length, total: services.length }) }}
+          </span>
+        </div>
 
         <table :class="TABLE.page.table" :aria-label="t('workbench.system.sections.services')">
           <thead :class="TABLE.page.head">
@@ -544,8 +721,14 @@ watch(
                 </span>
               </td>
             </tr>
-            <tr v-if="services.length === 0">
-              <td :colspan="7" :class="TABLE.page.emptyCell">{{ t("workbench.system.services.empty") }}</td>
+            <tr v-if="shownServices.length === 0">
+              <td :colspan="7" :class="TABLE.page.emptyCell" data-workbench-system-empty>
+                {{
+                  services.length === 0
+                    ? t("workbench.system.services.empty")
+                    : t("workbench.system.servicesSearch.noMatch")
+                }}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -804,12 +987,78 @@ watch(
         </tbody>
       </table>
 
-      <!-- Journal: the tail the host keeps, growable by one ask at a time. -->
-      <div v-else class="flex h-full flex-col">
-        <div class="mb-1 flex items-center gap-2">
+      <!--
+        Journal: the tail the host keeps, growable by one ask at a time and narrowable two ways.
+
+        The unit and the level go to the host — `journalctl` filters by both, and a narrowed tail is
+        a page of relevant lines rather than a page of mostly-hidden ones. The keyword stays here:
+        it is free text over the messages already held, and a search over messages that ran a
+        command per keystroke would be exactly the typed-value-in-a-command the panel does not have.
+      -->
+      <div v-else class="flex h-full flex-col gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5" data-workbench-system-journal-filters>
+          <input
+            v-model="journalUnit"
+            type="text"
+            spellcheck="false"
+            class="h-6 w-40 min-w-0 rounded-md border border-border bg-background px-2 font-mono text-[11px] placeholder:text-muted-foreground focus:border-[var(--workbench-accent)] focus:outline-none"
+            :placeholder="t('workbench.system.journal.unitPlaceholder')"
+            :aria-label="t('workbench.system.journal.unitPlaceholder')"
+            data-workbench-system-journal-unit
+            @keydown.enter.prevent="rejournal()"
+          />
+          <select
+            v-model="journalPriority"
+            class="h-6 rounded-md border border-border bg-background px-1 text-[11px] focus:border-[var(--workbench-accent)] focus:outline-none"
+            :aria-label="t('workbench.system.journal.level')"
+            data-workbench-system-journal-priority
+            @change="rejournal()"
+          >
+            <option value="">{{ t("workbench.system.journal.anyLevel") }}</option>
+            <option v-for="level in journalLevels" :key="level.value" :value="level.value">
+              {{ level.label }}
+            </option>
+          </select>
+          <button
+            type="button"
+            class="rounded-md border border-border px-2 py-0.5 text-[11px] transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+            :title="t('workbench.system.journal.apply')"
+            data-workbench-system-journal-apply
+            @click="rejournal()"
+          >
+            {{ t("workbench.system.journal.apply") }}
+          </button>
+          <label class="relative flex min-w-0 flex-1 items-center">
+            <Search :size="11" class="pointer-events-none absolute left-2 shrink-0 text-muted-foreground" />
+            <input
+              v-model="journalKeyword"
+              type="search"
+              class="h-6 w-full rounded-md border border-border bg-background pr-2 pl-6 text-[11px] placeholder:text-muted-foreground focus:border-[var(--workbench-accent)] focus:outline-none"
+              :placeholder="t('workbench.system.journal.keyword')"
+              :aria-label="t('workbench.system.journal.keyword')"
+              data-workbench-system-journal-search
+            />
+          </label>
+        </div>
+
+        <div class="flex items-center gap-2">
           <span class="text-[11px] text-muted-foreground">{{
             t("workbench.system.journal.tail", { count: journalLines })
           }}</span>
+          <!-- How many the keyword left, only while it is narrowing: the tail's own size already
+               says the other number. -->
+          <span
+            v-if="journalKeyword.trim() !== '' && journal?.lines"
+            class="nums text-[11px] text-muted-foreground"
+            data-workbench-system-journal-matched
+          >
+            {{
+              t("workbench.system.journal.matched", {
+                count: shownJournalLines.length,
+                total: journal?.lines.length ?? 0,
+              })
+            }}
+          </span>
           <span class="flex-1" />
           <button
             type="button"
@@ -825,16 +1074,21 @@ watch(
         </p>
         <div v-else class="min-h-0 flex-1 overflow-auto rounded-md border border-border bg-background/40 p-2">
           <p
-            v-for="(line, index) in journal?.lines ?? []"
+            v-for="(line, index) in shownJournalLines"
             :key="`${line.at}-${index}`"
             class="whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed"
+            data-workbench-system-journal-line
           >
             <span class="text-muted-foreground">{{ line.at }}</span>
             <span v-if="line.unit" class="ml-2 text-foreground/70">{{ line.unit }}</span>
             <span class="ml-2">{{ line.message }}</span>
           </p>
-          <p v-if="(journal?.lines.length ?? 0) === 0" class="text-xs text-muted-foreground">
-            {{ t("workbench.system.journal.empty") }}
+          <p v-if="shownJournalLines.length === 0" class="text-xs text-muted-foreground">
+            {{
+              (journal?.lines.length ?? 0) === 0
+                ? t("workbench.system.journal.empty")
+                : t("workbench.system.journal.noMatch")
+            }}
           </p>
         </div>
       </div>

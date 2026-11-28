@@ -335,7 +335,15 @@
         "running": "{count} running",
         "failed": "{count} failed",
         "inactive": "{count} inactive",
-        "filterHint": "Show the failed units only; press again to see every unit."
+        "filterHint": "Show the failed units only; press again to see every unit.",
+        "notRunningHint": "Show only the units that are not running; press again to see every unit.",
+        "notRunning": "{count} not running"
+      },
+      "servicesSearch": {
+        "placeholder": "Filter units by name or description",
+        "clear": "Clear the filter",
+        "noMatch": "No unit matches this filter.",
+        "matched": "{count} of {total} units"
       },
       "sections": {
         "services": "Services",
@@ -419,7 +427,20 @@
         "tail": "The last {count} lines",
         "more": "Read more",
         "empty": "The journal has nothing to show.",
-        "unavailable": "This host has no readable journal — a container without systemd answers nothing here."
+        "unavailable": "This host has no readable journal — a container without systemd answers nothing here.",
+        "unitPlaceholder": "Unit, e.g. sshd.service",
+        "level": "Level",
+        "anyLevel": "Every level",
+        "apply": "Read with these filters",
+        "keyword": "Search the messages",
+        "matched": "{count} of {total} lines",
+        "noMatch": "None of the lines this read returned match the search.",
+        "levels": {
+          "err": "Errors and worse",
+          "warn": "Warnings and worse",
+          "info": "Info and worse",
+          "debug": "Everything"
+        }
       },
       "serviceActions": {
         "start": "Start",

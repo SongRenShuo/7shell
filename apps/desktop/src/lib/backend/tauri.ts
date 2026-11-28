@@ -1097,9 +1097,15 @@ export function systemServiceAction(
   return invoke<void>("system_service_action", { sessionId, handle, unit, verb, acknowledged });
 }
 
-/** The journal's tail, cut to the number asked for (clamped on the other side). */
-export function systemJournal(handle: string, lines: number): Promise<JournalTail> {
-  return invoke<JournalTail>("system_journal", { handle, lines });
+/**
+ * The journal's tail, cut to the number asked for (clamped on the other side).
+ *
+ * `unit` and `priority` are the two narrowings, and both are judged in the core before the command
+ * is built: a name outside the whitelist or a level outside the fixed set comes back as
+ * `APP-UNSUPPORTED` rather than as a wider read. `undefined` is the whole journal.
+ */
+export function systemJournal(handle: string, lines: number, unit?: string, priority?: string): Promise<JournalTail> {
+  return invoke<JournalTail>("system_journal", { handle, lines, unit, priority });
 }
 
 /** The process table, cut on the far side to what was asked for. The page orders what it gets. */

@@ -536,6 +536,62 @@ describe("the report window's charts", () => {
     monitor.stop();
   });
 
+  /**
+   * The report's network chart, which has its own pair of buffers rather than a view of the panel's
+   * ring. Two claims: both directions are kept, and they are kept at the report's own length so the
+   * three charts beside each other span the same span of time.
+   */
+  it("keeps the chosen interface's two directions at the report's own length", async () => {
+    workspaceWith([session], () => "t1");
+    // A sampler whose counters march, so every interval produces a real rate in both directions —
+    // a constant counter would produce zeroes, which are readings but not distinguishable ones.
+    let at = 1_700_000_000_000;
+    let carried = 1_000_000;
+    monitorSampleMock.mockImplementation(async () => {
+      at += MONITOR_POLL_MS;
+      carried += 1_000_000;
+      return metrics({
+        sampledAt: at,
+        cpu: cpuCounters(1_000, 800),
+        network: [{ name: "eth0", receivedBytes: carried, transmittedBytes: carried / 2 }],
+      });
+    });
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS * (MONITOR_REPORT_HISTORY + 5));
+
+    expect(monitor.receivedHistory.length, "the report's ring, not the panel's").toBe(MONITOR_REPORT_HISTORY);
+    expect(monitor.transmittedHistory.length).toBe(MONITOR_REPORT_HISTORY);
+    expect(monitor.receivedHistory.length, "twice the panel's ring").toBeGreaterThan(MONITOR_HISTORY);
+    expect(
+      monitor.transmittedHistory.every((point) => point > 0),
+      "every point is a measured rate",
+    ).toBe(true);
+
+    monitor.stop();
+  });
+
+  it("restarts the network chart over a gap it did not see", async () => {
+    workspaceWith([session], () => "t1");
+    monitorSampleMock.mockResolvedValueOnce(metrics());
+    monitorSampleMock.mockResolvedValueOnce(
+      metrics({
+        sampledAt: 1_700_000_000_000 + MONITOR_MAX_GAP_MS * 10,
+        network: [{ name: "eth0", receivedBytes: 9_000_000, transmittedBytes: 9_000_000 }],
+      }),
+    );
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS);
+
+    expect(monitor.receivedHistory, "a gap is not a rate, and joins no chart").toEqual([]);
+    expect(monitor.transmittedHistory).toEqual([]);
+
+    monitor.stop();
+  });
+
   it("stops adding readings while nobody looks, and resumes when somebody does", async () => {
     workspaceWith([session], () => "t1");
     marchingSampler(monitorSampleMock);

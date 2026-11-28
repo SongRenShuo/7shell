@@ -30,7 +30,7 @@ import StatTile from "@/components/charts/StatTile.vue";
 import { TONE_TOKENS, usageTone } from "@/components/charts/tone";
 import InterfaceTable from "@/components/inspect/InterfaceTable.vue";
 import { formatSize } from "@/lib/files/format";
-import { UNKNOWN, orUnknown, percentOf, uptime } from "@/lib/monitor/format";
+import { UNKNOWN, orUnknown, perSecond, percentOf, uptime } from "@/lib/monitor/format";
 import { CPU_STATE_LABELS, memoryUsed, share, swapUsed } from "@/lib/monitor/rates";
 import { TABLE, rowClass } from "@/lib/table";
 import { useMonitorStore } from "@/stores/monitor";
@@ -85,6 +85,33 @@ const memoryLevel = computed(() => {
   const usage = memory.value;
   return usage ? share(memoryUsed(usage), usage.totalBytes) : null;
 });
+
+/**
+ * The traffic chart: the chosen interface's two directions since the page opened.
+ *
+ * Both series are rates — bytes per second over the same interval the processor and memory charts
+ * are drawn at — so the three sit side by side on one clock. They are drawn on one shared scale
+ * (SparkArea's `sharedPeak`), because in and out of one interface are the same measure: two areas
+ * normalized apart would cross the moment the quieter direction moved.
+ *
+ * The buffers are the store's, and they grow only while samples arrive, which is only while
+ * something on screen asks for them. A window nobody looks at therefore draws a chart that stands
+ * still rather than a flat past for the minutes nobody watched.
+ */
+const receivedSeries = computed(() => monitor.receivedHistory);
+const transmittedSeries = computed(() => monitor.transmittedHistory);
+
+/** The newest reading of each direction, or the dash: a series with no points has no rate. */
+function newestRate(series: readonly number[]): string {
+  const latest = series.at(-1);
+  return latest === undefined ? UNKNOWN : perSecond(latest);
+}
+
+const receivedReading = computed(() => newestRate(receivedSeries.value));
+const transmittedReading = computed(() => newestRate(transmittedSeries.value));
+
+/** What the second line is, for a reader who is told about the chart rather than shown it. */
+const sentLabel = computed(() => t("inspect.report.sentTrend"));
 
 const memoryRows = computed(() => {
   const usage = memory.value;
@@ -165,8 +192,8 @@ const diskRows = computed(() =>
         <div v-for="tile in 5" :key="tile" class="skeleton h-16"></div>
       </div>
     </div>
-    <div class="grid gap-5 md:grid-cols-2">
-      <div v-for="chart in 2" :key="chart" class="skeleton h-32"></div>
+    <div class="grid gap-5 md:grid-cols-3">
+      <div v-for="chart in 3" :key="chart" class="skeleton h-32"></div>
     </div>
     <div class="space-y-2">
       <div class="skeleton h-3 w-28"></div>
@@ -225,11 +252,13 @@ const diskRows = computed(() =>
     </section>
 
     <!--
-      The two trends, drawn from the store's own buffers: bands of samples, not a line claiming the
+      The three trends, drawn from the store's own buffers: bands of samples, not a line claiming the
       space between them was measured. The memory chart wears the tier its latest reading earns;
       the processor chart keeps the series colour, the way the container overview draws the pair.
+      The network chart is the third reading of the same clock — in and out of one interface, drawn
+      on one shared scale because they are the same measure.
     -->
-    <section class="grid gap-5 md:grid-cols-2" data-report-charts>
+    <section class="grid gap-5 md:grid-cols-3" data-report-charts>
       <SparkArea
         class="[&>svg]:h-auto [&>svg]:w-full"
         data-report-chart-cpu
@@ -246,7 +275,42 @@ const diskRows = computed(() =>
         :tone="memoryAreaTone"
         :value="memoryReading"
       />
+      <!--
+        The network: the chosen interface's received direction as the band, its sent direction as a
+        second edge over it. One fill and two edges rather than two fills, because two translucent
+        bands on one another is mud; the sent line is dashed so the two are told apart without
+        colour being the only difference.
+
+        The title carries the received rate — the chart's primary series, as the other two charts
+        carry theirs — and the legend below names both directions with their own numbers, since a
+        direction nobody can name is a line nobody can read.
+      -->
+      <SparkArea
+        class="[&>svg]:h-auto [&>svg]:w-full"
+        data-report-chart-network
+        :label="t('inspect.report.networkTrend')"
+        :values="receivedSeries"
+        tone="ok"
+        :value="receivedReading"
+        :companion="{ values: transmittedSeries, tone: 'warn', label: sentLabel }"
+      />
     </section>
+
+    <!--
+      What the network chart's two lines are, in the order the eye meets them: the fill first, and
+      the dashed edge over it. Two swatches rather than a sentence, because the sentence would have
+      to be read every time and this is a legend.
+    -->
+    <p class="-mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] text-muted-foreground">
+      <span class="flex items-center gap-1.5">
+        <span class="h-0.5 w-4 rounded-sm" :style="{ background: TONE_TOKENS.ok }"></span>
+        {{ t("inspect.report.networkTrend") }} · {{ receivedReading }}
+      </span>
+      <span class="flex items-center gap-1.5">
+        <span class="h-0.5 w-4 rounded-sm opacity-70" :style="{ background: TONE_TOKENS.warn }"></span>
+        {{ sentLabel }} · {{ transmittedReading }}
+      </span>
+    </p>
 
     <!--
       Where the processors' time went, one bar a column: the htop answer, with the number the bar

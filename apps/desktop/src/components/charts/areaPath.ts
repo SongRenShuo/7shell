@@ -25,21 +25,28 @@ export interface AreaPaths {
  * glitch — and an all-zero series draws a flat band on the floor rather than a division by zero.
  * The edge is stroked, but the form is the area: a bare line would claim the space between the
  * samples was measured, and it was not.
+ *
+ * `peak` is what a pair of series shares. Two areas drawn against their own maxima would cross each
+ * other the moment the quieter one moved — the same ruling the bar row carries — so a caller with
+ * two series of the same measure computes the taller value once and hands it to both. Left out, the
+ * series is normalized to its own tallest value, which is right for a chart that is alone.
  */
 export function areaPaths(
   values: readonly number[],
   width: number = SPARK_WIDTH,
   height: number = SPARK_HEIGHT,
+  peak?: number,
 ): AreaPaths | null {
   if (values.length < 2) {
     return null;
   }
-  const max = Math.max(...values, 0);
-  const peak = max > 0 ? max : 1;
+  const own = Math.max(...values, 0);
+  const tallest = peak ?? own;
+  const divisor = tallest > 0 ? tallest : 1;
   const step = width / (values.length - 1);
   const points = values.map((value, index) => {
     const x = index * step;
-    const y = height - (value / peak) * (height - 2) - 1;
+    const y = height - (value / divisor) * (height - 2) - 1;
     return `${round(x)},${round(y)}`;
   });
   const line = `M ${points.join(" L ")}`;
@@ -48,6 +55,11 @@ export function areaPaths(
     line,
     area: `${line} L ${round(width)},${floor} L 0,${floor} Z`,
   };
+}
+
+/** The tallest value across every series handed in — the one scale a pair of areas is drawn at. */
+export function sharedPeak(series: readonly (readonly number[])[]): number {
+  return Math.max(0, ...series.flatMap((values) => values));
 }
 
 function round(value: number): string {

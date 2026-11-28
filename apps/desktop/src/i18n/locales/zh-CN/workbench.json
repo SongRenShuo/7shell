@@ -335,7 +335,15 @@
         "running": "{count} 个运行中",
         "failed": "{count} 个失败",
         "inactive": "{count} 个未运行",
-        "filterHint": "只看失败的单元；再按一次显示全部。"
+        "filterHint": "只看失败的单元；再按一次显示全部。",
+        "notRunningHint": "只看未运行的单元；再按一次显示全部。",
+        "notRunning": "{count} 个未运行"
+      },
+      "servicesSearch": {
+        "placeholder": "按单元名或描述筛选",
+        "clear": "清除筛选",
+        "noMatch": "没有单元符合这个筛选。",
+        "matched": "{count} / {total} 个单元"
       },
       "sections": {
         "services": "服务",
@@ -419,7 +427,20 @@
         "tail": "最近 {count} 行",
         "more": "再读一些",
         "empty": "日志里没有内容。",
-        "unavailable": "该主机没有可读的日志——没有 systemd 的容器在这里什么都不会回答。"
+        "unavailable": "该主机没有可读的日志——没有 systemd 的容器在这里什么都不会回答。",
+        "unitPlaceholder": "单元，例如 sshd.service",
+        "level": "等级",
+        "anyLevel": "全部等级",
+        "apply": "按这些条件读取",
+        "keyword": "在消息中搜索",
+        "matched": "{count} / {total} 行",
+        "noMatch": "这次读到的行里没有匹配搜索的。",
+        "levels": {
+          "err": "错误及更严重",
+          "warn": "警告及更严重",
+          "info": "信息及更严重",
+          "debug": "全部"
+        }
       },
       "serviceActions": {
         "start": "启动",
