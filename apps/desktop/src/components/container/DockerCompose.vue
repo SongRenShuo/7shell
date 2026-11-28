@@ -138,6 +138,69 @@ function retryWrite(): void {
   }
   confirming.value = { kind: action.kind, project: action.project };
 }
+
+/**
+ * Brings one project up, and — when the live switch is on — shows the engine's own progress while
+ * it does.
+ *
+ * The detached call is one answer with nothing to watch; the attached call answers a stream id
+ * whose lines arrive on the same channel the log window follows. Both end at the same place: the
+ * list is read again, because whether the start worked is the engine's answer in the list, not in
+ * the last line of its output.
+ *
+ * A refused start is the strip's, with the retry going back to the confirm; a start that ran and
+ * failed is told in the up window, where the line that says why is, and the strip stays clear.
+ */
+async function startProjectUp(connectionId: string, project: ComposeProject): Promise<void> {
+  const ymlPath = ymlPathOf(project);
+  if (ymlPath === null) {
+    return;
+  }
+  if (!liveUp.value) {
+    // Detached: one answer, nothing to watch. `detach` is true here because the engine's attached
+    // mode is the one that hands back a stream, and this branch asked for no stream.
+    await backend.compose.up(connectionId, project.name, ymlPath, true);
+    void load();
+    return;
+  }
+  // One up window at a time: a second start would share the subscription and the buffer, and the
+  // lines of two projects interleaved say nothing about either.
+  await stopUp();
+  const run = { project: project.name, lines: [] as string[], ended: false, failure: null as string | null };
+  upRun.value = run;
+  await ensureSubscriptions();
+  try {
+    // Attached: the engine's own progress lines, on the channel the log window already follows.
+    const opened = await backend.compose.up(connectionId, project.name, ymlPath, false);
+    if (opened === null) {
+      // A backend that answered without a stream: there is nothing to follow, so the window is
+      // already done and the list is the answer.
+      run.ended = true;
+      void load();
+      return;
+    }
+    upStreamId = opened;
+  } catch (error) {
+    // The call itself was refused, before any line: the strip owns this one, and the window has
+    // nothing to show.
+    upRun.value = null;
+    throw error;
+  }
+}
+
+/** Lets the up window's stream go, if one is open. */
+async function stopUp(): Promise<void> {
+  const stream = upStreamId;
+  upStreamId = null;
+  if (stream !== null) {
+    await backend.containers.streamStop(stream);
+  }
+}
+
+function closeUp(): void {
+  void stopUp();
+  upRun.value = null;
+}
 /**
  * The one refusal the interface itself knows — a file channel that stood behind a host-key
  * decision nobody on this page can answer — kept apart from the engine's own failures, which
@@ -304,10 +367,7 @@ async function confirmAction(): Promise<void> {
     } else if (kind === "down") {
       await backend.compose.down(connectionId, project.name);
     } else {
-      const ymlPath = ymlPathOf(project);
-      if (ymlPath !== null) {
-        await backend.compose.up(connectionId, project.name, ymlPath, true);
-      }
+      await startProjectUp(connectionId, project);
     }
     failure.value = null;
     retryKind.value = null;
@@ -526,7 +586,9 @@ async function writeProjectYaml(project: ComposeProject, apply: boolean): Promis
   try {
     await backend.compose.writeYaml(connectionId, path, editText.value);
     if (apply) {
-      await backend.compose.up(connectionId, project.name, path, true);
+      // The editor's apply is an up like any other, so it is watched like any other: the confirm
+      // said a rebuild would happen, and the window is where the rebuild says what it is doing.
+      await startProjectUp(connectionId, project);
     }
     editOpen.value = false;
     editing.value = null;
@@ -626,7 +688,12 @@ async function exportProject(project: ComposeProject): Promise<void> {
   }
 }
 
-// -- the log window ---------------------------------------------------------------
+// -- the log window and the up window ---------------------------------------------
+//
+// Both ride the same stream channel and the same subscription; what differs is what the window is
+// for. The log window follows a project that is already running; the up window is the engine's own
+// progress while `compose up` pulls, builds and starts — the sentences a person otherwise waits out
+// with no sign of what is happening.
 
 const LOG_TAILS = [100, 500, 2000];
 const logsFor = ref<ComposeProject | null>(null);
@@ -640,8 +707,23 @@ const body = ref<HTMLElement | null>(null);
 const logFailure = ref<string | null>(null);
 let streamId: string | null = null;
 let logGeneration = 0;
+/** The subscriptions, installed once and shared by both windows. */
 let unlistenLine: (() => void) | null = null;
 let unlistenEnd: (() => void) | null = null;
+
+/**
+ * The `up` in flight, when it was asked to show its output. Null is no such run; the window draws
+ * only while there is one, because an empty panel that stays after a finished start would be a
+ * panel nobody knows is done.
+ */
+const upRun = ref<{ project: string; lines: string[]; ended: boolean; failure: string | null } | null>(null);
+let upStreamId: string | null = null;
+
+/**
+ * Whether `up` is watched. On by default: the alternative — a bare spinner — was the whole problem,
+ * and a person who does not want the lines is the exception the switch is for, not the rule.
+ */
+const liveUp = ref(true);
 
 const tailOptions = computed(() => LOG_TAILS.map((count) => ({ value: String(count), label: String(count) })));
 
@@ -660,6 +742,61 @@ function receive(line: string): void {
   }
   appendLogLine(lines.value, line);
   scrollToEnd();
+}
+
+/** Adds one line to the up window, bounded the way the log buffer is. */
+function receiveUp(line: string): void {
+  const run = upRun.value;
+  if (run === null) {
+    return;
+  }
+  appendLogLine(run.lines, line);
+}
+
+/**
+ * Installs the two subscriptions both windows share. One pair, because a second pair would deliver
+ * every line twice to whichever window installed it second.
+ */
+async function ensureSubscriptions(): Promise<void> {
+  if (unlistenLine !== null && unlistenEnd !== null) {
+    return;
+  }
+  unlistenLine = await backend.containers.onStreamLine((payload) => {
+    if (payload.streamId === streamId) {
+      receive(payload.line);
+      return;
+    }
+    if (upStreamId !== null && payload.streamId === upStreamId) {
+      receiveUp(payload.line);
+    }
+  });
+  unlistenEnd = await backend.containers.onStreamEnd((payload) => {
+    if (payload.streamId === upStreamId) {
+      upStreamId = null;
+      const run = upRun.value;
+      if (run !== null) {
+        if (payload.error) {
+          run.failure = payload.error;
+        } else {
+          run.ended = true;
+        }
+      }
+      // The engine has finished starting the project: the list is what says whether it worked.
+      void load();
+      return;
+    }
+    if (payload.streamId !== streamId) {
+      return;
+    }
+    // The id matched the one being followed, so this end belongs to the window that opened it: a
+    // stream the window moved on from has an id that no longer matches, and was let go above.
+    streamId = null;
+    if (payload.error) {
+      logFailure.value = payload.error;
+    } else {
+      logEnded.value = true;
+    }
+  });
 }
 
 async function stopLogs(): Promise<void> {
@@ -692,27 +829,7 @@ async function startLogs(): Promise<void> {
     return;
   }
   const generation = ++logGeneration;
-  if (unlistenLine === null || unlistenEnd === null) {
-    unlistenLine = await backend.containers.onStreamLine((payload) => {
-      if (payload.streamId === streamId) {
-        receive(payload.line);
-      }
-    });
-    unlistenEnd = await backend.containers.onStreamEnd((payload) => {
-      if (payload.streamId !== streamId) {
-        return;
-      }
-      streamId = null;
-      if (generation !== logGeneration) {
-        return;
-      }
-      if (payload.error) {
-        logFailure.value = payload.error;
-      } else {
-        logEnded.value = true;
-      }
-    });
-  }
+  await ensureSubscriptions();
   try {
     const opened = await backend.compose.logsStart(connectionId, project.name, tail.value);
     if (generation !== logGeneration || !logsFor.value) {
@@ -889,12 +1006,11 @@ async function submitCreate(): Promise<void> {
   const ymlPath = composeYmlPath(directory);
   createBusy.value = true;
   try {
-    // The file goes first, through the session's own file channel; the project starts from the
-    // file on the engine's disk, detached — a start a person watches line by line is the logs
-    // window's job, not the wizard's.
+    // The file goes first, through the session's own file channel; the project then starts from
+    // the file on the engine's disk, watched in the up window when the switch is on.
     await backend.compose.writeYaml(connectionId, ymlPath, yml);
     if (startNow.value) {
-      await backend.compose.up(connectionId, name, ymlPath, true);
+      await startProjectUp(connectionId, { name, status: "", configFiles: ymlPath, services: 0, containers: 0 });
     }
     creatingOpen.value = false;
     failure.value = null;
@@ -917,6 +1033,9 @@ async function submitCreate(): Promise<void> {
 
 onBeforeUnmount(() => {
   void stopLogs();
+  // The up window's stream is stopped with the page: a start left running with nobody drawing it
+  // would hold a channel the rest of the window needs.
+  void stopUp();
   unlistenLine?.();
   unlistenLine = null;
   unlistenEnd?.();
@@ -953,6 +1072,18 @@ onBeforeUnmount(() => {
       >
         <Columns3 :size="12" />
       </button>
+      <!--
+        Whether a start is watched. On by default — the whole point of the up window is that a
+        person does not have to wonder whether anything is happening — and off for someone who
+        wants the start and nothing else.
+      -->
+      <label
+        class="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+        :title="t('container.desktop.compose.liveUpHint')"
+      >
+        <input v-model="liveUp" type="checkbox" class="size-3 accent-[var(--primary)]" data-compose-live-up />
+        {{ t("container.desktop.compose.liveUp") }}
+      </label>
       <button
         type="button"
         class="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-[color-mix(in_srgb,var(--workbench-on-picture)_6%,transparent)] hover:text-foreground"
@@ -1110,6 +1241,61 @@ onBeforeUnmount(() => {
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <!--
+      The up window: what `compose up` is doing, line by line, on the channel the log window
+      already follows. It is open only while a start runs — a window left behind after the start
+      ended would be a window nobody knows is done — and closing it lets the stream go.
+    -->
+    <div v-if="upRun" class="absolute inset-0 z-30" @click.self="closeUp()">
+      <div
+        class="absolute inset-y-0 right-0 flex w-[min(40rem,100%)] flex-col border-l border-border bg-card shadow-xl"
+        role="dialog"
+        :aria-label="t('container.desktop.compose.upTitleShort', { name: upRun.project })"
+        data-compose-up-window
+      >
+        <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <span class="min-w-0 truncate text-xs font-medium">
+            {{ t("container.desktop.compose.upTitleShort", { name: upRun.project }) }}
+          </span>
+          <span class="nums shrink-0 text-[10px] text-muted-foreground">
+            {{ upRun.ended ? t("container.desktop.compose.upEnded") : t("container.desktop.compose.upRunning") }}
+          </span>
+          <button
+            type="button"
+            class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            :title="t('common.action.close')"
+            :aria-label="t('common.action.close')"
+            data-compose-up-close
+            @click="closeUp()"
+          >
+            <X :size="12" />
+          </button>
+        </header>
+
+        <p
+          v-if="upRun.failure"
+          class="shrink-0 border-b border-destructive/40 bg-destructive/10 px-2.5 py-1 text-[11px] text-destructive select-text"
+          data-compose-up-failure
+        >
+          {{ upRun.failure }}
+        </p>
+
+        <div class="min-h-0 flex-1 overflow-auto px-2.5 py-2 font-mono text-[11px] select-text">
+          <p v-if="upRun.lines.length === 0" class="text-[11px] text-muted-foreground">
+            {{ t("container.desktop.compose.upWaiting") }}
+          </p>
+          <div
+            v-for="(line, index) in upRun.lines"
+            :key="index"
+            class="whitespace-pre-wrap break-all"
+            data-compose-up-line
+          >
+            {{ line }}
+          </div>
+        </div>
+      </div>
     </div>
 
     <!--

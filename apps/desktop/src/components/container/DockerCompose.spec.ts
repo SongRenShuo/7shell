@@ -48,6 +48,7 @@ import {
   filesClose,
   filesOpen,
   filesReadText,
+  onContainerStreamEnd,
   onContainerStreamLine,
 } from "@/lib/backend/tauri";
 import { normalizeShellError } from "@/lib/backend/errors";
@@ -68,6 +69,8 @@ const filesCloseMock = vi.mocked(filesClose);
 
 /** The stream listener the page registers; the spec feeds it lines the way the backend would. */
 let streamListener: ((payload: { streamId: string; line: string }) => void) | null = null;
+/** The end listener, for the streams that finish: a start ends, and the window has to know. */
+let endListener: ((payload: { streamId: string; error?: string }) => void) | null = null;
 
 const WEB_YML = "services:\n  web:\n    image: nginx:1.25\n";
 const WEB: ComposeProject = {
@@ -221,10 +224,17 @@ beforeEach(() => {
   window.localStorage.clear();
   window.innerWidth = 1280;
   streamListener = null;
+  endListener = null;
   vi.mocked(onContainerStreamLine)
     .mockClear()
     .mockImplementation(async (listener) => {
       streamListener = listener;
+      return () => {};
+    });
+  vi.mocked(onContainerStreamEnd)
+    .mockClear()
+    .mockImplementation(async (listener) => {
+      endListener = listener;
       return () => {};
     });
 });
@@ -335,11 +345,13 @@ describe("the create wizard", () => {
       );
     });
     await vi.waitFor(() => {
+      // Attached: the up window watches the start by default, so the flag is false — the engine
+      // hands back a stream only in that mode.
       expect(upMock).toHaveBeenCalledWith(
         "conn-1",
         "mem-compose-test",
         "/opt/compose/mem-compose-test/docker-compose.yml",
-        true,
+        false,
       );
     });
     // The list comes back fresh once the engine has taken the file.
@@ -428,11 +440,13 @@ describe("the project's verbs", () => {
     const confirm = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Start");
     (confirm as HTMLElement)?.click();
     await vi.waitFor(() => {
+      // Attached: the up window watches the start by default, so the flag is false — the engine
+      // hands back a stream only in that mode.
       expect(upMock).toHaveBeenCalledWith(
         "conn-1",
         "mem-compose-test",
         "/opt/compose/mem-compose-test/docker-compose.yml",
-        true,
+        false,
       );
     });
   });
@@ -503,6 +517,12 @@ describe("the log window", () => {
     await vi.waitFor(() => {
       expect(streamListener).not.toBeNull();
     });
+    // The lines are matched by stream id, so the stream has to be recorded before any can land —
+    // the same wait the sibling log tests make.
+    await vi.waitFor(() => {
+      expect(logsStartMock).toHaveBeenCalled();
+    });
+    await settle();
 
     streamListener?.({ streamId: "log-1", line: "web-app-web-1 | listening on 80" });
     streamListener?.({ streamId: "log-1", line: "web-app-db-1 | db ready" });
@@ -779,7 +799,7 @@ describe("the project's YAML editor", () => {
         "/opt/compose/web-app/docker-compose.yml",
         "services:\n  web:\n    image: nginx:1.27\n",
       );
-      expect(upMock).toHaveBeenCalledWith("conn-1", "web-app", "/opt/compose/web-app/docker-compose.yml", true);
+      expect(upMock).toHaveBeenCalledWith("conn-1", "web-app", "/opt/compose/web-app/docker-compose.yml", false);
     });
     await vi.waitFor(() => {
       expect(listMock).toHaveBeenCalledTimes(2);
@@ -954,5 +974,148 @@ describe("the failure strip's retry", () => {
     await nextTick();
     expect(restartMock, "asking again is not restarting again").toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain("Restart the project “web-app”?");
+  });
+});
+
+/**
+ * The up window: a start is watched, not waited out. The engine's attached mode hands back a stream
+ * on the channel the log window already follows, and the window draws the lines as they land.
+ */
+describe("the up window", () => {
+  async function startProject(): Promise<void> {
+    const menu = useContextMenu();
+    const row = rows().find((entry) => entry.textContent?.includes("mem-compose-test"));
+    row?.querySelector("button")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const entry = menu.entries.value.find((item) => item.kind === "action" && item.id === "up");
+    if (entry === undefined || entry.kind !== "action") {
+      throw new Error("the menu has no up action");
+    }
+    entry.run();
+    menu.closeMenu();
+    await nextTick();
+    const confirm = [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+      (button) => button.textContent?.trim() === "Start",
+    );
+    confirm?.click();
+    await nextTick();
+    // The window opens as soon as the start is asked for; the stream id is recorded once the
+    // backend answers. A test that feeds the stream has to wait for the answer, not the window.
+    await vi.waitFor(() => {
+      expect(upMock).toHaveBeenCalled();
+    });
+    await settle();
+  }
+
+  it("asks for the attached mode and draws the engine's own lines as they arrive", async () => {
+    upMock.mockResolvedValue("up-1");
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await startProject();
+
+    await vi.waitFor(() => {
+      expect(upMock).toHaveBeenCalledWith(
+        "conn-1",
+        "mem-compose-test",
+        "/opt/compose/mem-compose-test/docker-compose.yml",
+        false,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-compose-up-window]")).not.toBeNull();
+    });
+
+    streamListener?.({ streamId: "up-1", line: "Container mem-compose-test-web-1  Creating" });
+    streamListener?.({ streamId: "up-1", line: "Container mem-compose-test-web-1  Started" });
+    await settle();
+
+    const drawn = [...document.querySelectorAll("[data-compose-up-line]")].map((line) => line.textContent?.trim());
+    expect(drawn).toEqual(["Container mem-compose-test-web-1  Creating", "Container mem-compose-test-web-1  Started"]);
+  });
+
+  it("asks for the detached mode and opens no window when the switch is off", async () => {
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    const toggle = document.querySelector<HTMLInputElement>("[data-compose-live-up]");
+    if (toggle === null) {
+      throw new Error("the page head draws no live switch");
+    }
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+
+    await startProject();
+    await vi.waitFor(() => {
+      expect(upMock).toHaveBeenCalledWith(
+        "conn-1",
+        "mem-compose-test",
+        "/opt/compose/mem-compose-test/docker-compose.yml",
+        true,
+      );
+    });
+    expect(document.querySelector("[data-compose-up-window]"), "nothing to watch, no window").toBeNull();
+  });
+
+  it("says the start ended when the stream does, and reads the list for what it did", async () => {
+    upMock.mockResolvedValue("up-1");
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await startProject();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-compose-up-window]")).not.toBeNull();
+    });
+    const before = listMock.mock.calls.length;
+
+    endListener?.({ streamId: "up-1" });
+    await settle();
+
+    expect(document.querySelector("[data-compose-up-window]")?.textContent).toContain("done");
+    // The engine's answer to "did it work" is the list, not the last line of its output.
+    await vi.waitFor(() => {
+      expect(listMock.mock.calls.length).toBeGreaterThan(before);
+    });
+  });
+
+  it("keeps a start's own failure in the window, where the line that says why is", async () => {
+    upMock.mockResolvedValue("up-1");
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await startProject();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-compose-up-window]")).not.toBeNull();
+    });
+
+    endListener?.({ streamId: "up-1", error: "service web failed to build" });
+    await settle();
+    expect(document.querySelector("[data-compose-up-failure]")?.textContent).toContain("failed to build");
+    // The page's strip is not where a start that ran and failed is told.
+    expect(document.querySelector("[data-compose-failure]")).toBeNull();
+  });
+
+  it("closes the window and lets the stream go", async () => {
+    upMock.mockResolvedValue("up-1");
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await startProject();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-compose-up-window]")).not.toBeNull();
+    });
+
+    (document.querySelector("[data-compose-up-close]") as HTMLElement).click();
+    await settle();
+    expect(document.querySelector("[data-compose-up-window]")).toBeNull();
+    await vi.waitFor(() => {
+      expect(streamStopMock).toHaveBeenCalledWith("up-1");
+    });
   });
 });

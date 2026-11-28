@@ -219,7 +219,13 @@
         "rebuildAck": "我已知晓重建将重启服务。",
         "rebuildAckRequired": "请先勾选确认，再执行保存并应用。",
         "export": "导出",
-        "exportRefused": "文件通道未能打开，无法导出引擎宿主上的 Compose 文件。"
+        "exportRefused": "文件通道未能打开，无法导出引擎宿主上的 Compose 文件。",
+        "liveUp": "显示实时输出",
+        "liveUpHint": "项目启动时显示引擎的实时进度。",
+        "upTitleShort": "正在启动 {name}",
+        "upRunning": "进行中",
+        "upEnded": "结束",
+        "upWaiting": "等待引擎输出…"
       },
       "tile": {
         "containers": "容器 · 运行中 {running}",

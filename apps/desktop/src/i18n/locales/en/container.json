@@ -219,7 +219,13 @@
         "rebuildAck": "I understand the rebuild restarts the services.",
         "rebuildAckRequired": "Tick the acknowledgment first; the apply waits for it.",
         "export": "Export",
-        "exportRefused": "The file channel would not open, so the Compose file on the engine's host cannot be exported."
+        "exportRefused": "The file channel would not open, so the Compose file on the engine's host cannot be exported.",
+        "liveUp": "Show output",
+        "liveUpHint": "Show the engine's own progress while a project starts.",
+        "upTitleShort": "Starting {name}",
+        "upRunning": "running",
+        "upEnded": "done",
+        "upWaiting": "Waiting for the engine…"
       },
       "tile": {
         "containers": "Containers · {running} running",
