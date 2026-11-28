@@ -505,6 +505,10 @@ watch(
       tags.value = [];
       tagChecks.value = new Map();
       tagsFailure.value = null;
+      // A question about a tag that was open when the drawer closed does not survive the close:
+      // reopening the drawer on another image must not ask about the one that was there before.
+      tagToRemove.value = null;
+      tagToUse.value = null;
     }
   },
   { immediate: true },
