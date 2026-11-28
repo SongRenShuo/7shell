@@ -30,6 +30,7 @@ import WorkbenchForwardsWindow from "@/components/workspace/WorkbenchForwardsWin
 import { i18n } from "@/i18n";
 import { ShellError } from "@/lib/backend/errors";
 import { tunnelRuntimeOpen, tunnelRuntimeStop, tunnelsOpen } from "@/lib/backend/tauri";
+import { useNotificationsStore } from "@/stores/notifications";
 import { useSessionsStore } from "@/stores/sessions";
 import { useTerminalsStore } from "@/stores/terminals";
 import type { OpenTunnel, Session } from "@/types/session";
@@ -567,5 +568,117 @@ describe("the forwards window's rows and empty state", () => {
       expect(rows().length).toBe(1);
     });
     expect(windowBody().textContent).not.toContain("SESSION-CLOSED");
+  });
+});
+
+/*
+ * The forward source of the notification centre. What is up is the window's own list, and a
+ * forward that leaves it is exactly the state the list can no longer say — so the centre is where
+ * "that forward is down" survives closing the window.
+ */
+describe("the forwards window's notices", () => {
+  it("announces a stopped forward with the bind it was listening on, pointing at this window", async () => {
+    listMock.mockResolvedValue([tunnel("t1")]);
+    await mount("linuxDesk");
+    const centre = useNotificationsStore();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(1);
+    });
+
+    rows()[0]?.querySelectorAll("button")[0]?.click();
+    await nextTick();
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (entry) => entry.textContent?.trim() === "Stop forward",
+    );
+    confirm?.click();
+
+    await vi.waitFor(() => {
+      expect(centre.notices).toHaveLength(1);
+    });
+    expect(centre.notices[0]?.source).toBe("forward");
+    expect(centre.notices[0]?.titleKey).toBe("workbench.notices.forward.stopped");
+    expect(centre.notices[0]?.params).toEqual({ bind: "127.0.0.1:20002" });
+    expect(centre.notices[0]?.target).toBe("forwards");
+  });
+
+  it("announces an opened forward with the port that was actually bound", async () => {
+    await mount("ssh");
+    await nextTick();
+    const centre = useNotificationsStore();
+
+    const [bindHost, bindPort, targetHost, targetPort] = [
+      ...windowBody().querySelectorAll<HTMLInputElement>("input[type='text']"),
+    ];
+    if (!bindHost || !bindPort || !targetHost || !targetPort) {
+      throw new Error("the add form was not drawn in full");
+    }
+    bindHost.value = "127.0.0.1";
+    type(bindPort, "0");
+    type(targetHost, "127.0.0.1");
+    type(targetPort, "25433");
+    await nextTick();
+
+    // `0` asked for a free port; the answer is the one the system gave.
+    openMock.mockResolvedValue({
+      id: "t-free",
+      handle: "handle-1",
+      sessionId: "session-1",
+      bindHost: "127.0.0.1",
+      bindPort: 41233,
+      mode: "local",
+      targetHost: "127.0.0.1",
+      targetPort: 25433,
+      connections: 0,
+    });
+
+    windowBody()
+      .querySelector<HTMLFormElement>("[data-workbench-forwards-add]")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(centre.notices).toHaveLength(1);
+    });
+    expect(centre.notices[0]?.titleKey).toBe("workbench.notices.forward.opened");
+    // The bound port, not the 0 that was typed: the notice names what a person can connect to.
+    expect(centre.notices[0]?.params).toEqual({ bind: "127.0.0.1:41233" });
+  });
+
+  it("says nothing when the open was refused", async () => {
+    await mount("ssh");
+    await nextTick();
+    const centre = useNotificationsStore();
+
+    const [bindHost, bindPort, targetHost, targetPort] = [
+      ...windowBody().querySelectorAll<HTMLInputElement>("input[type='text']"),
+    ];
+    if (!bindHost || !bindPort || !targetHost || !targetPort) {
+      throw new Error("the add form was not drawn in full");
+    }
+    bindHost.value = "127.0.0.1";
+    type(bindPort, "25432");
+    type(targetHost, "127.0.0.1");
+    type(targetPort, "25433");
+    await nextTick();
+
+    openMock.mockRejectedValue(
+      new ShellError({
+        version: 1,
+        code: "POLICY-DENIED",
+        messageKey: "errors.policy.denied",
+        messageParams: {},
+        origin: { subsystem: "policy" },
+        outcome: "rejected",
+      }),
+    );
+
+    windowBody()
+      .querySelector<HTMLFormElement>("[data-workbench-forwards-add]")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(openMock).toHaveBeenCalledTimes(1);
+    });
+
+    // A forward that never came up is not a forward that opened.
+    expect(centre.notices).toHaveLength(0);
   });
 });

@@ -252,7 +252,24 @@
       "emptyTitle": "Empty the trash?",
       "emptyMessage": "Every entry ({count}) is deleted for good. This cannot be undone.",
       "removeTitle": "Delete {name} for good?",
-      "removeMessage": "\"{name}\" is deleted for good. This cannot be undone."
+      "removeMessage": "\"{name}\" is deleted for good. This cannot be undone.",
+      "searchLabel": "Search the trash",
+      "searchPlaceholder": "Search",
+      "searchClear": "Clear search",
+      "matches": "{count} match(es)",
+      "noMatches": "No entries matching {query}.",
+      "selectAll": "Select every entry shown",
+      "selectRow": "Select {name}",
+      "selected": "{count} selected",
+      "restoreSelected": "Put back selected",
+      "deleteSelected": "Delete selected for good",
+      "restoredBatch": "Put {count} entry(s) back.",
+      "restoredBatchSkipped": "Put {count} entry(s) back; {skipped} had no known origin and stayed in the trash.",
+      "restoredBatchPartial": "Put {restored} entry(s) back; {failed} could not be put back.",
+      "removedBatch": "Deleted {count} entry(s) for good.",
+      "removedBatchPartial": "Deleted {removed} entry(s) for good; {failed} could not be deleted.",
+      "removeSelectedTitle": "Delete {count} entry(s) for good?",
+      "removeSelectedMessage": "Every one of the {count} selected entries is deleted for good. This cannot be undone."
     },
     "notices": {
       "title": "Notifications",
@@ -268,7 +285,9 @@
         "image": "Images",
         "tail": "Log tracking",
         "power": "System",
-        "browser": "Browser handover"
+        "browser": "Browser handover",
+        "service": "Services",
+        "forward": "Forwards"
       },
       "transfer": {
         "doneUpload": "Upload finished",
@@ -295,6 +314,15 @@
       "power": {
         "issuedReboot": "{name} was asked to reboot.",
         "issuedShutdown": "{name} was asked to shut down."
+      },
+      "service": {
+        "issued": "Service {unit} was asked to {verb}."
+      },
+      "forward": {
+        "opened": "Forward opened",
+        "stopped": "Forward stopped",
+        "detail": "{bind}",
+        "remoteDetail": "{bind} (on the server)"
       },
       "deepLink": {
         "missing": "The desktop this link asked for is not in the library ({id})."

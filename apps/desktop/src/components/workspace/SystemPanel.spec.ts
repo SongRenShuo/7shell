@@ -13,6 +13,7 @@
  * summary opens the section with the failed count as its filter, the rows wear the desktop's
  * status lights, and the first read is a skeleton that steps aside whole when the overview lands.
  */
+import { createPinia, setActivePinia } from "pinia";
 import { type App, createApp, h, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,11 +23,14 @@ vi.mock("@/lib/backend/tauri", () => ({
   })),
   systemJournal: vi.fn(),
   systemServiceAction: vi.fn(async () => {}),
+  onContainerStreamEnd: vi.fn(async () => () => {}),
 }));
 
 import SystemPanel from "@/components/workspace/SystemPanel.vue";
+import { useToast } from "@/composables/useToast";
 import { i18n } from "@/i18n";
 import { systemOverview, systemServiceAction } from "@/lib/backend/tauri";
+import { useNotificationsStore } from "@/stores/notifications";
 
 const overviewMock = vi.mocked(systemOverview);
 const actionMock = vi.mocked(systemServiceAction);
@@ -38,6 +42,8 @@ async function mount(): Promise<void> {
   app?.unmount();
   host?.remove();
 
+  const pinia = createPinia();
+  setActivePinia(pinia);
   host = document.createElement("div");
   document.body.append(host);
   app = createApp({
@@ -50,6 +56,7 @@ async function mount(): Promise<void> {
       }),
   });
   app.use(i18n);
+  app.use(pinia);
   app.mount(host);
   await nextTick();
 }
@@ -60,7 +67,6 @@ beforeEach(() => {
   actionMock.mockReset();
   actionMock.mockResolvedValue(undefined);
 });
-
 afterEach(() => {
   app?.unmount();
   app = undefined;
@@ -132,6 +138,61 @@ describe("the system panel's service verbs", () => {
     await nextTick();
     expect(actionMock).toHaveBeenCalledTimes(1);
     expect(actionMock).toHaveBeenCalledWith("session-1", "w1", "nginx.service", "stop", true);
+  });
+});
+
+/*
+ * The service source of the notification centre. The toast is gone in a second and a half; the
+ * notice is where "somebody restarted that unit" still is later. What is checked: one issue produces
+ * one notice, it names the unit and the verb as keys (not a sentence), and its target is the window
+ * the panel itself is.
+ */
+describe("the service notice", () => {
+  it("announces an issued verb once, carrying the unit and the verb, pointing at the system window", async () => {
+    await mount();
+    const centre = useNotificationsStore();
+    rowButton("Restart").click();
+    await vi.waitFor(() => {
+      expect(centre.notices).toHaveLength(1);
+    });
+
+    expect(centre.notices[0]?.source).toBe("service");
+    expect(centre.notices[0]?.titleKey).toBe("workbench.notices.service.issued");
+    expect(centre.notices[0]?.params).toEqual({ unit: "nginx.service", verb: "restart" });
+    expect(centre.notices[0]?.target).toBe("system");
+  });
+
+  it("says nothing when the machine refused the verb", async () => {
+    actionMock.mockRejectedValue({
+      version: 1,
+      code: "SESSION-CLOSED",
+      messageKey: "errors.session.closed",
+      messageParams: {},
+      outcome: "failed",
+    });
+    await mount();
+    const centre = useNotificationsStore();
+    rowButton("Restart").click();
+    // The failure toast is the last thing the refused path does; nothing can follow it.
+    await vi.waitFor(() => {
+      expect(useToast().tier.value).toBe("failure");
+    });
+
+    // A refusal is not "this happened": the centre would be announcing work that did not leave.
+    expect(centre.notices).toHaveLength(0);
+  });
+
+  it("announces the stop the panel asked about, after the answer", async () => {
+    await mount();
+    const centre = useNotificationsStore();
+    rowButton("Stop").click();
+    await nextTick();
+    dialogButton("Stop service").click();
+    await vi.waitFor(() => {
+      expect(centre.notices).toHaveLength(1);
+    });
+
+    expect(centre.notices[0]?.params).toEqual({ unit: "nginx.service", verb: "stop" });
   });
 });
 

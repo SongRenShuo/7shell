@@ -965,14 +965,32 @@ function toggleNotices(): void {
   }
 }
 
+/**
+ * Where a notice's click goes.
+ *
+ * Each target names one of the desktop's own windows and opens it the way its desktop icon does.
+ * The mapping is a table rather than a branch chain because a target is a value the store hands
+ * over and the pane only translates: adding a source's window is one entry here, and the compiler
+ * says so the moment the store grows a target this table does not know.
+ */
+const NOTICE_TARGETS: Record<
+  NonNullable<WorkbenchNotice["target"]>,
+  { readonly id: string; readonly titleKey: string; readonly kind: string }
+> = {
+  transfers: { id: "transfers", titleKey: "workbench.desktop.icons.transfers", kind: "transfers" },
+  system: { id: "system", titleKey: "workbench.desktop.icons.system", kind: "system" },
+  forwards: { id: "forwards", titleKey: "workbench.desktop.icons.forwards", kind: "forwards" },
+};
+
 function activateNotice(id: string): void {
   notifications.markRead(session.value.id, id);
   const notice = notifications.notices.find((entry: WorkbenchNotice) => entry.id === id);
-  if (notice?.target === "transfers") {
-    // The one jump a transfer notice promises: the window where everything this session is moving
-    // is listed, opened the way its desktop icon opens it.
+  const target = notice?.target === undefined ? undefined : NOTICE_TARGETS[notice.target];
+  if (target !== undefined) {
+    // The jump the notice promises: the window where what it names can be looked at, opened the
+    // way its desktop icon opens it.
     noticesOpen.value = false;
-    openRecord("transfers", t("workbench.desktop.icons.transfers"), "transfers");
+    openRecord(target.id, t(target.titleKey), target.kind);
   }
 }
 
@@ -995,7 +1013,7 @@ const noticeRows = computed(() =>
       notice.at,
     ),
     read: notifications.isRead(session.value.id, notice.id),
-    actionable: notice.target === "transfers",
+    actionable: notice.target !== undefined,
   })),
 );
 
@@ -1006,6 +1024,8 @@ const noticeGroupLabels = computed<Record<NoticeSourceKey, string>>(() => ({
   tail: t("workbench.notices.group.tail"),
   power: t("workbench.notices.group.power"),
   browser: t("workbench.notices.group.browser"),
+  service: t("workbench.notices.group.service"),
+  forward: t("workbench.notices.group.forward"),
 }));
 
 const noticeLabels = computed(() => ({

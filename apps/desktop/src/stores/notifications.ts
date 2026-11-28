@@ -6,10 +6,17 @@
  * polled list the transfer panel draws, with this store's own memory of the last state per
  * transfer, so a completion is told exactly once), a followed log's stream ending, a container
  * task's stream ending, the power action's receipt (pushed by the pane that asked), the browser
- * handover's deep link failing to name a desktop the vault knows, and an image sweep finding a
- * newer version to pull (pushed by the image page that ran it). Each
- * notice carries *keys*, not sentences: this store imports no translations, and the panel's owner
- * says what "upload finished" means in the language the interface is speaking.
+ * handover's deep link failing to name a desktop the vault knows, an image sweep finding a newer
+ * version to pull (pushed by the image page that ran it), a service started or stopped from the
+ * system panel, and a forward opened or stopped from the forwards window (both pushed by the window
+ * that did it). Each notice carries *keys*, not sentences: this store imports no translations, and
+ * the panel's owner says what "upload finished" means in the language the interface is speaking.
+ *
+ * The last two are pushed rather than watched, and that is a decision worth stating: there is no
+ * polled list of "service actions" or "forward events" to read, and inventing one would mean a
+ * background read of the host — the discipline this project keeps everywhere ("nobody looking, so
+ * nothing sampled"). The window that performed the verb is looking at the answer at that moment, and
+ * the centre is where that answer still is an hour later.
  *
  * Two cap rules keep the centre honest under load. The list is bounded at {@link NOTICE_LIMIT} and
  * a new notice joins the front (`unshift`-shaped: the existing rows never re-sort, so the panel
@@ -30,7 +37,7 @@ import { useTailStore } from "@/stores/tail";
 import type { TransferState } from "@/types/session";
 
 /** Where a notice came from, which is also how the panel groups them. */
-export type NoticeSource = "transfer" | "container" | "image" | "tail" | "power" | "browser";
+export type NoticeSource = "transfer" | "container" | "image" | "tail" | "power" | "browser" | "service" | "forward";
 
 /** One notice: what happened, in the caller's vocabulary, and where a click on it goes. */
 export interface WorkbenchNotice {
@@ -44,8 +51,14 @@ export interface WorkbenchNotice {
   readonly params?: Record<string, string>;
   /** When it happened, as an epoch number the owner formats. */
   readonly at: number;
-  /** Where a click goes, when the source has a window to open. */
-  readonly target?: "transfers";
+  /**
+   * Where a click goes, when the source has a window to open.
+   *
+   * Each value names one of the desktop's own windows, and each is added by the lane that first
+   * needed it: `transfers` was the first, `system` and `forwards` are what the service and forward
+   * sources below added. A notice with no target is a sentence and nothing else.
+   */
+  readonly target?: "transfers" | "system" | "forwards";
 }
 
 /** How many notices the centre holds; older ones fall off the back. */
