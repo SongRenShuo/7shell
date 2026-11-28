@@ -39,6 +39,7 @@ import { asShellError, type ShellError } from "@/lib/backend/errors";
 import { formatSize } from "@/lib/files/format";
 import { TABLE, rowClass } from "@/lib/table";
 import { cn } from "@/lib/utils";
+import { useNotificationsStore } from "@/stores/notifications";
 import type { DiskUsage } from "@/types/monitor";
 import type { DiskDevice, JournalTail, ServiceEntry, SystemOverview } from "@/types/sysinfo";
 
@@ -70,6 +71,7 @@ const overview = ref<SystemOverview | null>(null);
 const journal = ref<JournalTail | null>(null);
 const reading = ref(false);
 const { toast } = useToast();
+const notifications = useNotificationsStore();
 const busyUnit = ref<string | null>(null);
 
 /**
@@ -241,6 +243,15 @@ async function issue(unit: string, verb: string, acknowledged: boolean): Promise
   try {
     await backend.system.serviceAction(props.sessionId, props.handle, unit, verb, acknowledged);
     toast(t("workbench.system.serviceActions.issued", { unit, verb }), "receipt");
+    // The receipt is also the notification centre's service source: the toast is gone in a
+    // moment, and "somebody restarted that unit" is what the person wants to find an hour later.
+    // Nothing is sampled for this — the panel was already looking when the answer came back.
+    notifications.push({
+      source: "service",
+      titleKey: "workbench.notices.service.issued",
+      params: { unit, verb },
+      target: "system",
+    });
     // The list is a read, so it is read again — the unit somebody just touched should show the
     // state it is actually in rather than the one it was in a moment ago.
     await read();

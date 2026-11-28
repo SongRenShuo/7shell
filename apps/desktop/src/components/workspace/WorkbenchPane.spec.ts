@@ -1660,6 +1660,75 @@ describe("the notification centre", () => {
 
     expect(host.querySelector("[data-workbench-notices-layer]")).toBeNull();
   });
+
+  /*
+   * The two targets phase six added. Each is checked the same way the transfer jump is: the click
+   * takes the panel away and leaves the window the notice named open in the taskbar — a target the
+   * pane does not know would close the panel and go nowhere, which is worse than no jump at all.
+   */
+  const TARGET_JUMPS = [
+    {
+      source: "service" as const,
+      titleKey: "workbench.notices.service.issued",
+      target: "system" as const,
+      windowId: "system",
+    },
+    {
+      source: "forward" as const,
+      titleKey: "workbench.notices.forward.opened",
+      target: "forwards" as const,
+      windowId: "forwards",
+    },
+  ];
+
+  it.each(TARGET_JUMPS)("jumps a notice whose target is $target", async ({ source, titleKey, target, windowId }) => {
+    await render();
+    const centre = useNotificationsStore();
+    centre.push({
+      source,
+      titleKey,
+      params: { unit: "nginx.service", verb: "restart", bind: "127.0.0.1:41233" },
+      target,
+    });
+    await nextTick();
+
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    const row = host.querySelector<HTMLElement>(`[data-notice-source="${source}"]`);
+    if (!row) {
+      throw new Error(`the panel has no ${source} row`);
+    }
+    fire(row, "click");
+    await nextTick();
+
+    expect(host.querySelector("[data-workbench-notices-layer]"), "the panel went with the jump").toBeNull();
+    const entries = [...host.querySelectorAll<HTMLElement>("[data-workbench-taskbar-entry]")];
+    expect(
+      entries.some((entry) => entry.dataset.entryId === windowId),
+      `the ${windowId} window is open`,
+    ).toBe(true);
+  });
+
+  it("leaves the panel up for a notice that names no window", async () => {
+    await render();
+    const centre = useNotificationsStore();
+    centre.push({ source: "image", titleKey: "workbench.notices.image.update" });
+    await nextTick();
+
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    const row = host.querySelector<HTMLElement>('[data-notice-source="image"]');
+    if (!row) {
+      throw new Error("the panel has no image row");
+    }
+    fire(row, "click");
+    await nextTick();
+
+    // Nothing to open means the click is a read and nothing more: closing the panel would be a
+    // jump to nowhere, which reads as a broken click.
+    expect(host.querySelector("[data-workbench-notices-layer]")).not.toBeNull();
+    expect(centre.notices).toHaveLength(1);
+  });
 });
 
 /*

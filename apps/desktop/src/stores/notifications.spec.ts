@@ -274,3 +274,50 @@ describe("the container source", () => {
     expect(streamEndListeners).toHaveLength(1);
   });
 });
+
+/*
+ * The two sources phase six added. Both are pushed by the window that performed the verb rather
+ * than watched here: there is no polled list of service actions or forward events to read, and
+ * inventing one would mean a background read of a host nobody is looking at. What the store owes
+ * them is the same shape every other source has — keys, params, and a target that names a window.
+ */
+describe("the pushed sources", () => {
+  it("carries a service notice with keys and the system window as its target", () => {
+    const centre = useNotificationsStore();
+    centre.push({
+      source: "service",
+      titleKey: "workbench.notices.service.issued",
+      params: { unit: "nginx.service", verb: "restart" },
+      target: "system",
+    });
+
+    expect(centre.notices[0]?.source).toBe("service");
+    expect(centre.notices[0]?.titleKey).toBe("workbench.notices.service.issued");
+    expect(centre.notices[0]?.target).toBe("system");
+    // Keys and values, never a sentence: the panel's owner is the one that speaks.
+    expect(centre.notices[0]?.titleKey.startsWith("workbench.notices.")).toBe(true);
+  });
+
+  it("carries a forward notice with the bind it names and the forwards window as its target", () => {
+    const centre = useNotificationsStore();
+    centre.push({
+      source: "forward",
+      titleKey: "workbench.notices.forward.opened",
+      bodyKey: "workbench.notices.forward.detail",
+      params: { bind: "127.0.0.1:41233" },
+      target: "forwards",
+    });
+
+    expect(centre.notices[0]?.target).toBe("forwards");
+    expect(centre.notices[0]?.params).toEqual({ bind: "127.0.0.1:41233" });
+  });
+
+  it("keeps every target a known window, so a jump is never a guess", () => {
+    const centre = useNotificationsStore();
+    const targets = (["transfers", "system", "forwards"] as const).map(
+      (target) => centre.push({ source: "service", titleKey: "k", target }).target,
+    );
+
+    expect(targets).toEqual(["transfers", "system", "forwards"]);
+  });
+});

@@ -285,7 +285,9 @@
         "image": "镜像",
         "tail": "日志追踪",
         "power": "系统",
-        "browser": "浏览器交接"
+        "browser": "浏览器交接",
+        "service": "服务",
+        "forward": "转发"
       },
       "transfer": {
         "doneUpload": "上传完成",
@@ -312,6 +314,15 @@
       "power": {
         "issuedReboot": "已向 {name} 发送重启指令。",
         "issuedShutdown": "已向 {name} 发送关机指令。"
+      },
+      "service": {
+        "issued": "已请求对服务 {unit} 执行「{verb}」。"
+      },
+      "forward": {
+        "opened": "转发已打开",
+        "stopped": "转发已停止",
+        "detail": "{bind}",
+        "remoteDetail": "{bind}（在服务器上）"
       },
       "deepLink": {
         "missing": "链接指向的桌面不在会话库中（{id}）。"

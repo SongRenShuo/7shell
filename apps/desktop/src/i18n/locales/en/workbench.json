@@ -285,7 +285,9 @@
         "image": "Images",
         "tail": "Log tracking",
         "power": "System",
-        "browser": "Browser handover"
+        "browser": "Browser handover",
+        "service": "Services",
+        "forward": "Forwards"
       },
       "transfer": {
         "doneUpload": "Upload finished",
@@ -312,6 +314,15 @@
       "power": {
         "issuedReboot": "{name} was asked to reboot.",
         "issuedShutdown": "{name} was asked to shut down."
+      },
+      "service": {
+        "issued": "Service {unit} was asked to {verb}."
+      },
+      "forward": {
+        "opened": "Forward opened",
+        "stopped": "Forward stopped",
+        "detail": "{bind}",
+        "remoteDetail": "{bind} (on the server)"
       },
       "deepLink": {
         "missing": "The desktop this link asked for is not in the library ({id})."

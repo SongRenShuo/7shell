@@ -39,6 +39,7 @@ import { backend } from "@/lib/backend/api";
 import { type ShellError, asShellError } from "@/lib/backend/errors";
 import { describeShellError } from "@/i18n/errors";
 import { useSessionsStore } from "@/stores/sessions";
+import { useNotificationsStore } from "@/stores/notifications";
 import { useTerminalsStore } from "@/stores/terminals";
 import type { ForwardMode, ForwardRequest, OpenTunnel } from "@/types/session";
 
@@ -50,6 +51,7 @@ const props = defineProps<{
 const { t } = useI18n();
 const library = useSessionsStore();
 const terminals = useTerminalsStore();
+const notifications = useNotificationsStore();
 
 const session = computed(() => library.sessions.find((entry) => entry.id === props.sessionId));
 const hosted = computed(() => session.value?.protocol === "ssh" || session.value?.protocol === "linuxDesk");
@@ -124,6 +126,16 @@ async function confirmStop(): Promise<void> {
   try {
     await backend.forwards.stop(tunnel.id);
     failure.value = null;
+    // The stop happened while the person was looking straight at the row, and the toast-less
+    // receipt is this window's own list moving. The centre is where "that forward is down" still
+    // is after the window is closed — a state the list cannot say once it is gone from the list.
+    notifications.push({
+      source: "forward",
+      titleKey: "workbench.notices.forward.stopped",
+      bodyKey: tunnel.mode === "remote" ? "workbench.notices.forward.remoteDetail" : "workbench.notices.forward.detail",
+      params: { bind: `${tunnel.bindHost}:${tunnel.bindPort}` },
+      target: "forwards",
+    });
   } catch (error) {
     failure.value = asShellError(error, "tunnel_stop");
   } finally {
@@ -250,6 +262,15 @@ async function send(request: ForwardRequest, acknowledged: boolean): Promise<voi
     // which is the whole point of asking for `0`.
     tunnels.value = [...tunnels.value, opened];
     askingOpen.value = false;
+    // Announced from the answer rather than from the form: the port a `0` asked for is the one
+    // that really bound, and that is what the notice names.
+    notifications.push({
+      source: "forward",
+      titleKey: "workbench.notices.forward.opened",
+      bodyKey: opened.mode === "remote" ? "workbench.notices.forward.remoteDetail" : "workbench.notices.forward.detail",
+      params: { bind: `${opened.bindHost}:${opened.bindPort}` },
+      target: "forwards",
+    });
   } catch (error) {
     const shell = asShellError(error, "tunnel_open");
     if (shell.code === "POLICY-APPROVAL-REQUIRED" && !acknowledged) {

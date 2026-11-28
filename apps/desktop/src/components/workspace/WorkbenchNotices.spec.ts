@@ -36,6 +36,8 @@ const GROUPS = {
   tail: "Log tracking",
   power: "System",
   browser: "Browser handover",
+  service: "Services",
+  forward: "Forwards",
 };
 
 function row(id: string, source: NoticeRow["source"], extra: Partial<NoticeRow> = {}): NoticeRow {
@@ -123,6 +125,37 @@ describe("the grouping", () => {
     expect(transfer).toHaveLength(2);
     expect(transfer[0]?.dataset.noticeId).toBe("t1");
     expect(transfer[1]?.dataset.noticeId).toBe("t2");
+  });
+});
+
+/*
+ * The two groups phase six added. They are appended after the six the panel already drew rather
+ * than slotted in beside the sources they resemble, so a lane that adds a source never renumbers
+ * the ones already here — what is checked is that they are drawn, in that order, with their own
+ * labels and only when they have something in them.
+ */
+describe("the phase-six groups", () => {
+  it("draws the service and forward groups after the six that came before, and only when they have rows", () => {
+    app?.unmount();
+    mount([row("s1", "service"), row("f1", "forward"), row("t1", "transfer")]);
+
+    const heads = [...host.querySelectorAll<HTMLElement>(".notices-group-head")];
+    expect(heads.map((head) => head.textContent?.trim())).toEqual(["Transfers1", "Services1", "Forwards1"]);
+  });
+
+  it("carries a service row's own source, so the owner can jump to the system window", () => {
+    app?.unmount();
+    mount([row("s1", "service", { actionable: true })]);
+
+    const drawn = rows().find((entry) => entry.dataset.noticeId === "s1");
+    expect(drawn?.dataset.noticeSource).toBe("service");
+  });
+
+  it("carries a forward row's own source", () => {
+    app?.unmount();
+    mount([row("f1", "forward")]);
+
+    expect(rows().find((entry) => entry.dataset.noticeId === "f1")?.dataset.noticeSource).toBe("forward");
   });
 });
 
