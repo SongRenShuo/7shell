@@ -155,7 +155,7 @@ async fn browsing_a_real_directory_and_changing_it() {
 
     let note = format!("{workspace}/note.txt");
     lab.core
-        .write_text_file(&handle, &note, "hello from 7Shell\n")
+        .write_text_file(&handle, &note, "hello from 7Shell\n", None)
         .await
         .expect("write a file");
 
@@ -187,7 +187,11 @@ async fn browsing_a_real_directory_and_changing_it() {
     );
 
     assert_eq!(
-        lab.core.read_text_file(&handle, &note).await.expect("read it back"),
+        lab.core
+            .read_text_file(&handle, &note)
+            .await
+            .expect("read it back")
+            .content,
         "hello from 7Shell\n"
     );
 
@@ -237,7 +241,8 @@ async fn browsing_a_real_directory_and_changing_it() {
         lab.core
             .read_text_file(&handle, &format!("{workspace}/upload.txt"))
             .await
-            .expect("read it back"),
+            .expect("read it back")
+            .content,
         "the other direction\n"
     );
 
@@ -288,11 +293,11 @@ async fn packed_workspace(lab: &Lab, handle: &str) -> (String, String) {
         .await
         .expect("create the folder being packed");
     lab.core
-        .write_text_file(handle, &format!("{inner}/one.txt"), "first\n")
+        .write_text_file(handle, &format!("{inner}/one.txt"), "first\n", None)
         .await
         .expect("write the first file");
     lab.core
-        .write_text_file(handle, &format!("{inner}/two.txt"), "second\n")
+        .write_text_file(handle, &format!("{inner}/two.txt"), "second\n", None)
         .await
         .expect("write the second file");
 
@@ -399,14 +404,16 @@ async fn files_chosen_here_are_packed_and_land_there() {
         lab.core
             .read_text_file(&handle, &format!("{target}/notes.txt"))
             .await
-            .expect("read the first file back"),
+            .expect("read the first file back")
+            .content,
         "chosen here\n"
     );
     assert_eq!(
         lab.core
             .read_text_file(&handle, &format!("{target}/it's a report.txt"))
             .await
-            .expect("read the second file back"),
+            .expect("read the second file back")
+            .content,
         "also chosen here\n"
     );
 
@@ -490,14 +497,16 @@ async fn a_folder_survives_the_whole_way_round() {
         lab.core
             .read_text_file(&handle, &format!("{target}/one.txt"))
             .await
-            .expect("read the first file back"),
+            .expect("read the first file back")
+            .content,
         "first\n"
     );
     assert_eq!(
         lab.core
             .read_text_file(&handle, &format!("{target}/two.txt"))
             .await
-            .expect("read the second file back"),
+            .expect("read the second file back")
+            .content,
         "second\n"
     );
 
@@ -517,7 +526,7 @@ async fn several_chosen_entries_come_down_as_one_archive() {
     // selection usually has, and the shape one `tar` command has to take in its stride.
     let loose = format!("{workspace}/loose.txt");
     lab.core
-        .write_text_file(&handle, &loose, "loose\n")
+        .write_text_file(&handle, &loose, "loose\n", None)
         .await
         .expect("write the loose file");
 
@@ -612,7 +621,7 @@ async fn creating_a_name_that_is_taken_is_refused_rather_than_emptied() {
     // create opens with truncate, so a refusal is the only thing standing between a name somebody
     // mistyped and a file that quietly lost its contents.
     lab.core
-        .write_text_file(&handle, &created, "keep me\n")
+        .write_text_file(&handle, &created, "keep me\n", None)
         .await
         .expect("write something into it");
     let error = lab
@@ -622,7 +631,11 @@ async fn creating_a_name_that_is_taken_is_refused_rather_than_emptied() {
         .expect_err("the name is taken");
     assert_eq!(error.code(), sevenshell_error::ErrorCode::SftpExists);
     assert_eq!(
-        lab.core.read_text_file(&handle, &created).await.expect("read it back"),
+        lab.core
+            .read_text_file(&handle, &created)
+            .await
+            .expect("read it back")
+            .content,
         "keep me\n"
     );
 
@@ -651,7 +664,7 @@ async fn an_upload_is_told_which_of_its_names_are_already_there() {
     // Something that is already there, put there through the same door a person would use.
     let occupied = format!("{workspace}/there.txt");
     lab.core
-        .write_text_file(&handle, &occupied, "already here\n")
+        .write_text_file(&handle, &occupied, "already here\n", None)
         .await
         .expect("write the file that is already there");
 
@@ -676,7 +689,11 @@ async fn an_upload_is_told_which_of_its_names_are_already_there() {
     // Looking is not sending: what was there is untouched, and the free name was not created by
     // being checked.
     assert_eq!(
-        lab.core.read_text_file(&handle, &occupied).await.expect("read it back"),
+        lab.core
+            .read_text_file(&handle, &occupied)
+            .await
+            .expect("read it back")
+            .content,
         "already here\n"
     );
     let listing = lab
@@ -767,7 +784,8 @@ async fn a_transfer_that_failed_can_be_tried_again_from_the_row_it_left() {
         lab.core
             .read_text_file(&handle, &format!("{missing}/retry.txt"))
             .await
-            .expect("read it back"),
+            .expect("read it back")
+            .content,
         "sent on the second try\n"
     );
 
@@ -798,7 +816,7 @@ async fn a_transfer_can_be_held_and_let_go_again() {
     let text = payload(120_000);
     let remote = format!("{workspace}/held.txt");
     lab.core
-        .write_text_file(&handle, &remote, &text)
+        .write_text_file(&handle, &remote, &text, None)
         .await
         .expect("write the file to download");
 
@@ -869,7 +887,7 @@ async fn a_transfer_keeps_going_when_the_browser_that_started_it_is_closed() {
     let text = payload(60_000);
     let remote = format!("{workspace}/survives.txt");
     lab.core
-        .write_text_file(&handle, &remote, &text)
+        .write_text_file(&handle, &remote, &text, None)
         .await
         .expect("write the file to download");
 
@@ -929,7 +947,7 @@ async fn a_row_says_which_session_it_is_for_and_whether_it_has_a_local_end() {
 
     let remote = format!("{workspace}/placed.txt");
     lab.core
-        .write_text_file(&handle, &remote, "a few bytes\n")
+        .write_text_file(&handle, &remote, "a few bytes\n", None)
         .await
         .expect("write the file to download");
 
@@ -988,7 +1006,7 @@ async fn stopping_keeps_the_row_and_clearing_leaves_what_is_still_moving() {
     // One that has finished, and one that is being held: the two states a "clear" has to tell apart.
     let small = format!("{workspace}/settled.txt");
     lab.core
-        .write_text_file(&handle, &small, "done already\n")
+        .write_text_file(&handle, &small, "done already\n", None)
         .await
         .expect("write the small file");
     let scratch = tempdir().expect("temp dir");
@@ -1007,7 +1025,7 @@ async fn stopping_keeps_the_row_and_clearing_leaves_what_is_still_moving() {
     // test uses: a machine fast enough to finish first is not a reason for a different assertion.
     let big = format!("{workspace}/held.txt");
     lab.core
-        .write_text_file(&handle, &big, &payload(120_000))
+        .write_text_file(&handle, &big, &payload(120_000), None)
         .await
         .expect("write the big file");
     let mut held = None;
@@ -1302,7 +1320,7 @@ async fn copying_moving_and_changing_permissions_on_a_real_server() {
     lab.core.create_folder(&handle, &source).await.expect("create source");
     lab.core.create_folder(&handle, &target).await.expect("create target");
     lab.core
-        .write_text_file(&handle, &format!("{source}/it's.txt"), "quoted name\n")
+        .write_text_file(&handle, &format!("{source}/it's.txt"), "quoted name\n", None)
         .await
         .expect("write a file");
 
@@ -1340,7 +1358,8 @@ async fn copying_moving_and_changing_permissions_on_a_real_server() {
         lab.core
             .read_text_file(&handle, &format!("{target}/copy me/it's.txt"))
             .await
-            .expect("read the copy"),
+            .expect("read the copy")
+            .content,
         "quoted name\n"
     );
 
@@ -1381,7 +1400,8 @@ async fn copying_moving_and_changing_permissions_on_a_real_server() {
         lab.core
             .read_text_file(&handle, &format!("{moved}/copy me/it's.txt"))
             .await
-            .expect("read the moved file"),
+            .expect("read the moved file")
+            .content,
         "quoted name\n"
     );
 

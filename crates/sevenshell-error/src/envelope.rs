@@ -613,6 +613,17 @@ impl ShellError {
             .with_outcome(OperationOutcome::Rejected)
     }
 
+    /// The file changed on the far side between the read and the write.
+    ///
+    /// The editor read a version it has since been typing over; writing now would replace somebody
+    /// else's change with a buffer that never saw it. Its own code because the answer is a question
+    /// rather than a retry: overwrite deliberately, save a copy beside it, or re-read and merge.
+    pub fn file_modified_since_read(subsystem: Subsystem, remote_path: &str) -> Self {
+        Self::new(ErrorCode::FileModifiedSinceRead, Origin::new(subsystem))
+            .with_param("path", remote_path)
+            .with_outcome(OperationOutcome::NotSent)
+    }
+
     // -- Local file grants -------------------------------------------------
 
     pub fn fs_grant_unknown() -> Self {

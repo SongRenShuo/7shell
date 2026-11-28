@@ -810,13 +810,17 @@ async fn dispatch(state: &WebState, cmd: &str, args: Value) -> Result<Value, She
         "files_read_text" => {
             let handle: String = from_args(&args, "handle")?;
             let path: String = from_args(&args, "path")?;
+            // The content and the version it was, so the save that follows can say what it read.
             to_value(state.core.read_text_file(&handle, &path).await?)
         }
         "files_write_text" => {
             let handle: String = from_args(&args, "handle")?;
             let path: String = from_args(&args, "path")?;
             let text: String = from_args(&args, "text")?;
-            state.core.write_text_file(&handle, &path, &text).await?;
+            // Optional on the wire: a caller with no stamp omits it and gets the plain save this
+            // call used to be, which is what keeps an older interface working against this host.
+            let expected: Option<u64> = optional_args(&args, "expectedMtime")?;
+            state.core.write_text_file(&handle, &path, &text, expected).await?;
             Ok(Value::Null)
         }
         "files_close" => {

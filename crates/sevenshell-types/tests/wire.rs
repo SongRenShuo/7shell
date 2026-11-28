@@ -33,9 +33,9 @@ use sevenshell_types::{
     SyncReceipt, SyncSelection, SyncServiceStatus, SyncUploadReceipt, TabGroupMode, TabLayout, TabMaxWidth,
     TabPlacement, TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle, TerminalCustomScheme,
     TerminalEncoding, TerminalHighlightMode, TerminalHighlightRule, TerminalPanelPlacement, TerminalSchemeBackground,
-    TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings, ThemeMode, ThemePalette, TrashEmptyOutcome,
-    TrashEntry, TrashMoveOutcome, TrashMoveRequest, TunnelFailure, UpdateCheck, UpdateProgress, UploadAnswer,
-    UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, VolumeSummary,
+    TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings, TextFile, ThemeMode, ThemePalette,
+    TrashEmptyOutcome, TrashEntry, TrashMoveOutcome, TrashMoveRequest, TunnelFailure, UpdateCheck, UpdateProgress,
+    UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, VolumeSummary,
 };
 
 /// Fails on any key that is not camelCase, however deep it sits.
@@ -1786,6 +1786,36 @@ fn a_paste_outcome_serializes_with_camel_case_fields() {
     );
     assert_eq!(done["results"][0]["error"], serde_json::json!("cp: permission denied"));
     assert_eq!(done["results"][0]["ok"], serde_json::json!(false));
+}
+
+#[test]
+fn a_text_file_carries_its_content_and_the_version_it_was() {
+    let stamped = check(
+        &TextFile {
+            content: "one line\n".to_owned(),
+            modified_at: Some(1_763_445_087),
+            size: 9,
+        },
+        "TextFile::stamped",
+    );
+    assert_eq!(stamped["content"], serde_json::json!("one line\n"));
+    assert_eq!(stamped["modifiedAt"], serde_json::json!(1_763_445_087));
+    assert_eq!(stamped["size"], serde_json::json!(9));
+
+    // A transport with no time to report omits the field rather than sending a zero the interface
+    // would have to know to mean "unknown" — a stamp of 1970 is a version, and a wrong one.
+    let unstamped = check(
+        &TextFile {
+            content: String::new(),
+            modified_at: None,
+            size: 0,
+        },
+        "TextFile::unstamped",
+    );
+    assert!(
+        unstamped.get("modifiedAt").is_none(),
+        "an absent stamp is an absent key, not a zero: {unstamped}"
+    );
 }
 
 #[test]

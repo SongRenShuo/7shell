@@ -122,27 +122,38 @@ impl ConnectionCache {
         }
     }
 
+    /// A text file's content, for the agent interface.
+    ///
+    /// The stamp the editor's own read carries is dropped here on purpose: a tool call is one
+    /// request and one answer with nothing held in between, so there is no read for a later write
+    /// to be checked against — see [`write_text`](Self::write_text).
     pub async fn read_text(&self, session_id: &str, path: &str) -> Result<String, ShellError> {
         let (handle, _) = self.files_handle(session_id).await?;
         match self.core.read_text_file(&handle, path).await {
-            Ok(text) => Ok(text),
+            Ok(file) => Ok(file.content),
             Err(error) if gone(&error) => {
                 self.forget_files(session_id).await;
                 let (handle, _) = self.files_handle(session_id).await?;
-                self.core.read_text_file(&handle, path).await
+                self.core.read_text_file(&handle, path).await.map(|file| file.content)
             }
             Err(error) => Err(error),
         }
     }
 
+    /// Writes a text file for the agent interface, with no stamp to check.
+    ///
+    /// The editor's save carries the version it read; a tool call does not, because the read and
+    /// the write are separate requests an agent may put minutes and other calls between. Checking
+    /// against nothing is the honest answer: the tool's own approval gate is what asks a person
+    /// before a file changes underneath them.
     pub async fn write_text(&self, session_id: &str, path: &str, text: &str) -> Result<(), ShellError> {
         let (handle, _) = self.files_handle(session_id).await?;
-        match self.core.write_text_file(&handle, path, text).await {
+        match self.core.write_text_file(&handle, path, text, None).await {
             Ok(()) => Ok(()),
             Err(error) if gone(&error) => {
                 self.forget_files(session_id).await;
                 let (handle, _) = self.files_handle(session_id).await?;
-                self.core.write_text_file(&handle, path, text).await
+                self.core.write_text_file(&handle, path, text, None).await
             }
             Err(error) => Err(error),
         }

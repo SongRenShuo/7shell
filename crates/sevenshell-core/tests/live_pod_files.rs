@@ -183,13 +183,14 @@ async fn browsing(core: &Core, connection: &str, root: &str) -> Result<(), Strin
     core.create_folder(&handle, root)
         .await
         .map_err(|error| format!("create_folder failed: {error:?}"))?;
-    core.write_text_file(&handle, &format!("{root}/hello.txt"), "hello from the pod\n")
+    core.write_text_file(&handle, &format!("{root}/hello.txt"), "hello from the pod\n", None)
         .await
         .map_err(|error| format!("write_text_file failed: {error:?}"))?;
     let text = core
         .read_text_file(&handle, &format!("{root}/hello.txt"))
         .await
-        .map_err(|error| format!("read_text_file failed: {error:?}"))?;
+        .map_err(|error| format!("read_text_file failed: {error:?}"))?
+        .content;
     if text != "hello from the pod\n" {
         return Err(format!("the editor read back {text:?}"));
     }

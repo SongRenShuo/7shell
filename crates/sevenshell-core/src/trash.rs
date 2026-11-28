@@ -58,7 +58,7 @@ impl Core {
         for item in listing.entries {
             let info_path = remote_join(&info_dir, &format!("{}{INFO_SUFFIX}", item.name));
             let sidecar = match files.read_text(&info_path).await {
-                Ok(text) => parse_trashinfo(&text),
+                Ok(file) => parse_trashinfo(&file.content),
                 // No sidecar, no origin: the entry is listed and can be removed, but nothing may
                 // be guessed about where it came from.
                 Err(error) if error.code() == ErrorCode::SftpNotFound => ParsedTrashInfo::missing(),
@@ -95,11 +95,11 @@ impl Core {
         let entry_path = remote_join(&files_dir, id);
         let info_path = remote_join(&info_dir, &format!("{id}{INFO_SUFFIX}"));
 
-        let text = files
+        let file = files
             .read_text(&info_path)
             .await
             .map_err(|_| ShellError::trash_entry_not_found(id))?;
-        let sidecar = parse_trashinfo(&text);
+        let sidecar = parse_trashinfo(&file.content);
         let original = sidecar
             .path
             .as_deref()
@@ -334,7 +334,9 @@ async fn trash_one(
         encode_trashinfo_path(&request.path),
         format_timestamp(now_seconds())
     );
-    if let Err(error) = files.write_text(&sidecar_path, &sidecar).await {
+    // No stamp to check: the sidecar is this process's own file, written once when the entry moved
+    // in and never edited by anybody, so a conflict here could only be this application's own.
+    if let Err(error) = files.write_text(&sidecar_path, &sidecar, None).await {
         // Undo the move where it can be undone; where it cannot, say so — the entry is now an
         // unrestoreable one in the trash, and that is a fact the row should carry.
         if let Err(back) = files.rename(&target, &request.path).await {

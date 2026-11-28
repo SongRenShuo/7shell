@@ -124,6 +124,8 @@ error_catalog! {
     FileNotText => "FILE-NOT-TEXT", "errors.file.notText";
     #[doc = "The file is larger than the editor will open."]
     FileTooLarge => "FILE-TOO-LARGE", "errors.file.tooLarge";
+    #[doc = "The file changed on the far side since the editor read it."]
+    FileModifiedSinceRead => "FILE-MODIFIED-SINCE-READ", "errors.file.modifiedSinceRead";
 
     // -- Local file grants -------------------------------------------------
     #[doc = "The file token is not known to this process."]

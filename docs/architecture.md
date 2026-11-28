@@ -262,6 +262,16 @@ Two rules the interface depends on:
   its task; the interface polls the list while something is running, which costs a read of a few
   counters and saves a second event channel whose only job would be to move a number.
 
+**The text editor reads a version and saves against it.** `files_read_text` answers with the file's
+content and the modification time it carried, and `files_write_text` takes an optional
+`expectedMtime` — the stamp from the read. When the far side's current time differs, the write is
+refused with `FILE-MODIFIED-SINCE-READ` and nothing is touched; the interface then asks which of
+three things to do, and each is its own request: write again with no stamp (overwrite deliberately),
+write beside it under a different name (save a copy), or read again and hand the buffer back to the
+person. The agent interface sends none: its read and its write are
+separate requests with no state held between them, so a stamp it could check would be a stamp it
+would have to invent.
+
 **Downloads can be given a folder once, and then they stop asking.** The folder is chosen through the
 same native picker and kept beside the settings rather than in them — the settings travel to the
 interface whole, so a path there would be a path the interface could write back, and invariant 6

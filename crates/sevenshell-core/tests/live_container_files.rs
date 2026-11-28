@@ -228,13 +228,14 @@ async fn browsing(core: &Core, connection: &str, name: &str, directory: &TempDir
     core.create_folder(&handle, "/tmp/wired")
         .await
         .map_err(|error| format!("create_folder failed: {error:?}"))?;
-    core.write_text_file(&handle, "/tmp/wired/hello.txt", "hello from the browser\n")
+    core.write_text_file(&handle, "/tmp/wired/hello.txt", "hello from the browser\n", None)
         .await
         .map_err(|error| format!("write_text_file failed: {error:?}"))?;
     let text = core
         .read_text_file(&handle, "/tmp/wired/hello.txt")
         .await
-        .map_err(|error| format!("read_text_file failed: {error:?}"))?;
+        .map_err(|error| format!("read_text_file failed: {error:?}"))?
+        .content;
     if text != "hello from the browser\n" {
         return Err(format!("the editor read back {text:?}"));
     }
@@ -287,7 +288,7 @@ async fn browsing(core: &Core, connection: &str, name: &str, directory: &TempDir
 
     // A rename onto a name that is taken is a refusal, and the file that was there keeps its bytes:
     // `mv` would otherwise replace it, and the interface never asked anybody about that.
-    core.write_text_file(&handle, "/tmp/wired/keep.txt", "keep me\n")
+    core.write_text_file(&handle, "/tmp/wired/keep.txt", "keep me\n", None)
         .await
         .map_err(|error| format!("writing the file to keep failed: {error:?}"))?;
     let error = core
@@ -300,7 +301,8 @@ async fn browsing(core: &Core, connection: &str, name: &str, directory: &TempDir
     let kept = core
         .read_text_file(&handle, "/tmp/wired/keep.txt")
         .await
-        .map_err(|error| format!("reading the kept file failed: {error:?}"))?;
+        .map_err(|error| format!("reading the kept file failed: {error:?}"))?
+        .content;
     if kept != "keep me\n" {
         return Err(format!("the refused rename replaced its target: {kept:?}"));
     }
@@ -358,7 +360,8 @@ async fn browsing(core: &Core, connection: &str, name: &str, directory: &TempDir
     let text = core
         .read_text_file(&handle, "/tmp/wired/uploaded.txt")
         .await
-        .map_err(|error| format!("reading the uploaded file failed: {error:?}"))?;
+        .map_err(|error| format!("reading the uploaded file failed: {error:?}"))?
+        .content;
     if text != "uploaded from this machine\n" {
         return Err(format!("the uploaded file carries {text:?}"));
     }
