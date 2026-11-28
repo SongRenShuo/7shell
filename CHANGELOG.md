@@ -69,8 +69,15 @@ swatch on the dark card.
   desktop windows ask their own width through container queries (66a05ef8, d8a39be9, a83c1a7e,
   12fb479d, 00093410, 0c7bb000).
 - A taskbar cell answers a right-click with the window's verbs, the desk takes a rectangle so
-  several icons can be chosen at once, and the shortcuts the desktop listens for are a table the
-  help overlay reads rather than a list somebody retypes (25891333, 3aaf36fa).
+  several icons can be chosen at once — with Shift for a second frame from a file door and
+  Ctrl/Mod for adding to a choice — and the shortcuts the desktop listens for are a table the help
+  overlay reads rather than a list somebody retypes (25891333, 3aaf36fa, eb3df035). Every notice
+  that has a window to point at now points at it; the two that do not are recorded with the reason
+  (cd75013e). The desktop icons' labels carry a plate measured at 5.33:1 against white rather than
+  the 95% they wore (6a07d958).
+- A directory's file door opens one window unless Shift asks for a second, and a shortcut opens one
+  window per path, so pressing the same door twice raises what is there instead of paying for
+  another browser handle (dcc49591).
 - The Linux desktop workbench has the documentation it never had: a section in `architecture.md`
   for the embedded browser host (including the `Host`/`Origin` check it does not inherit), a page
   in the guide, and rows in both READMEs (bd37cee7, 5860ac88, 3e00d9fd).
@@ -117,7 +124,8 @@ swatch on the dark card.
 - Inter 与 JetBrains Mono 随包走，子集到 latin 与 latin-ext，并在其后补上字体栈一直缺的中文字面——样式表一直写在首位的无衬线字体，现在真的是构建里发出去的文件（ddccd50b）。
 - 每个配色的色卡都有了能在深色卡片上看清的一面，取值来自各配色自己的深色 primary 而非品味：先前那批浅色在深色面上实测 1.04–1.37:1，其中三个彼此 OKLab 距离不到 0.04（1f9c84b4）。
 - 桌面学会回答窄窗：桌面在一条断点上重排，系统面板折起页签并给表格留地板，Docker 页折起左栏与工具栏，三个桌面窗口用容器查询问自己的宽度（66a05ef8、d8a39be9、a83c1a7e、12fb479d、00093410、0c7bb000）。
-- 任务栏窗口格右键给出该窗口的动词，桌面可以拉出一个矩形一次选中多个图标，而桌面监听的键位成为一张表、由帮助层读取，而不是谁都要重抄一遍（25891333、3aaf36fa）。
+- 任务栏窗口格右键给出该窗口的动词，桌面可以拉出一个矩形一次选中多个图标——文件门用 Shift 再开一扇、多选用 Ctrl/Mod 加选——而桌面监听的键位成为一张表、由帮助层读取，而不是谁都要重抄一遍（25891333、3aaf36fa、eb3df035）。有窗口可指的每条通知现在都指过去；没有的两条记下了原因（cd75013e）。桌面图标文字的底板对纯白实测 5.33:1，而不是原来的 95%（6a07d958）。
+- 目录的文件门只开一个窗口，除非 Shift 要第二扇；快捷方式按路径各一个窗口，因此同一个门按两次是抬起已有窗口，而不是再付一个浏览器句柄（dcc49591）。
 - Linux 桌面工作台有了它从来没写过的文档：`architecture.md` 里内嵌浏览器宿主一节（含它**没有**继承的 `Host`/`Origin` 校验）、指南里的一页、两份 README 里的条目（bd37cee7、5860ac88、3e00d9fd）。
 
 #### 修复
