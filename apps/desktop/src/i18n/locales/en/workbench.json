@@ -126,6 +126,8 @@
       "menu": {
         "open": "Open",
         "remove": "Remove",
+        "openMany": "Open {count} items",
+        "removeMany": "Remove {count} shortcuts",
         "properties": "Properties",
         "refresh": "Refresh",
         "newShortcut": "New shortcut",

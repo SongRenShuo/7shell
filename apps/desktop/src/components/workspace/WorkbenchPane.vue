@@ -81,6 +81,15 @@ import { WORKBENCH_DOORS, workbenchIconOf, workbenchToneOf } from "@/lib/workben
 import { clearIconOrder, moveIcon, normalizeIconOrder, readIconOrder, writeIconOrder } from "@/lib/workbench/iconOrder";
 import { readHiddenDoors, writeHiddenDoors } from "@/lib/workbench/hiddenDoors";
 import {
+  idsCovered,
+  isMarqueeDrag,
+  marqueeBetween,
+  mergeSelection,
+  type MarqueeBox,
+  type MarqueeCandidate,
+  type MarqueePoint,
+} from "@/lib/workbench/iconMarquee";
+import {
   WORKBENCH_WIDGET_IDS,
   readDesktopWidgets,
   writeDesktopWidgets,
@@ -435,8 +444,148 @@ function resetIconOrder(): void {
   iconOrder.value = null;
 }
 
-/** The icon somebody has clicked, which the Enter key opens and a click on the wallpaper clears. */
-const selectedId = ref<string | null>(null);
+/**
+ * The icons somebody has chosen, in the order the grid draws them.
+ *
+ * A desktop chooses more than one thing: a rectangle dragged across the wallpaper takes everything
+ * it covers, Ctrl takes one more, and the choices are what the menu's batch verbs act on. The list
+ * rather than a set because the order is the grid's, and a batch verb that ran in pointer order
+ * would open a shortcut before the door beside it.
+ *
+ * One entry is the ordinary single choice, and the grid's highlight, the Enter key and the single
+ * icon's menu all read that list rather than a separate "selected" field.
+ */
+const selectedIds = ref<string[]>([]);
+
+/** The choice as a lookup, for a grid that asks about every icon it draws. */
+const selectedSet = computed(() => new Set(selectedIds.value));
+
+// -- choosing icons: a click, a Ctrl-click, and a rectangle -----------------
+
+/**
+ * The rectangle being dragged over the wallpaper, in the desktop's own coordinates.
+ *
+ * A drawing and nothing else: `pointer-events-none` on the box is the whole point, because a
+ * rectangle that could catch a press would eat the desk under it while the drag lasted (the
+ * wrapper lesson this desktop already paid for once). What decides the selection is the measured
+ * icon boxes in `drag`, not this.
+ */
+const marquee = ref<MarqueeBox | null>(null);
+
+/** How the rectangle is drawn: the desk's own origin is where the work area starts. */
+const marqueeStyle = computed(() => {
+  const box = marquee.value;
+  const area = workArea.value?.getBoundingClientRect();
+  if (box === null || area === undefined) {
+    return undefined;
+  }
+  return {
+    left: `${box.left - area.left}px`,
+    top: `${box.top - area.top}px`,
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+  };
+});
+
+/**
+ * The drag in progress: where it began, what there was to cover, and what was chosen before it.
+ *
+ * The icons are measured once, when the press lands, because the grid's cell size and column count
+ * are CSS's decision (`auto-fill`, the density preference) and a module recomputing them would be a
+ * second copy of the layout. The boxes stay in pointer coordinates — the space the pointer reports
+ * in — so nothing here has to know about the desk's own scroll.
+ */
+let drag: {
+  readonly from: MarqueePoint;
+  readonly candidates: MarqueeCandidate[];
+  /** What was chosen when the press landed: a Ctrl-drag adds to it, a plain drag replaces it. */
+  readonly base: string[];
+  readonly additive: boolean;
+  moved: boolean;
+} | null = null;
+
+/** Set for the frame after a rectangle was let go, so the click it ends with does not clear it. */
+let swallowDeskClick = false;
+
+/** Every icon's box as it is drawn now, which is what a press measures. */
+function measureIcons(): MarqueeCandidate[] {
+  const grid = iconsGrid.value;
+  if (grid === null) {
+    return [];
+  }
+  return [...grid.querySelectorAll<HTMLElement>("[data-workbench-icon]")].flatMap((element) => {
+    const id = element.dataset.iconId;
+    if (id === undefined) {
+      return [];
+    }
+    const rect = element.getBoundingClientRect();
+    return [{ id, box: { left: rect.left, top: rect.top, width: rect.width, height: rect.height } }];
+  });
+}
+
+/**
+ * A press on the wallpaper: the start of a rectangle, or of a click that means "none of these".
+ *
+ * Only the empty desk starts a drag — an icon, a button or the scroller's own scrollbar all have
+ * their own meaning for a press. Which gesture it was is decided at the *end*, by whether the
+ * pointer moved: deciding it at the press is what makes a rectangle appear under a plain click.
+ */
+function onDeskPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) {
+    return;
+  }
+  if (event.target instanceof Element && event.target.closest("[data-workbench-icon], button") !== null) {
+    return;
+  }
+  drag = {
+    from: { x: event.clientX, y: event.clientY },
+    candidates: measureIcons(),
+    base: [...selectedIds.value],
+    additive: event.ctrlKey || event.metaKey,
+    moved: false,
+  };
+  window.addEventListener("pointermove", onDeskPointerMove);
+  window.addEventListener("pointerup", onDeskPointerUp);
+}
+
+function onDeskPointerMove(event: PointerEvent): void {
+  if (drag === null) {
+    return;
+  }
+  const here = { x: event.clientX, y: event.clientY };
+  if (!drag.moved && !isMarqueeDrag(drag.from, here)) {
+    return;
+  }
+  drag.moved = true;
+
+  const box = marqueeBetween(drag.from, here);
+  marquee.value = box;
+  const covered = idsCovered(drag.candidates, box);
+  selectedIds.value = drag.additive ? mergeSelection(drag.base, covered) : covered;
+}
+
+function onDeskPointerUp(): void {
+  window.removeEventListener("pointermove", onDeskPointerMove);
+  window.removeEventListener("pointerup", onDeskPointerUp);
+  const dragged = drag?.moved ?? false;
+  drag = null;
+  marquee.value = null;
+  // A click follows the pointerup whether or not the pointer travelled; the one that ended a
+  // rectangle must not read as "none of these" and throw the selection away.
+  swallowDeskClick = dragged;
+}
+
+/** A click on the wallpaper: "none of these", unless the selection is being held together. */
+function onDeskClick(event: MouseEvent): void {
+  if (swallowDeskClick) {
+    swallowDeskClick = false;
+    return;
+  }
+  if (event.ctrlKey || event.metaKey) {
+    return;
+  }
+  clearSelection();
+}
 
 // -- the windows -------------------------------------------------------------
 
@@ -475,6 +624,14 @@ const snapPreviewStyle = computed(() => {
 
 /** The work area — everything between the status bar and the taskbar — as the geometry's frame. */
 const workArea = ref<HTMLElement | null>(null);
+/**
+ * The grid the icons are drawn in, which is what a press on the wallpaper measures.
+ *
+ * A separate ref from the work area because they are different frames: the work area is where the
+ * windows are placed, and the grid is where the icons are — the grid sits inside a scroller that
+ * the work area's own box does not describe.
+ */
+const iconsGrid = ref<HTMLElement | null>(null);
 const bounds = ref<WorkbenchBounds>({ width: 1024, height: 700 });
 let areaObserver: ResizeObserver | undefined;
 
@@ -769,12 +926,65 @@ function fileHandleOf(id: string): string | null {
 
 // -- opening things ----------------------------------------------------------
 
-function select(icon: DesktopIcon): void {
-  selectedId.value = icon.id;
+/**
+ * Chooses one icon, the way a click does.
+ *
+ * A plain click replaces the choice; Ctrl (and Meta, for a desktop handed to a Mac) adds to it, or
+ * takes an icon back out of it — the toggle every file manager has, and the one gesture that makes
+ * a batch possible without a rectangle. Shift is deliberately not a range: the grid's order is the
+ * arrangement somebody dragged into place, and a range over it would be a selection whose meaning
+ * depends on a drag they have long forgotten.
+ */
+function select(icon: DesktopIcon, additive = false): void {
+  if (!additive) {
+    selectedIds.value = [icon.id];
+    return;
+  }
+  selectedIds.value = selectedSet.value.has(icon.id)
+    ? selectedIds.value.filter((id) => id !== icon.id)
+    : mergeSelection(selectedIds.value, [icon.id]);
 }
 
 function clearSelection(): void {
-  selectedId.value = null;
+  selectedIds.value = [];
+}
+
+/** The icons that are chosen, in the grid's order — what the batch verbs act on. */
+const selectedIcons = computed(() => icons.value.filter((icon) => selectedSet.value.has(icon.id)));
+
+/**
+ * Opens every chosen icon, in the order the grid draws them.
+ *
+ * A batch open is N opens, not one: two doors are two windows, and there is no "one window that is
+ * two things". A shortcut is a file browser on its path, a door is whatever its door opens — the
+ * same `openIcon` a double-click runs, so a batch cannot do something a single click cannot.
+ */
+function openSelected(): void {
+  for (const icon of selectedIcons.value) {
+    openIcon(icon);
+  }
+}
+
+/**
+ * The chosen icons a batch delete may take away.
+ *
+ * Shortcuts and only shortcuts. A door is the desktop's furniture — home, the terminal, the panels
+ * — and there is no storage behind it to remove, so "remove" on one would have to mean "hide",
+ * which is a different verb with a different home in the settings. The distinction the batch menu
+ * makes is the same one the single icon's menu already makes: removal is offered on a shortcut and
+ * on nothing else.
+ */
+const removableSelection = computed(() => selectedIcons.value.filter((icon) => icon.shortcutId !== undefined));
+
+/** Takes every chosen shortcut off the desktop, and writes the list down once. */
+function removeSelected(): void {
+  const ids = new Set(removableSelection.value.map((icon) => icon.shortcutId as string));
+  if (ids.size === 0) {
+    return;
+  }
+  shortcuts.value = shortcuts.value.filter((shortcut) => !ids.has(shortcut.id));
+  persistShortcuts();
+  selectedIds.value = [];
 }
 
 /**
@@ -785,7 +995,7 @@ function clearSelection(): void {
  * it, so nothing is opened twice and no connection is made for a window.
  */
 function openIcon(icon: DesktopIcon): void {
-  selectedId.value = icon.id;
+  selectedIds.value = [icon.id];
   switch (icon.kind) {
     case "home":
       void openFilesWindow(undefined, t("workbench.desktop.icons.home"));
@@ -1427,11 +1637,26 @@ function openDesktopMenu(event: MouseEvent): void {
 
 function refreshDesktop(): void {
   shortcuts.value = readDesktopShortcuts()[session.value.id] ?? [];
-  selectedId.value = null;
+  selectedIds.value = [];
 }
 
-/** What an icon offers when it is right-clicked: the door, its removal, and what it is. */
+/**
+ * What an icon offers when it is right-clicked: the door, its removal, and what it is.
+ *
+ * A right-click on an icon that is part of a larger choice is a question about the choice, not
+ * about that one icon — the same rule every file manager follows — so the entries become the batch
+ * verbs and the icon under the pointer is not singled out. A right-click on an icon outside the
+ * choice makes it the choice first, which is what a person pointing at a thing expects.
+ */
 function openIconMenu(event: MouseEvent, icon: DesktopIcon): void {
+  if (!selectedSet.value.has(icon.id)) {
+    selectedIds.value = [icon.id];
+  }
+  const chosen = selectedIcons.value;
+  if (chosen.length > 1) {
+    openBatchMenu(event);
+    return;
+  }
   const entries: MenuEntry[] = [
     {
       kind: "action",
@@ -1463,15 +1688,48 @@ function openIconMenu(event: MouseEvent, icon: DesktopIcon): void {
   openMenu(event, { key: "workbench.desktop.title" }, entries, { tone: "desktop" });
 }
 
+/**
+ * The menu a choice of several offers: open all of them, and take away the shortcuts among them.
+ *
+ * The removal row carries the count of *shortcuts* rather than the count of the choice, and it is
+ * absent when that count is zero — a choice of system doors has nothing to remove, and the single
+ * door's menu says the same thing by offering no removal at all. A mixed choice removes the
+ * shortcuts and leaves the doors standing, which is the one behaviour a batch verb can have here
+ * that does not quietly mean "hide".
+ */
+function openBatchMenu(event: MouseEvent): void {
+  const removable = removableSelection.value.length;
+  const entries: MenuEntry[] = [
+    {
+      kind: "action",
+      id: "selection-open",
+      labelKey: "workbench.desktop.menu.openMany",
+      params: { count: String(selectedIds.value.length) },
+      icon: ExternalLink,
+      run: openSelected,
+    },
+  ];
+  if (removable > 0) {
+    entries.push({
+      kind: "action",
+      id: "selection-remove",
+      labelKey: "workbench.desktop.menu.removeMany",
+      params: { count: String(removable) },
+      icon: X,
+      danger: true,
+      run: removeSelected,
+    });
+  }
+  openMenu(event, { key: "workbench.desktop.title" }, entries, { tone: "desktop" });
+}
+
 function removeIcon(icon: DesktopIcon): void {
   if (icon.shortcutId === undefined) {
     return;
   }
   shortcuts.value = removeShortcut(shortcuts.value, icon.shortcutId);
   persistShortcuts();
-  if (selectedId.value === icon.id) {
-    selectedId.value = null;
-  }
+  selectedIds.value = selectedIds.value.filter((id) => id !== icon.id);
 }
 
 // -- adding a shortcut -------------------------------------------------------
@@ -1812,17 +2070,19 @@ function hostInBrowser(): void {
     <div
       ref="workArea"
       class="relative z-0 min-h-0 flex-1 overflow-hidden"
-      @click="clearSelection()"
+      @pointerdown="onDeskPointerDown"
+      @click="onDeskClick"
       @contextmenu="openDesktopMenu"
       @dragover.prevent="dragOverDesk($event)"
       @dragleave="dragLeftDesk($event)"
       @drop.prevent="dropOnDesk($event)"
     >
       <!--
-        The desktop: the icons from the top left, and nothing else on it. A click on the wallpaper
-        clears the selection, because on a desktop that is what clicking nowhere means; an icon
-        stops the click on its way up. A drop on the wallpaper is where a dragged icon goes when it
-        is not dropped onto another one: the end of the grid.
+        The desktop: the icons from the top left, and nothing else on it. A press on the wallpaper
+        starts a rectangle, or — when it turns out to be a click that went nowhere — means "none of
+        these" and clears the selection; an icon stops the press on its way up. A drop on the
+        wallpaper is where a dragged icon goes when it is not dropped onto another one: the end of
+        the grid.
       -->
       <!--
         The icons' container reserves the widgets' column when widgets are on the desk: a door that
@@ -1835,6 +2095,7 @@ function hostInBrowser(): void {
         :class="connected && widgetIds.length > 0 ? 'pr-[14.5rem]' : undefined"
       >
         <div
+          ref="iconsGrid"
           class="grid content-start justify-start gap-1 p-2"
           :class="
             iconDensity === 'compact' ? 'grid-cols-[repeat(auto-fill,4.5rem)]' : 'grid-cols-[repeat(auto-fill,5.5rem)]'
@@ -1847,14 +2108,15 @@ function hostInBrowser(): void {
             type="button"
             data-workbench-icon
             :data-icon-id="icon.id"
+            :data-selected="selectedSet.has(icon.id) ? 'true' : undefined"
             draggable="true"
             class="flex h-[5.25rem] w-[5.25rem] flex-col items-center justify-start gap-1.5 rounded-lg px-1 py-2 text-center transition duration-150 active:scale-[0.96]"
             :class="[
               onPicture
-                ? selectedId === icon.id
+                ? selectedSet.has(icon.id)
                   ? 'bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_20%,transparent)] text-[var(--workbench-on-wallpaper)]'
                   : 'text-[color-mix(in_srgb,var(--workbench-on-wallpaper)_95%,transparent)] hover:bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_10%,transparent)]'
-                : selectedId === icon.id
+                : selectedSet.has(icon.id)
                   ? 'bg-[var(--semi-color-primary-light-default)] text-foreground'
                   : 'text-foreground hover:bg-[var(--workbench-wash-hover)]',
               dragOverId === icon.id
@@ -1863,7 +2125,7 @@ function hostInBrowser(): void {
                   : 'ring-2 ring-[color-mix(in_srgb,var(--semi-color-primary)_60%,transparent)]'
                 : undefined,
             ]"
-            @click.stop="select(icon)"
+            @click.stop="select(icon, $event.ctrlKey || $event.metaKey)"
             @dblclick.stop="openIcon(icon)"
             @keydown.enter.prevent="openIcon(icon)"
             @contextmenu.stop="openIconMenu($event, icon)"
@@ -1891,6 +2153,21 @@ function hostInBrowser(): void {
           </button>
         </div>
       </div>
+
+      <!--
+        The rectangle being dragged across the wallpaper: a drawing, never a surface. It is a
+        sibling of the scroller rather than a child, so it does not travel with the icons' scroll —
+        the pointer's own coordinates are what it is drawn in, and the two would disagree the moment
+        the desk scrolled under a held pointer. `pointer-events-none` is the whole point (the
+        wrapper lesson): a rectangle that could catch a press would eat the desk it is drawn over.
+      -->
+      <div
+        v-if="marquee !== null"
+        data-workbench-marquee
+        aria-hidden="true"
+        class="pointer-events-none absolute z-20 rounded-sm border border-[color-mix(in_srgb,var(--workbench-on-picture)_60%,transparent)] bg-[color-mix(in_srgb,var(--workbench-accent)_15%,transparent)]"
+        :style="marqueeStyle"
+      ></div>
 
       <!--
         The widgets column, on the desk's right edge: the machine's vitals, each card a button into

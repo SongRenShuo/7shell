@@ -126,6 +126,8 @@
       "menu": {
         "open": "打开",
         "remove": "移除",
+        "openMany": "打开 {count} 个项目",
+        "removeMany": "移除 {count} 个快捷方式",
         "properties": "属性",
         "refresh": "刷新",
         "newShortcut": "新建快捷方式",

@@ -748,6 +748,247 @@ describe("the workbench desktop", () => {
     ).not.toBeNull();
   });
 
+  /*
+   * Choosing more than one icon. The geometry's own suite (`lib/workbench/iconMarquee.spec.ts`)
+   * says what a rectangle covers; what is only visible here is the wiring — that a press on the
+   * wallpaper measures the icons as they are drawn, that letting go keeps the choice, that a plain
+   * click still means "none of these", and that Ctrl adds rather than replaces.
+   */
+  describe("choosing several icons", () => {
+    /** Gives every icon a cell of its own, since jsdom lays nothing out. 84px cells, 4px gutters. */
+    function layTheGridOut(): void {
+      icons().forEach((element, index) => {
+        const column = index % 3;
+        const row = Math.floor(index / 3);
+        element.getBoundingClientRect = () =>
+          ({
+            left: 8 + column * 88,
+            top: 8 + row * 88,
+            width: 84,
+            height: 84,
+            right: 8 + column * 88 + 84,
+            bottom: 8 + row * 88 + 84,
+            x: 8 + column * 88,
+            y: 8 + row * 88,
+            toJSON: () => ({}),
+          }) as DOMRect;
+      });
+    }
+
+    function press(
+      type: "pointerdown" | "pointermove" | "pointerup",
+      at: { x: number; y: number },
+      ctrl = false,
+    ): void {
+      const target =
+        type === "pointerdown" ? (host.querySelector<HTMLElement>("[data-workbench-desktop]") as HTMLElement) : window;
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: at.x,
+          clientY: at.y,
+          ctrlKey: ctrl,
+          button: 0,
+        }),
+      );
+    }
+
+    /** The icons drawn as chosen, in grid order. */
+    function chosen(): string[] {
+      return icons()
+        .filter((entry) => entry.dataset.selected === "true")
+        .map((entry) => entry.textContent?.trim() ?? "");
+    }
+
+    afterEach(() => {
+      takeTheDeskBack();
+    });
+
+    it("takes every icon a rectangle dragged over the wallpaper covers", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      press("pointerdown", { x: 2, y: 2 });
+      press("pointermove", { x: 100, y: 90 });
+      await nextTick();
+      expect(host.querySelector("[data-workbench-marquee]"), "the rectangle is drawn while it lasts").not.toBeNull();
+      press("pointerup", { x: 100, y: 90 });
+      await nextTick();
+
+      expect(host.querySelector("[data-workbench-marquee]"), "and goes when the hand lets go").toBeNull();
+      expect(chosen(), "the two cells the rectangle covered, in the grid's order").toEqual(["Home", "Terminal"]);
+    });
+
+    it("keeps the rectangle a drawing rather than a surface", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      press("pointerdown", { x: 2, y: 2 });
+      press("pointermove", { x: 100, y: 100 });
+      await nextTick();
+
+      const box = host.querySelector("[data-workbench-marquee]");
+      expect(box?.className, "a rectangle that caught a press would eat the desk under it").toContain(
+        "pointer-events-none",
+      );
+    });
+
+    it("leaves the choice standing for the click that ends a rectangle", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      press("pointerdown", { x: 2, y: 2 });
+      press("pointermove", { x: 100, y: 90 });
+      press("pointerup", { x: 100, y: 90 });
+      // Browsers follow a pointerup with a click; a rectangle's click must not mean "none of these".
+      fire(host.querySelector<HTMLElement>("[data-workbench-desktop]") as HTMLElement, "click");
+      await nextTick();
+
+      expect(chosen(), "the drag's choice survives its own click").toEqual(["Home", "Terminal"]);
+    });
+
+    it("clears the choice on a click that went nowhere", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      expect(chosen()).toEqual(["Home"]);
+
+      press("pointerdown", { x: 600, y: 500 });
+      press("pointerup", { x: 600, y: 500 });
+      fire(host.querySelector<HTMLElement>("[data-workbench-desktop]") as HTMLElement, "click");
+      await nextTick();
+
+      expect(chosen(), "on a desktop, clicking nowhere means none of these").toEqual([]);
+    });
+
+    it("adds with Ctrl and takes an icon back out with a second Ctrl-click", async () => {
+      await render();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      iconByLabel("Terminal").dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
+      );
+      await nextTick();
+      expect(chosen(), "Ctrl-click adds rather than replacing").toEqual(["Home", "Terminal"]);
+
+      iconByLabel("Home").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+      await nextTick();
+      expect(chosen(), "and a second Ctrl-click on a chosen icon takes it back out").toEqual(["Terminal"]);
+    });
+
+    it("adds the rectangle's catch to a choice already made when Ctrl was held", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      fire(iconByLabel("Trash"), "click");
+      await nextTick();
+
+      press("pointerdown", { x: 2, y: 2 }, true);
+      press("pointermove", { x: 100, y: 90 }, true);
+      press("pointerup", { x: 100, y: 90 }, true);
+      await nextTick();
+
+      expect(chosen(), "the click's choice plus the rectangle's, in the grid's order").toEqual([
+        "Home",
+        "Terminal",
+        "Trash",
+      ]);
+    });
+
+    it("opens every chosen icon from the batch menu", async () => {
+      filesOpenMock.mockResolvedValue({
+        kind: "opened",
+        handle: "f1",
+        sessionId: desk.id,
+        listing: { path: "/root", entries: [] },
+        packed: true,
+      });
+      sessionOpenMock.mockResolvedValue({
+        kind: "opened",
+        handle: "t1",
+        sessionId: desk.id,
+        tunnels: [],
+        tunnelFailures: [],
+      });
+      await render();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      iconByLabel("Terminal").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      await nextTick();
+
+      fire(iconByLabel("Terminal"), "contextmenu");
+      await nextTick();
+      expect(
+        lastMenu().entries.value.flatMap((entry) => (entry.kind === "action" ? [entry.id] : [])),
+        "a choice of several offers the batch verbs, not one icon's — and two doors leave nothing to remove",
+      ).toEqual(["selection-open"]);
+
+      await runMenuEntry(lastMenu(), "selection-open");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+
+      const entries = taskbarEntries().map((entry) => entry.dataset.entryId ?? "");
+      expect(
+        entries.some((id) => id.startsWith("files:")),
+        "the Home door opened",
+      ).toBe(true);
+      expect(
+        entries.some((id) => id.startsWith("terminal:")),
+        "and the Terminal door opened",
+      ).toBe(true);
+    });
+
+    it("removes only the shortcuts in a choice, and leaves the doors standing", async () => {
+      writeDesktopShortcuts({ [desk.id]: [{ id: "s1", path: "/srv/one" }] });
+      await render();
+
+      fire(iconByLabel("Trash"), "click");
+      await nextTick();
+      iconByLabel("one").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      await nextTick();
+
+      fire(iconByLabel("Trash"), "contextmenu");
+      await nextTick();
+      const removal = lastMenu().entries.value.find(
+        (entry) => entry.kind === "action" && entry.id === "selection-remove",
+      );
+      expect(removal?.kind === "action" ? removal.params?.count : undefined, "the count is of shortcuts").toBe("1");
+
+      await runMenuEntry(lastMenu(), "selection-remove");
+      await nextTick();
+
+      expect(iconLabels(), "the shortcut is gone from the desk").not.toContain("one");
+      expect(iconLabels(), "and the door it was chosen beside is still there").toContain("Trash");
+      expect(readDesktopShortcuts()[desk.id] ?? [], "the shortcut left storage too").toEqual([]);
+    });
+
+    it("refuses to remove a choice of system doors, and says nothing about a verb it cannot run", async () => {
+      await render();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      iconByLabel("Trash").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      await nextTick();
+
+      fire(iconByLabel("Trash"), "contextmenu");
+      await nextTick();
+
+      const ids = lastMenu().entries.value.flatMap((entry) => (entry.kind === "action" ? [entry.id] : []));
+      expect(ids, "no door is somebody's to delete, so there is no removal to offer").toEqual(["selection-open"]);
+      expect(iconLabels(), "and nothing was taken off the desk").toContain("Home");
+    });
+  });
+
   it("offers what the desktop can do from its own right-click, and refresh rereads storage", async () => {
     writeDesktopShortcuts({ [desk.id]: [{ id: "s1", path: "/srv/a" }] });
     await render();
