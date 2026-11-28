@@ -410,6 +410,28 @@ Two consequences worth knowing:
 
 The layout is a preference (`tree` or `list`), because a narrow window wants the listing alone.
 
+### Deleting, and where it lands
+
+`filesDeleteMode` is a setting with two answers, and the delete path reads it — a setting the delete
+path ignored would be a setting that lied about what a press does.
+
+| Mode | An SFTP browser | Every other backend |
+|---|---|---|
+| `trash` (the default) | rename into the machine's freedesktop trash, with a `.trashinfo` sidecar | delete where it stands |
+| `direct` | delete where it stands | delete where it stands |
+
+Which of the two a browser can offer is a fact about the **door the browser came through**, not about
+the answer it gave: `packed` alone does not identify an SFTP channel, because a container's file
+listing answers `packed: true` as well. The store therefore records the door when a browser opens
+(`open()` for SFTP, `openContainer()` and `openPod()` for the others) and `removeMany` asks that
+record. A WebDAV folder and a container have no home directory on the far side and no rename that
+reports what it refused, so the trash is not a fallback they can be given.
+
+A move is reversible, so it is `Caution` on the policy matrix and runs by default; each path is
+answered on its own, and a path that could not be moved is reported by name rather than quietly
+turned into a delete. An entry whose sidecar cannot be paired is listed and deletable but not
+restorable — putting it back would be a guess that writes somewhere.
+
 ## Terminal events
 
 The core hands bytes to the shell, which turns them into two window events. The payloads are the

@@ -272,7 +272,6 @@
       "removing": "正在删除…",
       "renaming": "重命名中…",
       "pulling": "正在拉取…",
-      "pushing": "正在推送…",
       "pruning": "正在清理…"
     },
     "healthCheck": {
