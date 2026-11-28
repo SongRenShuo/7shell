@@ -68,6 +68,7 @@
     "copied": "Copied",
     "copyFailed": "The clipboard could not be written to.",
     "pasteEmpty": "The clipboard holds no text.",
-    "downloadFolder": "Download the folder"
+    "downloadFolder": "Download the folder",
+    "openTerminalHere": "Open a terminal here"
   }
 }

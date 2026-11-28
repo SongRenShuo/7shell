@@ -24,19 +24,37 @@ vi.mock("@/lib/backend/tauri", () => ({
   transfersOpen: vi.fn(async () => []),
   settingsGet: vi.fn(),
   settingsSet: vi.fn(async () => {}),
+  // The prompt the panel opens, and the shell it might have to dial first.
+  commandSend: vi.fn(async () => ({ kind: "sent", report: { sent: [], failures: [] } })),
+  commandHistory: vi.fn(async () => []),
+  commandRemember: vi.fn(async () => {}),
+  snippetsOpen: vi.fn(async () => []),
+  sessionOpen: vi.fn(),
+  sessionSystem: vi.fn(async () => ({ name: null, kernel: null, distro: null, distroLike: [] })),
+  terminalClose: vi.fn(),
+  tunnelsOpen: vi.fn(async () => []),
 }));
 
 import FileBrowser from "@/components/files/FileBrowser.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { useToast } from "@/composables/useToast";
 import { i18n } from "@/i18n";
-import { filesCreateFile, filesDownload, filesList, filesRename, settingsSet } from "@/lib/backend/tauri";
+import {
+  commandSend,
+  filesCreateFile,
+  filesDownload,
+  filesList,
+  filesRename,
+  sessionOpen,
+  settingsSet,
+} from "@/lib/backend/tauri";
 import { ShellError } from "@/lib/backend/errors";
 import type { MenuAction, MenuEntry } from "@/lib/menu/types";
 import { useAppStore } from "@/stores/app";
 import { useFilesStore } from "@/stores/files";
 import { usePreferencesStore } from "@/stores/preferences";
-import type { SftpEntry } from "@/types/session";
+import { type TerminalTab, useTerminalsStore } from "@/stores/terminals";
+import type { Session, SftpEntry } from "@/types/session";
 
 const HANDLE = "f1";
 
@@ -1805,5 +1823,127 @@ describe("the selection in the footer", () => {
     await nextTick();
 
     expect(confirmDialog().textContent).toContain("Delete these 2 items?");
+  });
+});
+
+/**
+ * A prompt in the directory being looked at, from the directory's own menu.
+ *
+ * The toolbar has had this action since the panel was built, and it only ever spoke to a terminal
+ * that was already open. The menu entry is the same intention reached from the pointer, and it is
+ * the one that can also open the shell: a browser opened on its own — from the file manager's entry,
+ * or as a tab of its own — has no terminal behind it at all, and asking for a prompt there used to
+ * be a button that did nothing.
+ */
+describe("opening a terminal here", () => {
+  /** A saved session, which is what `openTerminalTab` needs to dial. */
+  const session: Session = {
+    id: "session-1",
+    name: "web",
+    protocol: "ssh",
+    host: "example.test",
+    port: 22,
+    user: "root",
+    auth: { method: "password", hasSecret: true },
+    terminal: {
+      terminalType: "xterm-256color",
+      keepaliveSeconds: 0,
+      encoding: "utf-8",
+      backspace: "del",
+      forwardAgent: false,
+      record: false,
+    },
+    updatedAt: 0,
+  };
+
+  /** The tab that draws this browser, which is what the panel finds its session through. */
+  function drawTheBrowserAsATab(): TerminalTab {
+    const tab: TerminalTab = {
+      kind: "terminal",
+      id: "tab-1",
+      session,
+      handle: "t1",
+      status: "open",
+      failure: null,
+      panel: { handle: HANDLE, status: "open", failure: null },
+    };
+    useTerminalsStore().tabs.push(tab);
+    return tab;
+  }
+
+  it("offers the entry in the directory's menu", async () => {
+    await render(unsorted);
+    drawTheBrowserAsATab();
+
+    const entries = await rightClickArea();
+
+    expect(ids(entries)).toContain("open-terminal");
+    expect(pick(entries, "open-terminal").labelKey).toBe("menu.openTerminalHere");
+  });
+
+  it("leaves the entry out where the backend has no shell to open", async () => {
+    // WebDAV is a folder and nothing more: there is no prompt behind it to stand in this directory.
+    await render(unsorted, { protocol: "webdav" });
+
+    const entries = await rightClickArea();
+
+    expect(ids(entries)).toContain("refresh");
+    expect(ids(entries)).not.toContain("open-terminal");
+  });
+
+  it("takes the terminal that is already open to this directory", async () => {
+    await render(unsorted);
+    drawTheBrowserAsATab();
+    vi.mocked(commandSend).mockClear();
+
+    const entries = await rightClickArea();
+    await pick(entries, "open-terminal").run();
+
+    await vi.waitFor(() =>
+      expect(vi.mocked(commandSend)).toHaveBeenCalledWith(
+        { kind: "terminals", handles: ["t1"] },
+        "cd -- '/home/user'",
+        true,
+        false,
+      ),
+    );
+    expect(vi.mocked(sessionOpen), "no second shell was dialled for a session that had one").not.toHaveBeenCalled();
+  });
+
+  it("opens a shell for a session that has none, and puts it in this directory", async () => {
+    // The browser is drawn on its own, with no terminal behind it: the case the entry exists for.
+    await render(unsorted);
+    useTerminalsStore().tabs.push({
+      kind: "files",
+      id: "tab-files",
+      session,
+      handle: HANDLE,
+      status: "open",
+      failure: null,
+      packed: true,
+    });
+    vi.mocked(sessionOpen).mockResolvedValue({
+      kind: "opened",
+      handle: "t-new",
+      sessionId: session.id,
+      tunnels: [],
+      tunnelFailures: [],
+    });
+    vi.mocked(commandSend).mockClear();
+
+    const entries = await rightClickArea();
+    await pick(entries, "open-terminal").run();
+
+    await vi.waitFor(() => expect(vi.mocked(sessionOpen)).toHaveBeenCalledWith(session.id));
+    await vi.waitFor(() =>
+      expect(vi.mocked(commandSend)).toHaveBeenCalledWith(
+        { kind: "terminals", handles: ["t-new"] },
+        "cd -- '/home/user'",
+        true,
+        false,
+      ),
+    );
+    // And the tab is in the strip, which is where a shell somebody asked for belongs.
+    expect(useTerminalsStore().tabs.some((tab) => tab.kind === "terminal" && tab.handle === "t-new")).toBe(true);
   });
 });

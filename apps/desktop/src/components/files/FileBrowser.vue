@@ -118,10 +118,11 @@ import { useAppStore } from "@/stores/app";
 import { useCommandsStore } from "@/stores/commands";
 import { useFilesStore } from "@/stores/files";
 import { usePreferencesStore } from "@/stores/preferences";
-import { type TerminalTab, useTerminalsStore } from "@/stores/terminals";
+import { type TerminalTab, sessionOf, useTerminalsStore } from "@/stores/terminals";
 import type { Protocol } from "@/types/generated/protocols";
+import { protocolSupports } from "@/types/generated/protocols";
 import type { TerminalPanelPlacement } from "@/types/app";
-import type { SftpEntry } from "@/types/session";
+import type { Session, SftpEntry } from "@/types/session";
 
 const props = withDefaults(
   defineProps<{
@@ -262,6 +263,38 @@ const showTree = computed(() => treeAvailable.value && preferences.filesTreeVisi
 const view = ref<ListingView>("list");
 const iconsView = computed(() => view.value === "icons");
 
+/**
+ * The session this browser belongs to, found through the tab that is drawing it.
+ *
+ * A browser is drawn either as a tab of its own or inside a terminal's panel, and in both shapes
+ * the tab is what carries the session. It is not the browser's own `sessionId`: a container's or a
+ * pod's browser is a pseudo-session the tab invents, and there is no shell behind that name to
+ * open anything in.
+ */
+const hostSession = computed(() => {
+  const tab = terminals.tabs.find((entry) => {
+    if (entry.kind === "files") {
+      return entry.handle === props.handle;
+    }
+    if (entry.kind === "terminal") {
+      return entry.panel?.handle === props.handle;
+    }
+    return false;
+  });
+  return tab ? sessionOf(tab) : null;
+});
+
+/** Whether a shell could be opened for this browser at all: a WebDAV or FTP folder has none. */
+const terminalSession = computed(() => {
+  const session = hostSession.value;
+  return session !== null && protocolSupports(session.protocol, "shell") ? session : null;
+});
+
+/** Whether the host behind this browser is known to speak Windows, where a POSIX `cd` is not it. */
+function speaksWindows(session: Session): boolean {
+  return terminals.systemOf(session)?.kernel === "Windows";
+}
+
 /** The terminal of this browser's session, preferring the one on screen when several are open. */
 const locateHandle = computed<string | null>(() => {
   const sessionId = files.browser(props.handle)?.sessionId;
@@ -281,12 +314,27 @@ const locateHandle = computed<string | null>(() => {
   }
   // The file manager can be reached over SFTP to a Windows shell, where a POSIX `cd` is not the
   // way to change directory. There is no terminal answer that is better than leaving it disabled.
-  return terminals.systemOf(chosen.session)?.kernel === "Windows" ? null : chosen.handle;
+  return speaksWindows(chosen.session) ? null : chosen.handle;
+});
+
+/**
+ * Whether "open a terminal here" can do anything: there is a shell to open, and it is not known to
+ * be a Windows one. A host that has not said what it is yet counts as usable — the first terminal
+ * this opens is what will make it say.
+ */
+const canOpenTerminalHere = computed(() => {
+  const session = terminalSession.value;
+  return session !== null && !speaksWindows(session);
 });
 
 /** Quotes a remote path for the POSIX shell the terminal is running. */
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Takes one shell to the directory on screen. */
+async function sendHere(handle: string, path: string): Promise<void> {
+  await commands.sendLineTo(handle, `cd -- ${shellQuote(path)}`);
 }
 
 async function locateTerminal(): Promise<void> {
@@ -295,7 +343,51 @@ async function locateTerminal(): Promise<void> {
   if (handle === null || !path) {
     return;
   }
-  await commands.sendLineTo(handle, `cd -- ${shellQuote(path)}`);
+  await sendHere(handle, path);
+}
+
+/**
+ * "Open a terminal here": the toolbar's locate when a shell exists, and a new shell when it does not.
+ *
+ * The two are one gesture because they are one intention — "I want a prompt in this directory".
+ * Reusing the shell already open on the session is what the toolbar has always done, and it is
+ * what somebody with a terminal beside the panel expects; a session with no terminal at all (a
+ * browser opened on its own, or one opened from the file manager's entry) gets one, and it is put
+ * in this directory rather than in the home the shell starts in.
+ *
+ * The new tab is the store's ordinary `openTerminalTab`, which is the same door the workbench's
+ * terminal entry uses. Nothing here decides where the tab is drawn: that is the store's, and this
+ * channel only asks for a shell.
+ */
+async function openTerminalHere(): Promise<void> {
+  const path = files.browser(props.handle)?.path;
+  if (!path) {
+    return;
+  }
+
+  const open = locateHandle.value;
+  if (open !== null) {
+    await sendHere(open, path);
+    return;
+  }
+
+  const session = terminalSession.value;
+  if (session === null || speaksWindows(session)) {
+    return;
+  }
+
+  // `openTerminalTab` answers the new *tab's* id, not the shell's handle: the handle is what the
+  // command is sent to, so the tab is looked up again rather than guessed at.
+  const tabId = await terminals.openTerminalTab(session);
+  if (tabId === null) {
+    return;
+  }
+  const opened = terminals.tabs.find((entry): entry is TerminalTab => entry.kind === "terminal" && entry.id === tabId);
+  const handle = opened?.handle ?? null;
+  if (handle === null) {
+    return;
+  }
+  await sendHere(handle, path);
 }
 
 /**
@@ -1899,6 +1991,7 @@ function openAreaMenu(event: MouseEvent): void {
         paste: () => void pasteClipboard(),
         refresh: () => void files.navigate(props.handle, current.path),
         togglePacked: () => void preferences.setPackedTransfer(!preferences.packedTransfer),
+        openTerminal: canOpenTerminalHere.value ? () => void openTerminalHere() : undefined,
       },
     ),
   );
