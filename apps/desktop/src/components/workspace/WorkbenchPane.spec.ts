@@ -634,6 +634,48 @@ describe("the workbench desktop", () => {
     expect(source, "no literal colour is left in the pane").not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 
+  /*
+   * The five-phase leftover: a light theme over a wallpaper left the door labels dimmer than they
+   * needed to be. The fix has two halves and both are asserted here, because either alone would
+   * look like it worked: the text goes to full white, and on a picture it stands on a plate whose
+   * alpha is the measured one — `iconContrast.spec.ts` recomputes the ratio against pure white from
+   * that number.
+   */
+  it("draws a door label in full white, on the measured plate, and only on a picture", async () => {
+    const source = readFileSync(resolve("apps/desktop/src/components/workspace/WorkbenchPane.vue"), "utf8");
+    expect(source, "the label is the wallpaper token at full strength").toContain(
+      "text-[var(--workbench-on-wallpaper)]",
+    );
+    expect(source, "and the 95% it replaced is gone").not.toContain("var(--workbench-on-wallpaper)_95%");
+    expect(source, "the plate is the measured constant, not a number typed here").toContain("LABEL_PLATE_BACKGROUND");
+    // The plate is a picture's answer and nothing else: the binding must stay conditional, because a
+    // dark pill behind a theme's own foreground on the theme's own surface is a second mistake.
+    expect(source, "the plate is bound only while the desk is drawn on a picture").toMatch(
+      /:style="onPicture \? \{ background: LABEL_PLATE_BACKGROUND \} : undefined"/,
+    );
+
+    // The two desks, and the marker the binding reads. jsdom drops a `color-mix` value from an
+    // inline style outright, so the colour itself is asserted at the source above and the state it
+    // hangs on here: a desk on a picture is marked, a desk on the surface is not.
+    await render(deskWithWallpaper);
+    expect(
+      host.firstElementChild?.getAttribute("data-workbench-on-picture"),
+      "a desk on a picture is marked, which is what turns the plate on",
+    ).toBe("");
+    expect(
+      [...iconByLabel("Home").querySelectorAll("span")].some((span) => span.textContent?.trim() === "Home"),
+      "the label is still its own element, so the plate has something to sit behind",
+    ).toBe(true);
+
+    app?.unmount();
+    host.remove();
+    await render(desk);
+    expect(
+      host.firstElementChild?.getAttribute("data-workbench-on-picture"),
+      "and a desk on the surface is not marked, so no plate is drawn",
+    ).toBeNull();
+  });
+
   it("derives the desktop's accent from the Semi brand, one way only", () => {
     // The one-way rule the Semi layer is built on (开发计划 §七.2): `--workbench-*` names
     // `var(--semi-*)` and never restates a colour. The accent is the probe — its declaration must

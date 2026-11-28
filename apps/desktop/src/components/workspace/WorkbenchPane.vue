@@ -81,6 +81,7 @@ import { usePreferencesStore } from "@/stores/preferences";
 import type { NoticeSourceKey } from "@/components/workspace/WorkbenchNotices.vue";
 import { WORKBENCH_DOORS, workbenchIconOf, workbenchToneOf } from "@/lib/workbench/desktopApps";
 import { DESKTOP_SHORTCUTS, desktopShortcutLabels, isDesktopShortcut } from "@/lib/workbench/desktopShortcuts";
+import { LABEL_PLATE_BACKGROUND } from "@/lib/workbench/iconContrast";
 import { clearIconOrder, moveIcon, normalizeIconOrder, readIconOrder, writeIconOrder } from "@/lib/workbench/iconOrder";
 import { readHiddenDoors, writeHiddenDoors } from "@/lib/workbench/hiddenDoors";
 import {
@@ -2205,7 +2206,7 @@ function hostInBrowser(): void {
               onPicture
                 ? selectedSet.has(icon.id)
                   ? 'bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_20%,transparent)] text-[var(--workbench-on-wallpaper)]'
-                  : 'text-[color-mix(in_srgb,var(--workbench-on-wallpaper)_95%,transparent)] hover:bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_10%,transparent)]'
+                  : 'text-[var(--workbench-on-wallpaper)] hover:bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_10%,transparent)]'
                 : selectedSet.has(icon.id)
                   ? 'bg-[var(--semi-color-primary-light-default)] text-foreground'
                   : 'text-foreground hover:bg-[var(--workbench-wash-hover)]',
@@ -2235,9 +2236,18 @@ function hostInBrowser(): void {
             >
               <component :is="icon.icon" :size="22" :stroke-width="1.8" />
             </span>
+            <!--
+              The label, and on a picture the plate under it. The plate is the five-phase gap closed:
+              white text on a white photograph measures 1.00:1 at any opacity, so opacity was never
+              the problem — the backdrop was. The alpha is `LABEL_PLATE_ALPHA`, the smallest that
+              clears WCAG AA against pure white (see `lib/workbench/iconContrast`), and the text
+              itself is full white rather than the 95% it was: the two changes answer the same
+              report from the two directions it had.
+            -->
             <span
-              class="w-full truncate text-[13px] leading-tight"
+              class="w-full truncate rounded-[4px] px-1 text-[13px] leading-tight"
               :class="onPicture ? '[text-shadow:var(--wb-shadow-text-picture)]' : undefined"
+              :style="onPicture ? { background: LABEL_PLATE_BACKGROUND } : undefined"
               >{{ icon.label }}</span
             >
           </button>
