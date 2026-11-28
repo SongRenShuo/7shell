@@ -718,6 +718,85 @@ describe("the workbench desktop", () => {
     expect(host.querySelector("[data-workbench-window]"), "the terminal is drawn in a window").not.toBeNull();
   });
 
+  it("puts a second terminal in the same window as a second tab, not a second window", async () => {
+    sessionOpenMock
+      .mockResolvedValueOnce({ kind: "opened", handle: "t1", sessionId: desk.id, tunnels: [], tunnelFailures: [] })
+      .mockResolvedValueOnce({ kind: "opened", handle: "t2", sessionId: desk.id, tunnels: [], tunnelFailures: [] });
+
+    const terminals = useTerminalsStore();
+    await render();
+
+    /** Two opens deep: the double-click, then the strip the frame draws once it has a shell. */
+    async function openAndSettle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("Terminal"), "dblclick");
+    await openAndSettle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "the first shell has a window").toHaveLength(1);
+
+    fire(iconByLabel("Terminal"), "dblclick");
+    await openAndSettle();
+
+    expect(
+      terminals.tabs.filter((entry) => entry.kind === "terminal"),
+      "two shells are open",
+    ).toHaveLength(2);
+    const windows = host.querySelectorAll("[data-workbench-window]");
+    expect(windows, "but they live in one window").toHaveLength(1);
+    expect(sessionOpenMock, "the second ask did open a connection of its own").toHaveBeenCalledTimes(2);
+    // The strip the frame drew carries both, which is what makes the second one a tab.
+    const rows = windows[0]?.querySelectorAll("[data-terminal-tab]") ?? [];
+    expect(rows.length, "one row per shell").toBe(2);
+  });
+
+  it("closes one shell's tab without closing the window, and the window with the last one", async () => {
+    sessionOpenMock
+      .mockResolvedValueOnce({ kind: "opened", handle: "t1", sessionId: desk.id, tunnels: [], tunnelFailures: [] })
+      .mockResolvedValueOnce({ kind: "opened", handle: "t2", sessionId: desk.id, tunnels: [], tunnelFailures: [] });
+
+    const terminals = useTerminalsStore();
+    await render();
+
+    async function settle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("Terminal"), "dblclick");
+    await settle();
+    fire(iconByLabel("Terminal"), "dblclick");
+    await settle();
+    expect(terminals.tabs.filter((entry) => entry.kind === "terminal")).toHaveLength(2);
+
+    // One shell goes: the frame stays, with one row left.
+    const shells = terminals.tabs.filter((entry) => entry.kind === "terminal");
+    const first = shells[0];
+    const second = shells[1];
+    host.querySelector<HTMLElement>(`[data-terminal-tab-close="${first?.id ?? ""}"]`)?.click();
+    await settle();
+    expect(
+      terminals.tabs.filter((entry) => entry.kind === "terminal"),
+      "one shell is left",
+    ).toHaveLength(1);
+    expect(host.querySelectorAll("[data-workbench-window]"), "and the window is still there").toHaveLength(1);
+
+    // The last one goes: the frame folds away with it.
+    host.querySelector<HTMLElement>(`[data-terminal-tab-close="${second?.id ?? ""}"]`)?.click();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    await settle();
+    expect(
+      terminals.tabs.filter((entry) => entry.kind === "terminal"),
+      "no shell is left",
+    ).toHaveLength(0);
+    expect(host.querySelector("[data-workbench-window]"), "and neither is the window").toBeNull();
+  });
+
   it("opens the monitor's system page from both monitor doors, in a single window", async () => {
     await render();
 
