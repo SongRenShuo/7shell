@@ -8,7 +8,16 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { clearRecent, loadOrder, loadRecent, pushRecent, RECENT_LIMIT, saveOrder } from "@/lib/files/panelMemory";
+import {
+  clearRecent,
+  loadOrder,
+  loadRecent,
+  loadView,
+  pushRecent,
+  RECENT_LIMIT,
+  saveOrder,
+  saveView,
+} from "@/lib/files/panelMemory";
 
 const SESSION = "session-1";
 const OTHER = "session-2";
@@ -79,5 +88,43 @@ describe("the remembered order", () => {
     window.localStorage.setItem("files:order:session-1", "{not json");
 
     expect(loadOrder(SESSION)).toBeNull();
+  });
+});
+
+describe("the remembered view", () => {
+  it("answers the default for a session that never pressed the switch", () => {
+    expect(loadView(SESSION)).toBe("list");
+  });
+
+  it("round-trips the grid, and the list too", () => {
+    saveView(SESSION, "icons");
+    expect(loadView(SESSION)).toBe("icons");
+
+    saveView(SESSION, "list");
+    expect(loadView(SESSION)).toBe("list");
+  });
+
+  it("writes under its own key, beside the order rather than over it", () => {
+    saveOrder(SESSION, { column: "size", descending: true });
+    saveView(SESSION, "icons");
+
+    expect(window.localStorage.getItem("files:view:session-1")).toBe("icons");
+    expect(loadOrder(SESSION), "the order is not what the view wrote").toEqual({ column: "size", descending: true });
+  });
+
+  it("keeps one session's view out of another session's panel", () => {
+    saveView(SESSION, "icons");
+
+    expect(loadView(OTHER), "a view is this panel's, not the application's").toBe("list");
+  });
+
+  it("reads a word it does not know as the default rather than as a broken panel", () => {
+    window.localStorage.setItem("files:view:session-1", "covers");
+
+    expect(loadView(SESSION)).toBe("list");
+  });
+
+  it("answers the default a caller asked for where a store knows nothing", () => {
+    expect(loadView(SESSION, "icons")).toBe("icons");
   });
 });

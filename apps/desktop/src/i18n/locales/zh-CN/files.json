@@ -10,6 +10,10 @@
     "parentHint": "双击返回上一级目录",
     "locateTerminal": "在终端中定位当前目录",
     "moreActions": "更多文件操作",
+    "view": {
+      "icons": "以图标显示",
+      "list": "以列表显示"
+    },
     "columns": {
       "title": "自定义表头"
     },

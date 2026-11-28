@@ -1543,3 +1543,186 @@ describe("the parent-directory row", () => {
     );
   });
 });
+
+/**
+ * The two shapes the listing is drawn in.
+ *
+ * The icon view is the list read across rather than down, so what these cases check is that it is
+ * the same listing: the same rows, the same selection gestures, the same double-click and the same
+ * menu. The view is a memory of the session (`panelMemory`), which is what the last case is about —
+ * pressing the switch is what writes it, and the panel opens on what the session had chosen.
+ */
+describe("the icon view", () => {
+  /**
+   * Every case starts from a panel that has chosen nothing.
+   *
+   * The view is remembered per session in the same store the order uses (`localStorage`), and
+   * happy-dom carries that store between cases in one file — so a case that chose icons would hand
+   * the next one a panel that opened as a grid already.
+   */
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  /** The grid itself, which is only drawn while the panel is in that view. */
+  function grid(): HTMLElement | null {
+    return host.querySelector<HTMLElement>("[data-files-grid]");
+  }
+
+  /** The tiles of the grid, which is what its selection is made of. */
+  function tiles(): HTMLElement[] {
+    return [...(grid()?.querySelectorAll<HTMLElement>("li[data-path] > div") ?? [])];
+  }
+
+  /** Presses the toolbar's view switch, which is how a person changes it. */
+  async function pressViewSwitch(): Promise<void> {
+    host.querySelector<HTMLButtonElement>("[data-files-view]")?.click();
+    await nextTick();
+    await nextTick();
+  }
+
+  it("draws the rows as a grid of tiles when the switch is pressed", async () => {
+    await render(unsorted);
+    expect(grid(), "the panel opens as the list").toBeNull();
+
+    await pressViewSwitch();
+
+    expect(grid(), "and draws a grid once it is asked to").not.toBeNull();
+    // Every entry the listing has, on the grid: the view is the same rows in other boxes.
+    expect(tiles()).toHaveLength(unsorted.length);
+    expect(tiles().map((tile) => tile.parentElement?.dataset.path)).toEqual([
+      "/home/user/logs",
+      "/home/user/a.txt",
+      "/home/user/b.txt",
+      "/home/user/c.txt",
+    ]);
+  });
+
+  it("draws each tile's name on one line with the whole name on hover", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const name = tiles()[1]?.querySelector<HTMLElement>("[data-file-name]");
+    expect(name?.textContent?.trim()).toBe("a.txt");
+    expect(name?.className, "a long name is cut rather than wrapped").toContain("truncate");
+    expect(name?.getAttribute("title"), "and the whole name is one hover away").toBe("a.txt");
+  });
+
+  it("gives every tile a plate in the desktop's own tone family", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const plates = [...(grid()?.querySelectorAll<HTMLElement>("[data-file-tile]") ?? [])];
+    expect(plates.length).toBe(unsorted.length);
+    for (const plate of plates) {
+      // `/90` is the contract `desktopApps` states for a door's plate; a tile outside it reads as a
+      // different language from the desktop's icons.
+      expect(plate.className, "the plate is drawn at the desktop's opacity").toMatch(/\/(?:90)/);
+      expect(plate.querySelector("svg"), "and carries a glyph").not.toBeNull();
+    }
+  });
+
+  it("keeps the same selection gestures as the list", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const selected = (): number[] =>
+      tiles()
+        .map((tile, index) => (tile.getAttribute("aria-selected") === "true" ? index : -1))
+        .filter((index) => index >= 0);
+
+    tiles()[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await nextTick();
+    expect(selected()).toEqual([1]);
+
+    tiles()[3]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, ctrlKey: true }));
+    await nextTick();
+    expect(selected()).toEqual([1, 3]);
+
+    // Back to one tile, then a shift-click: the range is over the tiles as they are drawn.
+    tiles()[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await nextTick();
+    tiles()[3]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, shiftKey: true }));
+    await nextTick();
+    expect(selected(), "shift ranges over the tiles as they are drawn").toEqual([1, 2, 3]);
+  });
+
+  it("takes every tile on the modifier and A", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    await press("a", "ctrl");
+
+    const drawn = tiles().filter((tile) => tile.getAttribute("aria-selected") === "true");
+    expect(drawn).toHaveLength(unsorted.length);
+  });
+
+  it("opens a directory on a double click", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+    vi.mocked(filesList).mockClear();
+
+    tiles()[0]?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+
+    await vi.waitFor(() => expect(vi.mocked(filesList)).toHaveBeenCalledWith(HANDLE, "/home/user/logs"));
+  });
+
+  it("opens the row's own menu on a right click", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    tiles()[1]?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await nextTick();
+
+    const entries = useContextMenu().entries.value;
+    expect(ids(entries)).toContain("rename");
+    expect(ids(entries)).toContain("remove");
+  });
+
+  it("filters and searches the grid the same way it filters the list", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const field = host.querySelector<HTMLInputElement>("[data-search-input]");
+    if (field === null) {
+      throw new Error("the search field is not on the strip");
+    }
+    field.value = "txt";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(tiles().map((tile) => tile.parentElement?.dataset.path)).toEqual([
+      "/home/user/a.txt",
+      "/home/user/b.txt",
+      "/home/user/c.txt",
+    ]);
+  });
+
+  it("keeps the view this session chose, and opens on it next time", async () => {
+    window.localStorage.clear();
+    await render(unsorted);
+    await pressViewSwitch();
+
+    expect(window.localStorage.getItem("files:view:session-1")).toBe("icons");
+
+    // A second mount of the same session, which is what reopening the panel is.
+    app?.unmount();
+    host.remove();
+    host = document.body.appendChild(document.createElement("div"));
+    await render(unsorted);
+
+    expect(grid(), "the session's own view came back").not.toBeNull();
+  });
+
+  it("draws the list for a session that never chose", async () => {
+    window.localStorage.clear();
+    await render(unsorted);
+
+    expect(grid()).toBeNull();
+    expect(
+      window.localStorage.getItem("files:view:session-1"),
+      "an unasked-for default is not written down",
+    ).toBeNull();
+  });
+});

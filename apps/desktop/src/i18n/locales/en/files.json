@@ -10,6 +10,10 @@
     "parentHint": "Double-click to go up one directory",
     "locateTerminal": "Locate the terminal here",
     "moreActions": "More file actions",
+    "view": {
+      "icons": "Show icons",
+      "list": "Show as list"
+    },
     "columns": {
       "title": "Columns"
     },
