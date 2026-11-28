@@ -29,6 +29,22 @@ use crate::StagedFile;
 
 const TICK: Duration = Duration::from_millis(25);
 
+/// Whether a host may advance a terminal's ZMODEM detector, given whether the *other* host is
+/// already carrying that terminal.
+///
+/// One terminal has exactly one detector. The desktop's pump and this host see the same terminal
+/// output, so both would answer the same frame: the far side would get two replies to one frame,
+/// and two state machines would race one transfer. The desktop asks this before every feed and
+/// stands down while a browser tab is carrying terminals — the answer is the whole rule.
+///
+/// The window this cannot close is the tab that reloads: its `/events` socket drops for the moment
+/// it takes to reconnect, the count reads zero, and the desktop carries the terminal until the
+/// socket is back. A handshake that told the two hosts apart would outlive what it protects; the
+/// window is a reload's length and the far side's own retry outlasts it.
+pub fn should_feed(other_host_serving: bool) -> bool {
+    !other_host_serving
+}
+
 struct Session {
     detector: Detector,
     incoming: Option<Incoming>,
@@ -420,7 +436,59 @@ fn staging_root() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_name;
+    use sevenshell_term::zmodem::{Detector, DetectorEvent, FrameType, Header, HeaderCoding};
+
+    use super::{safe_name, should_feed};
+
+    /// A sender's greeting, the frame that opens a receive session and is always answered.
+    fn greeting() -> Vec<u8> {
+        Header::new(FrameType::RqInit, [0; 4]).encoded(HeaderCoding::Hex)
+    }
+
+    /// Runs one chunk through the same gate the desktop's pump consults before feeding, and answers
+    /// what the detector wrote back. The gate is the first thing the pump does, so a chunk the gate
+    /// refuses never reaches a detector at all.
+    fn replies_while_the_other_host_serves(other_host_serving: bool, chunk: &[u8]) -> Vec<u8> {
+        let mut detector = Detector::new();
+        if !should_feed(other_host_serving) {
+            return Vec::new();
+        }
+        let events = detector.feed(chunk).expect("a well-formed greeting is not an error");
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                DetectorEvent::Reply(bytes) => Some(bytes),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn a_host_that_yields_answers_nothing_while_the_other_one_carries_the_terminal() {
+        // The fixture is live: the same chunk, fed by a host that is not yielding, is answered. A
+        // refusal is therefore the gate's doing and not a chunk nothing would have reacted to.
+        assert!(
+            !replies_while_the_other_host_serves(false, &greeting()).is_empty(),
+            "the greeting must be answered when nobody else owns the terminal"
+        );
+
+        // The yielding host answers nothing, which is the whole point: one terminal, one detector,
+        // so the far side gets one reply to one frame.
+        assert!(
+            replies_while_the_other_host_serves(true, &greeting()).is_empty(),
+            "a yielding host must not answer a frame the other host is answering"
+        );
+    }
+
+    #[test]
+    fn only_one_host_may_carry_a_terminal() {
+        assert!(should_feed(false), "nothing else is serving, so this host detects");
+        assert!(
+            !should_feed(true),
+            "the other host is serving, so this one passes bytes through"
+        );
+    }
 
     #[test]
     fn a_received_name_cannot_choose_a_directory() {

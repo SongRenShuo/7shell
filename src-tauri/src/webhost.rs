@@ -45,6 +45,12 @@
 //! once for the second consumer, the unavoidable minimum for an event type that is not `Clone` and
 //! a channel with exactly one reader.
 //!
+//! The same counter decides which host owns a terminal's ZMODEM detector, and that is why it lives
+//! on [`WebHost`] rather than inside a run: one terminal has exactly one detector, so while a tab
+//! is connected the browser host's pump is the one feeding it and the desktop's pump stands down.
+//! [`WebHost::a_browser_is_served`] is the read the desktop's pump makes, on the counter's atomic
+//! rather than the lifecycle lock, because it is asked on every chunk of terminal output.
+//!
 //! Static assets (decision D9 of the phase-seven charter): release builds ship the built interface
 //! as Tauri bundle resources and serve [`packaged_resource_dir`]'s layout; development builds fall
 //! back to the repository's `apps/desktop/dist`. `SEVENSHELL_WEB_STATIC` overrides both — the same
@@ -230,10 +236,6 @@ pub fn packaged_resource_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
 /// What one run holds. Built at [`WebHost::start`]; nothing of it exists while the host is stopped.
 struct Running {
     server: WebServer,
-    /// The count the watcher below is watching; the same counter the served router counts with.
-    /// Read only through [`WebHost::browser_sessions`], whose caller is the tests today.
-    #[allow(dead_code)]
-    sessions: Arc<BrowserSessions>,
     /// The idle watcher. Aborted on stop, before the server: a watcher woken by a stop must not
     /// find a host to stop twice.
     watcher: JoinHandle<()>,
@@ -265,6 +267,12 @@ pub struct WebHost {
     idle_grace: Duration,
     /// The token of this application run, minted at the first start and kept afterwards.
     token: OnceLock<String>,
+    /// The browser-session counter of this application run, alive before the first start and after
+    /// every stop. One per run rather than one per start so the run can be asked whether a browser
+    /// is carrying terminals without taking the lifecycle lock: the count is an atomic, and the
+    /// terminal pump asks on every chunk of output. Zero whenever nothing is connected, which is
+    /// the truth both while stopped and while serving a tab that has not opened its socket yet.
+    sessions: Arc<BrowserSessions>,
     running: AsyncMutex<Option<Running>>,
 }
 
@@ -297,6 +305,7 @@ impl WebHost {
             preferred_port,
             idle_grace,
             token: OnceLock::new(),
+            sessions: Arc::new(BrowserSessions::new()),
             running: AsyncMutex::new(None),
         }
     }
@@ -316,17 +325,37 @@ impl WebHost {
         self.running.lock().await.is_some()
     }
 
-    /// The session counter the running host is watching. `None` while stopped.
+    /// Whether a browser tab is connected right now, and therefore whether this run's browser host
+    /// is the one carrying terminals.
+    ///
+    /// The terminal pump asks this on every chunk of output, so it must not take a lock: it reads
+    /// the counter's atomic. True means at least one `/events` socket is open, which is exactly the
+    /// condition under which the browser host's own pump is feeding its ZMODEM detectors — and the
+    /// desktop's pump must not feed a detector of its own beside it. See
+    /// [`sevenshell_web::should_feed`] for the rule itself and the reload window it leaves.
+    ///
+    /// The counter outlives every start and stop, so this answers without the lifecycle lock and
+    /// without creating anything: zero before the first start, zero again after a stop.
+    pub fn a_browser_is_served(&self) -> bool {
+        self.sessions.count() > 0
+    }
+
+    /// The run-wide counter, for the tests that need to be a browser without binding a listener.
+    ///
+    /// Production has no call for it: [`Self::a_browser_is_served`] is the read, and the count's
+    /// only writer is the library's session guard. Being a browser in a test is what this is.
+    #[cfg(test)]
+    pub(crate) fn session_counter_for_test(&self) -> Arc<BrowserSessions> {
+        Arc::clone(&self.sessions)
+    }
+
+    /// The session counter this run watches. `None` while stopped.
     ///
     /// The tests use it to be a browser; a diagnostic command could read it to say how many tabs
     /// are connected. Nobody but the host's own watch decides the lifecycle from it.
     #[allow(dead_code)]
     pub async fn browser_sessions(&self) -> Option<Arc<BrowserSessions>> {
-        self.running
-            .lock()
-            .await
-            .as_ref()
-            .map(|running| Arc::clone(&running.sessions))
+        self.running.lock().await.as_ref().map(|_| Arc::clone(&self.sessions))
     }
 
     /// The token of this application run, minted on first use.
@@ -392,7 +421,7 @@ impl WebHost {
             }
         });
 
-        let sessions = Arc::new(BrowserSessions::new());
+        let sessions = Arc::clone(&self.sessions);
         let server = sevenshell_web::serve(
             listener,
             ServeConfig {
@@ -412,7 +441,6 @@ impl WebHost {
         let watcher = self.spawn_idle_watcher(Arc::clone(&sessions));
         *running = Some(Running {
             server,
-            sessions,
             watcher,
             bridge,
             events_tx,

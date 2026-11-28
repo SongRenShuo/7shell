@@ -65,6 +65,12 @@ mod policy;
 mod sync;
 mod zmodem;
 
+/// Whether a host sharing a terminal with another host may advance its ZMODEM detector.
+///
+/// Exported because the desktop's pump asks the same question this crate's pump answers: one
+/// terminal has exactly one detector, and the rule for choosing it belongs in one place.
+pub use zmodem::should_feed;
+
 pub const HELP: &str = r#"Usage: sshell-web [OPTION]
 
 Serve the 7Shell interface on this machine and let the system browser open it.
