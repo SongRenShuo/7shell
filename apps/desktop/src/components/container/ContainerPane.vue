@@ -68,6 +68,11 @@ const view = ref<ContainerView>("overview");
 const imageFilter = ref<string | null>(null);
 /** Set when the overview's state counts were clicked. */
 const stateFilter = ref<string | null>(null);
+/**
+ * Set when a network's or a volume's drawer asked to see the containers holding it. Null is "no
+ * jump"; an empty list is the jump itself — a list of nothing, rather than every container.
+ */
+const idsFilter = ref<readonly string[] | null>(null);
 /** Whether the desktop's create wizard is open; the flat workspace has no wizard to open. */
 const wizardOpen = ref(false);
 /** The container the upgrade dialog is working on, and whether the dialog is showing. */
@@ -191,6 +196,7 @@ function retry(): void {
 
 function showState(state: string): void {
   imageFilter.value = null;
+  idsFilter.value = null;
   // The total is the absence of a state filter, not a state called "": the list reads `null` as
   // "any state" and an empty string as a state nothing matches.
   stateFilter.value = state === "" ? null : state;
@@ -199,7 +205,23 @@ function showState(state: string): void {
 
 function showRelatedContainers(reference: string): void {
   stateFilter.value = null;
+  idsFilter.value = null;
   imageFilter.value = reference;
+  view.value = "containers";
+}
+
+/**
+ * Shows the containers a network's or a volume's drawer named.
+ *
+ * Every other filter is cleared, the way the image jump clears the state: a person who asked "which
+ * containers hold this" is asking for that list, not for that list narrowed by something left over
+ * from a minute ago. An empty answer still goes through — the jump happened, and a list that says
+ * "nothing here" is the true answer to a network whose containers vanished between the read and now.
+ */
+function showContainerIds(ids: readonly string[]): void {
+  imageFilter.value = null;
+  stateFilter.value = null;
+  idsFilter.value = [...ids];
   view.value = "containers";
 }
 
@@ -555,8 +577,10 @@ onBeforeUnmount(() => {
             :layout="layout"
             :image-filter="imageFilter"
             :state-filter="stateFilter"
+            :ids-filter="idsFilter"
             @clear-image-filter="imageFilter = null"
             @clear-state-filter="stateFilter = null"
+            @clear-ids-filter="idsFilter = null"
             @filter-state="stateFilter = $event"
             @clone="cloneContainer"
             @monitor="openMonitor"
@@ -592,7 +616,12 @@ onBeforeUnmount(() => {
             @view-related="showRelatedContainers"
           />
           <!-- v-show, like the rest: a network the page was about to create survives a look away. -->
-          <DockerNetworks v-show="desktop && view === 'networks'" :tab="props.tab" :session="session" />
+          <DockerNetworks
+            v-show="desktop && view === 'networks'"
+            :tab="props.tab"
+            :session="session"
+            @view-containers="showContainerIds"
+          />
           <DockerCompose
             v-show="desktop && view === 'compose'"
             :tab="props.tab"

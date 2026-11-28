@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/runtime", () => ({ isDesktopRuntime: vi.fn(() => true) }));
 vi.mock("@/lib/backend/tauri", () => ({
   networkList: vi.fn(async () => []),
+  networkDetail: vi.fn(async () => ({ name: "bridge", driver: "bridge", ipv6: false, internal: false })),
   networkCreate: vi.fn(async () => {}),
   networkRemove: vi.fn(async () => {}),
 }));
@@ -21,13 +22,14 @@ vi.mock("@/lib/backend/tauri", () => ({
 import DockerNetworks from "@/components/container/DockerNetworks.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { i18n } from "@/i18n";
-import { networkCreate, networkList, networkRemove } from "@/lib/backend/tauri";
+import { networkCreate, networkDetail, networkList, networkRemove } from "@/lib/backend/tauri";
 import { normalizeShellError } from "@/lib/backend/errors";
 import type { ContainerSession } from "@/stores/container";
 import type { ContainerTab } from "@/stores/terminals";
 import type { NetworkSummary } from "@/types/container";
 
 const listMock = vi.mocked(networkList);
+const detailMock = vi.mocked(networkDetail);
 const createMock = vi.mocked(networkCreate);
 const removeMock = vi.mocked(networkRemove);
 
@@ -99,12 +101,17 @@ function session(): ContainerSession {
   };
 }
 
-async function mount(): Promise<void> {
+async function mount(onViewContainers?: (ids: readonly string[]) => void): Promise<void> {
   const engine = tab();
   const pinia = createPinia();
   setActivePinia(pinia);
   app = createApp({
-    render: () => h(DockerNetworks, { tab: engine, session: session() }),
+    render: () =>
+      h(DockerNetworks, {
+        tab: engine,
+        session: session(),
+        "onView-containers": (ids: readonly string[]) => onViewContainers?.(ids),
+      }),
   });
   app.use(i18n);
   app.use(pinia);
@@ -129,6 +136,9 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   listMock.mockReset().mockResolvedValue([BRIDGE, OWN]);
+  detailMock
+    .mockReset()
+    .mockResolvedValue({ name: "bridge", driver: "bridge", ipv6: false, internal: false, attached: [] });
   createMock.mockReset().mockResolvedValue(undefined);
   removeMock.mockReset().mockResolvedValue(undefined);
 });
@@ -378,5 +388,152 @@ describe("removal", () => {
     expect(strip?.textContent).toContain("mem-net-test");
     expect(strip?.textContent).toContain("2 containers attached");
     expect(strip?.textContent).toContain("Disconnect them before removing it");
+  });
+});
+
+/**
+ * The detail drawer: the row's count becomes a list. The drawer reads on its own, so what is checked
+ * here is that opening it asks the engine about that one network, that the containers it names are
+ * drawn, and that asking to see them hands the ids up — the jump the pane turns into a filter.
+ */
+describe("the network detail drawer", () => {
+  async function openDetailFor(name: string): Promise<void> {
+    rows()
+      .find((row) => row.textContent?.includes(name))
+      ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await settle();
+  }
+
+  it("opens from a row click and asks the engine about that one network", async () => {
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+
+    await openDetailFor("mem-net-test");
+    await vi.waitFor(() => {
+      expect(detailMock).toHaveBeenCalledWith("conn-1", "mem-net-test");
+    });
+    expect(document.querySelector("[data-network-detail]"), "the drawer is on screen").not.toBeNull();
+    expect(body()).toContain("Network mem-net-test");
+  });
+
+  it("draws the addresses and the containers the drawer's own read answered", async () => {
+    detailMock.mockResolvedValue({
+      name: "mem-net-test",
+      id: "8f2b1c",
+      driver: "bridge",
+      scope: "local",
+      subnet: "172.62.0.0/24",
+      gateway: "172.62.0.1",
+      ipRange: "172.62.0.0/25",
+      ipv6: true,
+      internal: true,
+      attached: [
+        { id: "aaa111", name: "web", ipv4Address: "172.62.0.2" },
+        { id: "bbb222", name: "api", ipv4Address: "172.62.0.3" },
+      ],
+    });
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await openDetailFor("mem-net-test");
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll("[data-network-detail-container]").length).toBe(2);
+    });
+
+    const drawer = document.querySelector("[data-network-detail]");
+    expect(drawer?.textContent).toContain("172.62.0.0/24");
+    expect(drawer?.textContent).toContain("172.62.0.0/25");
+    expect(drawer?.textContent).toContain("web");
+    expect(drawer?.textContent).toContain("api");
+    expect(drawer?.textContent).toContain("172.62.0.2");
+    expect(drawer?.textContent).toContain("172.62.0.3");
+    expect(drawer?.querySelector("[data-network-detail-count]")?.textContent?.trim()).toBe("2");
+  });
+
+  it("hands the containers' ids up when somebody asks to see them, which is the jump's aim", async () => {
+    detailMock.mockResolvedValue({
+      name: "mem-net-test",
+      driver: "bridge",
+      ipv6: false,
+      internal: false,
+      attached: [{ id: "aaa111", name: "web" }],
+    });
+    const seen: (readonly string[])[] = [];
+    await mount((ids) => seen.push(ids));
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await openDetailFor("mem-net-test");
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-network-detail-view-containers]")).not.toBeNull();
+    });
+
+    (document.querySelector("[data-network-detail-view-containers]") as HTMLElement).click();
+    await settle();
+    expect(seen).toEqual([["aaa111"]]);
+  });
+
+  it("says so when nothing is attached, and offers no jump to an empty list", async () => {
+    detailMock.mockResolvedValue({
+      name: "mem-net-test",
+      driver: "bridge",
+      ipv6: false,
+      internal: false,
+      attached: [],
+    });
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await openDetailFor("mem-net-test");
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-network-detail-empty]")).not.toBeNull();
+    });
+    expect(document.querySelector("[data-network-detail-view-containers]")).toBeNull();
+  });
+
+  it("keeps the drawer's own refusal inside the drawer and leaves the page's list alone", async () => {
+    detailMock.mockRejectedValue(
+      normalizeShellError(
+        {
+          code: "APP-UNSUPPORTED",
+          messageKey: "errors.app.unsupported",
+          messageParams: {},
+          origin: { subsystem: "app" },
+          outcome: "notSent",
+        },
+        "network_detail",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await openDetailFor("mem-net-test");
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-network-detail-failure]")).not.toBeNull();
+    });
+
+    // The page's own strip is not where a drawer's read fails; the list behind it still stands.
+    expect(document.querySelector("[data-networks-failure]")).toBeNull();
+    expect(rows().length, "the list the drawer opened over is untouched").toBe(2);
+  });
+
+  it("asks again in place when the retry is pressed, which a read may do", async () => {
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+    await openDetailFor("bridge");
+    await vi.waitFor(() => {
+      expect(detailMock).toHaveBeenCalledTimes(1);
+    });
+    (document.querySelector("[data-network-detail-retry]") as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(detailMock).toHaveBeenCalledTimes(2);
+    });
   });
 });

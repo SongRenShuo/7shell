@@ -57,7 +57,7 @@ pub use container::{
     ContainerMount, ContainerPort, ContainerPortMapping, ContainerPruneReport, ContainerRegistryLogin,
     ContainerRegistrySettings, ContainerRuntime, ContainerRuntimeInfo, ContainerSettings, ContainerStateCount,
     ContainerStats, ContainerStreamEnd, ContainerStreamLine, ContainerSummary, ContainerTransport, ContainerVolume,
-    ImageLayer, NetworkCreateRequest, NetworkSummary, VolumeSummary,
+    ImageLayer, NetworkAttachedContainer, NetworkCreateRequest, NetworkDetail, NetworkSummary, VolumeSummary,
 };
 pub use generated::{
     AUTH_METHODS, AuthMethod, AuthMethodSpec, CAPABILITIES, Capability, CapabilityGroup, CapabilitySpec,

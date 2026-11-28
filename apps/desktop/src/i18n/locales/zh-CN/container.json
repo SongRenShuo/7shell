@@ -150,7 +150,18 @@
         "creating": "正在创建…",
         "loading": "正在读取网络…",
         "none": "该引擎还没有可显示的网络。",
-        "noMatch": "没有网络匹配该筛选。"
+        "noMatch": "没有网络匹配该筛选。",
+        "detailTitle": "网络 {name}",
+        "detailLoading": "正在读取该网络…",
+        "scope": "作用域",
+        "ipRange": "IP 范围",
+        "ipv6": "IPv6",
+        "internal": "内部网络",
+        "on": "是",
+        "off": "否",
+        "attached": "关联容器",
+        "attachedNone": "当前没有容器连接到该网络。",
+        "viewContainers": "查看这些容器"
       },
       "compose": {
         "search": "按项目名筛选",
@@ -310,6 +321,8 @@
       "stateValue": "状态：{name}",
       "clearImage": "清除镜像过滤",
       "clearState": "清除状态过滤",
+      "ids": "关联容器 {count} 个",
+      "clearIds": "清除关联容器过滤",
       "none": "没有匹配这些过滤条件的容器。"
     },
     "col": {

@@ -12,6 +12,11 @@
  * network is made by somebody's own hand, so a list that refreshed itself would be guessing. The
  * failures land on this page's own strip, in the words the error catalog keeps for the code —
  * including the guardrail's own sentence, which names the network and the count.
+ *
+ * A row opens the network's detail drawer, which is where the count becomes a list: the addresses a
+ * person came to read, and the containers holding it, by name. That read belongs to the drawer — it
+ * is one inspect of its own — so a drawer that fails says so inside the drawer and leaves this
+ * page's strip, and this page's list, exactly as they were.
  */
 import { Ellipsis, LoaderCircle, RotateCw, X } from "@lucide/vue";
 import { computed, onMounted, ref } from "vue";
@@ -33,9 +38,15 @@ import type { ContainerTab } from "@/stores/terminals";
 import type { NetworkSummary } from "@/types/container";
 
 import ContainerDialog from "./ContainerDialog.vue";
+import NetworkDetailDrawer from "./NetworkDetailDrawer.vue";
 import { filterNetworks, isValidCidr, isValidGateway, isValidNetworkName } from "./networks";
 
 const props = defineProps<{ tab: ContainerTab; session: ContainerSession }>();
+
+const emit = defineEmits<{
+  /** Somebody asked which containers hold a network: the pane shows the list, filtered to them. */
+  "view-containers": [ids: readonly string[]];
+}>();
 
 const { t } = useI18n();
 const { openMenu } = useContextMenu();
@@ -92,6 +103,17 @@ onMounted(() => {
 // -- the row's menu and removal ---------------------------------------------------
 
 const removing = ref<NetworkSummary | null>(null);
+
+/** The network whose drawer is open, or null. The drawer does its own read. */
+const detailTarget = ref<NetworkSummary | null>(null);
+
+function openDetail(network: NetworkSummary): void {
+  detailTarget.value = network;
+}
+
+function closeDetail(): void {
+  detailTarget.value = null;
+}
 
 function openRowMenu(event: MouseEvent, network: NetworkSummary): void {
   const entries: MenuEntry[] = [
@@ -279,6 +301,8 @@ async function submitCreate(): Promise<void> {
             v-for="network in rows"
             :key="network.name"
             :class="cn(rowClass('page', { clickable: true, striped: true }))"
+            data-networks-row
+            @click="openDetail(network)"
           >
             <td :class="TABLE.page.cell">
               <span class="block truncate font-mono text-[11px]" :title="network.name">{{ network.name }}</span>
@@ -308,7 +332,7 @@ async function submitCreate(): Promise<void> {
                 class="grid size-5 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-[color-mix(in_srgb,var(--workbench-on-picture)_6%,transparent)] hover:text-foreground"
                 :title="t('container.desktop.networks.menu', { name: network.name })"
                 :aria-label="t('container.desktop.networks.menu', { name: network.name })"
-                @click="openRowMenu($event, network)"
+                @click.stop="openRowMenu($event, network)"
               >
                 <Ellipsis :size="12" />
               </button>
@@ -411,6 +435,17 @@ async function submitCreate(): Promise<void> {
         </WbButton>
       </template>
     </ContainerDialog>
+
+    <!--
+      The network's own drawer: one inspect, read when it opens, listing the containers the row
+      only counted. Its read is its own, so its failure stays in it and the list behind it stands.
+    -->
+    <NetworkDetailDrawer
+      :target="detailTarget"
+      :connection-id="props.session.connectionId"
+      @close="closeDetail()"
+      @view-containers="emit('view-containers', $event.attached?.map((container) => container.id) ?? [])"
+    />
 
     <!--
       Removal keeps the workspace's gate: the confirmation carries the consequence — including the

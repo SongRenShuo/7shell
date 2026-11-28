@@ -101,8 +101,13 @@ const props = withDefaults(
     layout?: "desktop" | "flat";
     imageFilter: string | null;
     stateFilter: string | null;
+    /**
+     * The containers a network's or a volume's drawer named. Null is "no jump"; an empty list is
+     * "the jump named nothing", which narrows the list to nothing rather than widening it.
+     */
+    idsFilter?: readonly string[] | null;
   }>(),
-  { layout: "flat" },
+  { layout: "flat", idsFilter: null },
 );
 
 const desktop = computed(() => props.layout === "desktop");
@@ -110,6 +115,7 @@ const desktop = computed(() => props.layout === "desktop");
 const emit = defineEmits<{
   "clear-image-filter": [];
   "clear-state-filter": [];
+  "clear-ids-filter": [];
   "filter-state": [state: string | null];
   /** The row's "clone" ask: the pane inspects the container and opens the wizard pre-filled from it. */
   clone: [container: ContainerSummary];
@@ -147,6 +153,7 @@ const rows = computed(() =>
     runningOnly: runningOnly.value,
     state: props.stateFilter,
     image: props.imageFilter,
+    ids: props.idsFilter,
   }),
 );
 
@@ -921,6 +928,23 @@ function openRowMenu(event: MouseEvent, container: ContainerSummary): void {
           :title="t('container.filters.clearState')"
           :aria-label="t('container.filters.clearState')"
           @click="emit('clear-state-filter')"
+        >
+          <X :size="10" />
+        </button>
+      </span>
+
+      <span
+        v-if="props.idsFilter"
+        class="flex items-center gap-1 rounded-sm border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground"
+        data-container-ids-filter
+      >
+        <span class="truncate">{{ t("container.filters.ids", { count: String(props.idsFilter.length) }) }}</span>
+        <button
+          type="button"
+          class="grid size-4 shrink-0 place-items-center rounded-sm hover:bg-accent hover:text-foreground"
+          :title="t('container.filters.clearIds')"
+          :aria-label="t('container.filters.clearIds')"
+          @click="emit('clear-ids-filter')"
         >
           <X :size="10" />
         </button>

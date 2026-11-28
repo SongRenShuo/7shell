@@ -22,7 +22,7 @@ use sevenshell_types::{
     ComposeProject, ComposeServiceRow, ContainerActionOutcome, ContainerCommitRequest, ContainerCreateRequest,
     ContainerDetail, ContainerDiskUsage, ContainerImage, ContainerImageRemoteDigest, ContainerImageTransfer,
     ContainerPruneReport, ContainerRegistryLogin, ContainerRegistrySettings, ContainerRuntime, ContainerRuntimeInfo,
-    ContainerStats, ContainerSummary, ImageLayer, NetworkCreateRequest, NetworkSummary, VolumeSummary,
+    ContainerStats, ContainerSummary, ImageLayer, NetworkCreateRequest, NetworkDetail, NetworkSummary, VolumeSummary,
 };
 
 use crate::commands::{self, ImageTransfer};
@@ -553,6 +553,18 @@ impl Provider {
         let argv = commands::network_inspect(self.runtime, &[name.to_owned()])?;
         let output = self.read(&argv).await?;
         parse::network_container_count(&output, name)
+    }
+
+    /// One network in full: the addresses the list row carries, plus the id and the containers
+    /// attached to it — the detail drawer's read.
+    ///
+    /// One inspect, on its own: the drawer is opened for one name, so there is no `ls` to fold in.
+    /// Read-only, and the same argv the guardrail builds, because it is the same question asked for
+    /// more of the answer.
+    pub async fn network_detail(&self, name: &str) -> Result<NetworkDetail, ShellError> {
+        let argv = commands::network_inspect(self.runtime, &[name.to_owned()])?;
+        let output = self.read(&argv).await?;
+        parse::network_detail(&output, name)
     }
 
     pub async fn network_create(&self, request: &NetworkCreateRequest) -> Result<(), ShellError> {
@@ -1701,6 +1713,35 @@ mod tests {
         assert_eq!(calls.len(), 2, "one ls and one inspect for every network at once");
         assert_eq!(calls[0], vec!["docker", "network", "ls", "--format", "{{json .}}"]);
         assert_eq!(calls[1], vec!["docker", "network", "inspect", "bridge"]);
+    }
+
+    /// The drawer's verb: one inspect on its own, no `ls` in front of it, and the names it is
+    /// attached to come back with their addresses.
+    #[tokio::test]
+    async fn the_network_detail_asks_one_inspect_and_answers_the_containers_it_names() {
+        let inspect = concat!(
+            "[{\"Name\":\"mem-net\",\"Id\":\"8f2b1c\",\"Driver\":\"bridge\",",
+            "\"IPAM\":{\"Config\":[{\"Subnet\":\"172.30.0.0/24\",\"Gateway\":\"172.30.0.1\"}]},",
+            "\"Containers\":{\"aaa111\":{\"Name\":\"web\",\"IPv4Address\":\"172.30.0.2/24\"}}}]"
+        );
+        let recorder = Arc::new(RecordingRunner {
+            output: inspect.to_owned(),
+            ..RecordingRunner::default()
+        });
+        let detail = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .network_detail("mem-net")
+            .await
+            .unwrap();
+        assert_eq!(detail.name, "mem-net");
+        assert_eq!(detail.subnet, "172.30.0.0/24");
+        assert_eq!(detail.attached.len(), 1);
+        assert_eq!(detail.attached[0].name, "web");
+        assert_eq!(detail.attached[0].ipv4_address, "172.30.0.2");
+        assert_eq!(
+            recorder.calls(),
+            vec![vec!["docker", "network", "inspect", "mem-net"]],
+            "one inspect: the drawer is opened for one name, so there is no ls to fold"
+        );
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@
 //! the policy verdict live below this line, so what arrives here is only the arguments.
 
 use sevenshell_error::ShellError;
-use sevenshell_types::{NetworkCreateRequest, NetworkSummary};
+use sevenshell_types::{NetworkCreateRequest, NetworkDetail, NetworkSummary};
 use tauri::State;
 
 use crate::state::ShellState;
@@ -15,6 +15,16 @@ pub async fn network_list(
     connection_id: String,
 ) -> Result<Vec<NetworkSummary>, ShellError> {
     state.core().network_list(&connection_id).await
+}
+
+/// One network in full: the detail drawer's read. Read-only, so it carries no acknowledgement.
+#[tauri::command]
+pub async fn network_detail(
+    state: State<'_, ShellState>,
+    connection_id: String,
+    name: String,
+) -> Result<NetworkDetail, ShellError> {
+    state.core().network_detail(&connection_id, &name).await
 }
 
 #[tauri::command]

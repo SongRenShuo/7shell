@@ -24,18 +24,18 @@ use sevenshell_types::{
     KubeconfigSource, KubernetesSettings, LoadAverage, LocalForward, McpAccessPolicy, McpPrompt, McpPromptArgument,
     McpPromptMessage, McpPromptRole, McpPromptText, McpResource, McpResourceContent, McpResourceRead,
     McpResourceTemplate, McpScope, McpServerConfig, McpServerContent, McpServerState, McpServerStatus,
-    McpServerTransport, McpToolPolicy, MemoryUsage, NetworkCounters, OpenOutcome, OpenTunnel, PolicyAction,
-    PolicyMatrix, PolicyRule, PresentedHostKey, ProcessDetail, ProcessPage, ProcessSample, Protocol, RiskAssessment,
-    RiskLevel, RiskReason, SendFailure, SendOutcome, SendReport, SendTarget, Session, SessionAuth,
-    SessionExportSummary, SessionGroup, SessionImportOutcome, SessionImportSummary, SessionLayout, SessionReopen,
-    SftpPasteItem, SftpPasteOutcome, Snippet, SnippetGroup, SnippetProvider, SnippetStatus, SnippetUploadReceipt,
-    SocketRow, SshConfigHost, SyncApplySummary, SyncCatalog, SyncContents, SyncDownloadOutcome, SyncInspectOutcome,
-    SyncReceipt, SyncSelection, SyncServiceStatus, SyncUploadReceipt, TabGroupMode, TabLayout, TabMaxWidth,
-    TabPlacement, TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle, TerminalCustomScheme,
-    TerminalEncoding, TerminalHighlightMode, TerminalHighlightRule, TerminalPanelPlacement, TerminalSchemeBackground,
-    TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings, ThemeMode, ThemePalette, TrashEmptyOutcome,
-    TrashEntry, TrashMoveOutcome, TrashMoveRequest, TunnelFailure, UpdateCheck, UpdateProgress, UploadAnswer,
-    UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, VolumeSummary,
+    McpServerTransport, McpToolPolicy, MemoryUsage, NetworkAttachedContainer, NetworkCounters, NetworkDetail,
+    OpenOutcome, OpenTunnel, PolicyAction, PolicyMatrix, PolicyRule, PresentedHostKey, ProcessDetail, ProcessPage,
+    ProcessSample, Protocol, RiskAssessment, RiskLevel, RiskReason, SendFailure, SendOutcome, SendReport, SendTarget,
+    Session, SessionAuth, SessionExportSummary, SessionGroup, SessionImportOutcome, SessionImportSummary,
+    SessionLayout, SessionReopen, SftpPasteItem, SftpPasteOutcome, Snippet, SnippetGroup, SnippetProvider,
+    SnippetStatus, SnippetUploadReceipt, SocketRow, SshConfigHost, SyncApplySummary, SyncCatalog, SyncContents,
+    SyncDownloadOutcome, SyncInspectOutcome, SyncReceipt, SyncSelection, SyncServiceStatus, SyncUploadReceipt,
+    TabGroupMode, TabLayout, TabMaxWidth, TabPlacement, TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle,
+    TerminalCustomScheme, TerminalEncoding, TerminalHighlightMode, TerminalHighlightRule, TerminalPanelPlacement,
+    TerminalSchemeBackground, TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings, ThemeMode, ThemePalette,
+    TrashEmptyOutcome, TrashEntry, TrashMoveOutcome, TrashMoveRequest, TunnelFailure, UpdateCheck, UpdateProgress,
+    UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, VolumeSummary,
 };
 
 /// Fails on any key that is not camelCase, however deep it sits.
@@ -1997,6 +1997,45 @@ fn container_and_cluster_wire_types_keep_their_camel_case_fields() {
         "K8sResponse",
     );
     assert_eq!(response["status"], serde_json::json!(200));
+}
+
+/// The network drawer's two shapes: the detail and the container row inside it. Both are read by a
+/// table of `field` names in the interface, so a snake_case one would leave a column blank rather
+/// than fail — which is the failure this test exists to catch before a person sees it.
+#[test]
+fn the_network_detail_and_its_attached_containers_keep_their_camel_case_fields() {
+    let detail = check(
+        &NetworkDetail {
+            name: "mem-net".to_owned(),
+            id: "8f2b1c".to_owned(),
+            driver: "bridge".to_owned(),
+            scope: "local".to_owned(),
+            subnet: "172.30.0.0/24".to_owned(),
+            gateway: "172.30.0.1".to_owned(),
+            ip_range: "172.30.0.0/25".to_owned(),
+            ipv6: true,
+            internal: false,
+            attached: vec![NetworkAttachedContainer {
+                id: "aaa111".to_owned(),
+                name: "web".to_owned(),
+                ipv4_address: "172.30.0.2".to_owned(),
+            }],
+        },
+        "NetworkDetail",
+    );
+    assert_eq!(detail["name"], serde_json::json!("mem-net"));
+    assert_eq!(detail["ipRange"], serde_json::json!("172.30.0.0/25"));
+    assert_eq!(detail["attached"][0]["ipv4Address"], serde_json::json!("172.30.0.2"));
+    assert!(
+        detail.get("ip_range").is_none(),
+        "the snake_case key is not on the wire"
+    );
+
+    // A network with nothing attached leaves the field off, and the mirror reads it as optional —
+    // which is what a drawer draws an empty list from, not a refusal.
+    let empty = check(&NetworkDetail::default(), "NetworkDetail::empty");
+    assert!(empty.get("attached").is_none());
+    assert!(empty.get("subnet").is_none());
 }
 
 /// The lifecycle batch's wire shapes: the disk-usage row the cleanup page draws, the volume row the

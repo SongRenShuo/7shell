@@ -150,7 +150,18 @@
         "creating": "Creating…",
         "loading": "Reading networks…",
         "none": "This engine has no networks of its own to show.",
-        "noMatch": "No network matches this filter."
+        "noMatch": "No network matches this filter.",
+        "detailTitle": "Network {name}",
+        "detailLoading": "Reading the network…",
+        "scope": "Scope",
+        "ipRange": "IP range",
+        "ipv6": "IPv6",
+        "internal": "Internal",
+        "on": "Yes",
+        "off": "No",
+        "attached": "Attached containers",
+        "attachedNone": "Nothing is attached to this network right now.",
+        "viewContainers": "Show these containers"
       },
       "compose": {
         "search": "Filter by project name",
@@ -310,6 +321,8 @@
       "stateValue": "State: {name}",
       "clearImage": "Clear the image filter",
       "clearState": "Clear the state filter",
+      "ids": "{count} related containers",
+      "clearIds": "Clear the related-containers filter",
       "none": "No container matches these filters."
     },
     "col": {

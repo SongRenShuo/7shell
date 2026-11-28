@@ -16,8 +16,8 @@ use sevenshell_error::ShellError;
 use sevenshell_types::{
     ComposeProject, ComposeServiceRow, ContainerDetail, ContainerDiskUsage, ContainerDiskUsageKind, ContainerEvent,
     ContainerImage, ContainerMount, ContainerPort, ContainerPruneReport, ContainerRegistrySettings, ContainerRuntime,
-    ContainerRuntimeInfo, ContainerStateCount, ContainerStats, ContainerSummary, ImageLayer, NetworkSummary,
-    VolumeSummary,
+    ContainerRuntimeInfo, ContainerStateCount, ContainerStats, ContainerSummary, ImageLayer, NetworkAttachedContainer,
+    NetworkDetail, NetworkSummary, VolumeSummary,
 };
 
 /// The largest answer that is still parsed. Beyond this the interface would be showing a table
@@ -1335,6 +1335,74 @@ pub(crate) fn network_container_count(inspect: &str, name: &str) -> Result<u32, 
     Err(malformed(&format!("the network {name} was not in the inspect answer")))
 }
 
+/// One network's inspect, read in full for the detail drawer.
+///
+/// The address half is the same fold the list row uses — one reader for one answer, so the drawer
+/// and the row can never disagree about a subnet. What the drawer adds is the id and the attached
+/// containers, which the row only counts: a container's name comes from its own entry, and its
+/// address from an entry that may not carry one (a container attached without an address of its own
+/// is listed with an empty one rather than left out).
+///
+/// A name the inspect did not answer is a refusal, the way the guardrail's read is: the drawer was
+/// opened for one network, and showing an empty drawer instead would look like a network with
+/// nothing on it.
+pub(crate) fn network_detail(inspect: &str, name: &str) -> Result<NetworkDetail, ShellError> {
+    let documents = documents(inspect);
+    let Some(row) = documents.iter().find(|map| text(map, &["Name", "name"]) == name.trim()) else {
+        return Err(malformed(&format!("the network {name} was not in the inspect answer")));
+    };
+    let mut detail = NetworkDetail {
+        name: name.trim().to_owned(),
+        id: text(row, &["Id", "ID", "id"]),
+        driver: text(row, &["Driver", "driver"]),
+        scope: text(row, &["Scope", "scope"]),
+        ipv6: boolean(pick(row, &["EnableIPv6", "enableIPv6"]), None),
+        internal: boolean(pick(row, &["Internal", "internal"]), None),
+        ..NetworkDetail::default()
+    };
+    if let Some(config) = pick(row, &["IPAM", "ipam"])
+        .and_then(Value::as_object)
+        .and_then(|ipam| pick(ipam, &["Config", "config"]))
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(Value::as_object)
+    {
+        detail.subnet = text(config, &["Subnet", "subnet"]);
+        detail.gateway = text(config, &["Gateway", "gateway"]);
+        detail.ip_range = text(config, &["IPRange", "ipRange"]);
+    }
+    if let Some(attached) = pick(row, &["Containers", "containers"]).and_then(Value::as_object) {
+        detail.attached = attached
+            .iter()
+            .take(MAX_ITEMS)
+            .map(|(id, entry)| {
+                let entry = entry.as_object();
+                NetworkAttachedContainer {
+                    id: bounded(id, MAX_TEXT_CHARS),
+                    name: entry.map(|entry| text(entry, &["Name", "name"])).unwrap_or_default(),
+                    ipv4_address: entry
+                        .map(|entry| without_prefix_length(&text(entry, &["IPv4Address", "ipv4Address"])))
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+    }
+    Ok(detail)
+}
+
+/// An address with its prefix length taken off (`172.17.0.2/16` → `172.17.0.2`).
+///
+/// Only the length goes: an address that carries none is handed back as printed, and an IPv6 one
+/// keeps its colons — a naive split on the last `:` would eat the address instead of the prefix.
+fn without_prefix_length(address: &str) -> String {
+    match address.rsplit_once('/') {
+        Some((address, length)) if !length.is_empty() && length.chars().all(|c| c.is_ascii_digit()) => {
+            address.to_owned()
+        }
+        _ => address.to_owned(),
+    }
+}
+
 // -- Disk usage, volumes, prune reports ----------------------------------------
 
 /// The engine's own `system df` answer, one row per kind of disk object it counts.
@@ -1964,6 +2032,79 @@ mod tests {
             "the name is compared the way the argv was trimmed"
         );
         assert!(network_container_count(inspect, "other-net").is_err());
+    }
+
+    /// The drawer's read: the same fold the row does, plus the id and the containers, whose
+    /// addresses carry a prefix length the row's question never sees.
+    #[test]
+    fn the_network_detail_becomes_the_row_plus_its_containers_by_name_and_address() {
+        let inspect = concat!(
+            "[{\"Name\":\"mem-net\",\"Id\":\"8f2b1c\",\"Driver\":\"bridge\",\"Scope\":\"local\",",
+            "\"IPAM\":{\"Config\":[{\"Subnet\":\"172.30.0.0/24\",\"Gateway\":\"172.30.0.1\",\"IPRange\":\"172.30.0.0/25\"}]},",
+            "\"EnableIPv6\":true,\"Internal\":true,",
+            "\"Containers\":{",
+            "\"aaa111\":{\"Name\":\"web\",\"IPv4Address\":\"172.30.0.2/24\"},",
+            "\"bbb222\":{\"Name\":\"api\",\"IPv4Address\":\"172.30.0.3/24\"}",
+            "}}]"
+        );
+        let detail = network_detail(inspect, "mem-net").unwrap();
+        assert_eq!(detail.name, "mem-net");
+        assert_eq!(detail.id, "8f2b1c");
+        assert_eq!(detail.driver, "bridge");
+        assert_eq!(detail.scope, "local");
+        assert_eq!(detail.subnet, "172.30.0.0/24");
+        assert_eq!(detail.gateway, "172.30.0.1");
+        assert_eq!(detail.ip_range, "172.30.0.0/25");
+        assert!(detail.ipv6);
+        assert!(detail.internal);
+        assert_eq!(detail.attached.len(), 2);
+        assert_eq!(detail.attached[0].id, "aaa111");
+        assert_eq!(detail.attached[0].name, "web");
+        assert_eq!(
+            detail.attached[0].ipv4_address, "172.30.0.2",
+            "the prefix length is the subnet's business, not the row's"
+        );
+        assert_eq!(detail.attached[1].name, "api");
+
+        // A container whose entry carries no address is still listed: it is attached, and leaving
+        // it out would make the drawer's list shorter than the count beside it.
+        let bare = network_detail("[{\"Name\":\"mem-net\",\"Containers\":{\"ccc\":{}}}]", "mem-net").unwrap();
+        assert_eq!(bare.attached.len(), 1);
+        assert_eq!(bare.attached[0].id, "ccc");
+        assert!(bare.attached[0].name.is_empty());
+        assert!(bare.attached[0].ipv4_address.is_empty());
+
+        // A network with nothing on it answers an empty list rather than a refusal.
+        let empty = network_detail("[{\"Name\":\"mem-net\",\"Containers\":{}}]", "mem-net").unwrap();
+        assert!(empty.attached.is_empty());
+
+        // A name the inspect never answered is a refusal: the drawer was opened for one network.
+        assert!(network_detail(inspect, "other-net").is_err());
+    }
+
+    #[test]
+    fn an_address_keeps_its_own_colons_and_loses_only_the_prefix_length() {
+        assert_eq!(without_prefix_length("172.17.0.2/16"), "172.17.0.2");
+        assert_eq!(
+            without_prefix_length("fd00::2/64"),
+            "fd00::2",
+            "a split on ':' would eat the address itself"
+        );
+        assert_eq!(
+            without_prefix_length("172.17.0.2"),
+            "172.17.0.2",
+            "an address that carries no length is handed back as printed"
+        );
+        assert_eq!(
+            without_prefix_length("fd00::2"),
+            "fd00::2",
+            "the last colon is an IPv6 separator, not a length"
+        );
+        assert_eq!(
+            without_prefix_length("172.17.0.2/xx"),
+            "172.17.0.2/xx",
+            "something after the slash that is not a length is not stripped off"
+        );
     }
 
     #[test]
