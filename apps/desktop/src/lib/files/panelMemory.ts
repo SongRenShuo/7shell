@@ -1,10 +1,10 @@
 /**
  * What the file panel remembers about how it was used, kept per session.
  *
- * Three things ride here: the directories this session has walked into (the recent list the
- * recent menu offers), the order the listing was last drawn in, and nothing else — a filter asked
- * for in one directory stays a view of that panel, and a favorite is a bookmark, which is a fact
- * about the person rather than the session.
+ * Four things ride here: the directories this session has walked into (the recent list the recent
+ * menu offers), the order the listing was last drawn in, whether it was drawn as rows or as a grid
+ * of icons, and nothing else — a filter asked for in one directory stays a view of that panel, and a
+ * favorite is a bookmark, which is a fact about the person rather than the session.
  *
  * Every key carries the session id (LESSONS I15): the same panel on two connections must not hand
  * one server's history to another. The lists survive the tab closing and the window hiding, and
@@ -18,6 +18,7 @@ export const RECENT_LIMIT = 8;
 
 const RECENT_KEY = (session: string): string => `files:recent:${session}`;
 const ORDER_KEY = (session: string): string => `files:order:${session}`;
+const VIEW_KEY = (session: string): string => `files:view:${session}`;
 
 function readList(key: string): string[] {
   if (typeof window === "undefined" || !("localStorage" in window)) {
@@ -104,5 +105,47 @@ export function saveOrder(session: string, order: { column: ListingSort; descend
     window.localStorage.setItem(ORDER_KEY(session), JSON.stringify(order));
   } catch {
     // As with the lists: a refusing store costs the memory, not the panel.
+  }
+}
+
+/**
+ * How a listing may be drawn: a column of rows, or a grid of icons.
+ *
+ * Rows are the listing this panel has always drawn — a name with its size, date and mode beside it
+ * — and icons are the shape a file manager opens on a folder of pictures: a picture per thing and
+ * a name under it. Both are the same listing, so nothing else about the panel changes with the
+ * choice; only the boxes the rows are drawn in do.
+ */
+export type ListingView = "list" | "icons";
+
+const LISTING_VIEWS: readonly ListingView[] = ["list", "icons"];
+
+/**
+ * The view the listing was last drawn in, or the default when this session has not chosen one.
+ *
+ * Read on the same footing as the order: a store holding a word this build does not know is a panel
+ * that never chose, not a crash and not an unreadable panel.
+ */
+export function loadView(session: string, fallback: ListingView = "list"): ListingView {
+  if (typeof window === "undefined" || !("localStorage" in window)) {
+    return fallback;
+  }
+  try {
+    const raw = window.localStorage.getItem(VIEW_KEY(session));
+    return LISTING_VIEWS.includes(raw as ListingView) ? (raw as ListingView) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Remembers the view: written the moment the toolbar's switch is pressed. */
+export function saveView(session: string, view: ListingView): void {
+  if (typeof window === "undefined" || !("localStorage" in window)) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(VIEW_KEY(session), view);
+  } catch {
+    // And as with the rest: a refusing store costs the memory, not the panel.
   }
 }

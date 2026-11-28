@@ -68,7 +68,6 @@ function areaActions() {
     togglePacked: vi.fn(),
   };
 }
-
 function areaState(
   path = "/var/log",
   packed = false,
@@ -407,5 +406,31 @@ describe("the directory's own menu", () => {
     const entries = fileAreaMenu(areaState(""), areaActions());
 
     expect(pick(entries, "copy-path").disabled).toBe(true);
+  });
+
+  /**
+   * A prompt in the directory on screen.
+   *
+   * The entry is about the *directory* rather than about a row, which is why it sits beside "new"
+   * rather than in the row's own menu — and why it is left out entirely where there is no shell to
+   * open, rather than drawn disabled: an entry that could never do anything is noise.
+   */
+  it("offers a terminal here when the caller has one to open", () => {
+    const wired = { ...areaActions(), openTerminal: vi.fn() };
+    const entries = fileAreaMenu(areaState(), wired);
+
+    expect(ids(entries)).toContain("open-terminal");
+    expect(pick(entries, "open-terminal").labelKey).toBe("menu.openTerminalHere");
+
+    pick(entries, "open-terminal").run();
+    expect(wired.openTerminal).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the terminal entry out where the backend has no shell", () => {
+    const entries = fileAreaMenu(areaState(), areaActions());
+
+    expect(ids(entries)).not.toContain("open-terminal");
+    // And the rest of the menu is untouched by its absence.
+    expect(ids(entries)).toContain("refresh");
   });
 });

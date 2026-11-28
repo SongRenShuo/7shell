@@ -24,19 +24,37 @@ vi.mock("@/lib/backend/tauri", () => ({
   transfersOpen: vi.fn(async () => []),
   settingsGet: vi.fn(),
   settingsSet: vi.fn(async () => {}),
+  // The prompt the panel opens, and the shell it might have to dial first.
+  commandSend: vi.fn(async () => ({ kind: "sent", report: { sent: [], failures: [] } })),
+  commandHistory: vi.fn(async () => []),
+  commandRemember: vi.fn(async () => {}),
+  snippetsOpen: vi.fn(async () => []),
+  sessionOpen: vi.fn(),
+  sessionSystem: vi.fn(async () => ({ name: null, kernel: null, distro: null, distroLike: [] })),
+  terminalClose: vi.fn(),
+  tunnelsOpen: vi.fn(async () => []),
 }));
 
 import FileBrowser from "@/components/files/FileBrowser.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { useToast } from "@/composables/useToast";
 import { i18n } from "@/i18n";
-import { filesCreateFile, filesDownload, filesList, filesRename, settingsSet } from "@/lib/backend/tauri";
+import {
+  commandSend,
+  filesCreateFile,
+  filesDownload,
+  filesList,
+  filesRename,
+  sessionOpen,
+  settingsSet,
+} from "@/lib/backend/tauri";
 import { ShellError } from "@/lib/backend/errors";
 import type { MenuAction, MenuEntry } from "@/lib/menu/types";
 import { useAppStore } from "@/stores/app";
 import { useFilesStore } from "@/stores/files";
 import { usePreferencesStore } from "@/stores/preferences";
-import type { SftpEntry } from "@/types/session";
+import { type TerminalTab, useTerminalsStore } from "@/stores/terminals";
+import type { Session, SftpEntry } from "@/types/session";
 
 const HANDLE = "f1";
 
@@ -1565,5 +1583,391 @@ describe("the parent-directory row", () => {
     expect(parentRow?.nextElementSibling?.textContent, "the message belongs under the way up").toContain(
       "This directory is empty",
     );
+  });
+});
+
+/**
+ * The two shapes the listing is drawn in.
+ *
+ * The icon view is the list read across rather than down, so what these cases check is that it is
+ * the same listing: the same rows, the same selection gestures, the same double-click and the same
+ * menu. The view is a memory of the session (`panelMemory`), which is what the last case is about —
+ * pressing the switch is what writes it, and the panel opens on what the session had chosen.
+ */
+describe("the icon view", () => {
+  /**
+   * Every case starts from a panel that has chosen nothing.
+   *
+   * The view is remembered per session in the same store the order uses (`localStorage`), and
+   * happy-dom carries that store between cases in one file — so a case that chose icons would hand
+   * the next one a panel that opened as a grid already.
+   */
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  /** The grid itself, which is only drawn while the panel is in that view. */
+  function grid(): HTMLElement | null {
+    return host.querySelector<HTMLElement>("[data-files-grid]");
+  }
+
+  /** The tiles of the grid, which is what its selection is made of. */
+  function tiles(): HTMLElement[] {
+    return [...(grid()?.querySelectorAll<HTMLElement>("li[data-path] > div") ?? [])];
+  }
+
+  /** Presses the toolbar's view switch, which is how a person changes it. */
+  async function pressViewSwitch(): Promise<void> {
+    host.querySelector<HTMLButtonElement>("[data-files-view]")?.click();
+    await nextTick();
+    await nextTick();
+  }
+
+  it("draws the rows as a grid of tiles when the switch is pressed", async () => {
+    await render(unsorted);
+    expect(grid(), "the panel opens as the list").toBeNull();
+
+    await pressViewSwitch();
+
+    expect(grid(), "and draws a grid once it is asked to").not.toBeNull();
+    // Every entry the listing has, on the grid: the view is the same rows in other boxes.
+    expect(tiles()).toHaveLength(unsorted.length);
+    expect(tiles().map((tile) => tile.parentElement?.dataset.path)).toEqual([
+      "/home/user/logs",
+      "/home/user/a.txt",
+      "/home/user/b.txt",
+      "/home/user/c.txt",
+    ]);
+  });
+
+  it("draws each tile's name on one line with the whole name on hover", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const name = tiles()[1]?.querySelector<HTMLElement>("[data-file-name]");
+    expect(name?.textContent?.trim()).toBe("a.txt");
+    expect(name?.className, "a long name is cut rather than wrapped").toContain("truncate");
+    expect(name?.getAttribute("title"), "and the whole name is one hover away").toBe("a.txt");
+  });
+
+  it("gives every tile a plate in the desktop's own tone family", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const plates = [...(grid()?.querySelectorAll<HTMLElement>("[data-file-tile]") ?? [])];
+    expect(plates.length).toBe(unsorted.length);
+    for (const plate of plates) {
+      // `/90` is the contract `desktopApps` states for a door's plate; a tile outside it reads as a
+      // different language from the desktop's icons.
+      expect(plate.className, "the plate is drawn at the desktop's opacity").toMatch(/\/(?:90)/);
+      expect(plate.querySelector("svg"), "and carries a glyph").not.toBeNull();
+    }
+  });
+
+  it("keeps the same selection gestures as the list", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const selected = (): number[] =>
+      tiles()
+        .map((tile, index) => (tile.getAttribute("aria-selected") === "true" ? index : -1))
+        .filter((index) => index >= 0);
+
+    tiles()[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await nextTick();
+    expect(selected()).toEqual([1]);
+
+    tiles()[3]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, ctrlKey: true }));
+    await nextTick();
+    expect(selected()).toEqual([1, 3]);
+
+    // Back to one tile, then a shift-click: the range is over the tiles as they are drawn.
+    tiles()[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await nextTick();
+    tiles()[3]?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, shiftKey: true }));
+    await nextTick();
+    expect(selected(), "shift ranges over the tiles as they are drawn").toEqual([1, 2, 3]);
+  });
+
+  it("takes every tile on the modifier and A", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    await press("a", "ctrl");
+
+    const drawn = tiles().filter((tile) => tile.getAttribute("aria-selected") === "true");
+    expect(drawn).toHaveLength(unsorted.length);
+  });
+
+  it("opens a directory on a double click", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+    vi.mocked(filesList).mockClear();
+
+    tiles()[0]?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+
+    await vi.waitFor(() => expect(vi.mocked(filesList)).toHaveBeenCalledWith(HANDLE, "/home/user/logs"));
+  });
+
+  it("opens the row's own menu on a right click", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    tiles()[1]?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await nextTick();
+
+    const entries = useContextMenu().entries.value;
+    expect(ids(entries)).toContain("rename");
+    expect(ids(entries)).toContain("remove");
+  });
+
+  it("filters and searches the grid the same way it filters the list", async () => {
+    await render(unsorted);
+    await pressViewSwitch();
+
+    const field = host.querySelector<HTMLInputElement>("[data-search-input]");
+    if (field === null) {
+      throw new Error("the search field is not on the strip");
+    }
+    field.value = "txt";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(tiles().map((tile) => tile.parentElement?.dataset.path)).toEqual([
+      "/home/user/a.txt",
+      "/home/user/b.txt",
+      "/home/user/c.txt",
+    ]);
+  });
+
+  it("keeps the view this session chose, and opens on it next time", async () => {
+    window.localStorage.clear();
+    await render(unsorted);
+    await pressViewSwitch();
+
+    expect(window.localStorage.getItem("files:view:session-1")).toBe("icons");
+
+    // A second mount of the same session, which is what reopening the panel is.
+    app?.unmount();
+    host.remove();
+    host = document.body.appendChild(document.createElement("div"));
+    await render(unsorted);
+
+    expect(grid(), "the session's own view came back").not.toBeNull();
+  });
+
+  it("draws the list for a session that never chose", async () => {
+    window.localStorage.clear();
+    await render(unsorted);
+
+    expect(grid()).toBeNull();
+    expect(
+      window.localStorage.getItem("files:view:session-1"),
+      "an unasked-for default is not written down",
+    ).toBeNull();
+  });
+});
+
+/**
+ * What is selected, said in the panel's own footer.
+ *
+ * Multi-select has been there since the rows learned shift and ctrl; what was missing was the
+ * panel saying what it added up to. The footer is drawn only while something is selected, which is
+ * the part worth pinning: an empty bar under a directory nobody has clicked on is chrome about
+ * nothing.
+ */
+describe("the selection in the footer", () => {
+  it("is not drawn while nothing is selected", async () => {
+    await render(unsorted);
+
+    expect(host.querySelector("[data-files-selection]")).toBeNull();
+  });
+
+  it("counts what is selected, and goes away when the selection is let go", async () => {
+    await render(unsorted);
+
+    await clickRow(1);
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain("1 selected");
+
+    await clickRow(2, "ctrl");
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain("2 selected");
+
+    await clickRow(0);
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain("1 selected");
+
+    await press("Escape");
+    expect(host.querySelector("[data-files-selection]"), "nothing chosen, nothing to say").toBeNull();
+  });
+
+  it("counts a select-all the same way", async () => {
+    await render(unsorted);
+
+    await press("a", "ctrl");
+
+    expect(host.querySelector("[data-files-selection]")?.textContent).toContain(`${unsorted.length} selected`);
+  });
+
+  it("takes the selection away from its own clear button", async () => {
+    await render(unsorted);
+    await clickRow(1);
+
+    host.querySelector<HTMLButtonElement>("[data-files-selection-clear]")?.click();
+    await nextTick();
+
+    expect(selectedRows()).toEqual([]);
+    expect(host.querySelector("[data-files-selection]")).toBeNull();
+  });
+
+  it("downloads the whole selection from its own button", async () => {
+    vi.mocked(filesDownload).mockClear();
+    await render(unsorted);
+    await clickRow(0);
+    await clickRow(2, "ctrl");
+
+    host.querySelector<HTMLButtonElement>("[data-files-selection-download]")?.click();
+    await nextTick();
+
+    // The two rows chosen, in the order the listing draws them: the folder first, then the file.
+    expect(vi.mocked(filesDownload)).toHaveBeenCalledWith(
+      HANDLE,
+      ["/home/user/logs", "/home/user/b.txt"],
+      "Choose the folder to download into",
+      "",
+      expect.any(Boolean),
+    );
+  });
+
+  it("asks about the whole selection from its own delete button", async () => {
+    await render(unsorted);
+    await clickRow(1);
+    await clickRow(2, "ctrl");
+
+    host.querySelector<HTMLButtonElement>("[data-files-selection-delete]")?.click();
+    await nextTick();
+
+    expect(confirmDialog().textContent).toContain("Delete these 2 items?");
+  });
+});
+
+/**
+ * A prompt in the directory being looked at, from the directory's own menu.
+ *
+ * The toolbar has had this action since the panel was built, and it only ever spoke to a terminal
+ * that was already open. The menu entry is the same intention reached from the pointer, and it is
+ * the one that can also open the shell: a browser opened on its own — from the file manager's entry,
+ * or as a tab of its own — has no terminal behind it at all, and asking for a prompt there used to
+ * be a button that did nothing.
+ */
+describe("opening a terminal here", () => {
+  /** A saved session, which is what `openTerminalTab` needs to dial. */
+  const session: Session = {
+    id: "session-1",
+    name: "web",
+    protocol: "ssh",
+    host: "example.test",
+    port: 22,
+    user: "root",
+    auth: { method: "password", hasSecret: true },
+    terminal: {
+      terminalType: "xterm-256color",
+      keepaliveSeconds: 0,
+      encoding: "utf-8",
+      backspace: "del",
+      forwardAgent: false,
+      record: false,
+    },
+    updatedAt: 0,
+  };
+
+  /** The tab that draws this browser, which is what the panel finds its session through. */
+  function drawTheBrowserAsATab(): TerminalTab {
+    const tab: TerminalTab = {
+      kind: "terminal",
+      id: "tab-1",
+      session,
+      handle: "t1",
+      status: "open",
+      failure: null,
+      panel: { handle: HANDLE, status: "open", failure: null },
+    };
+    useTerminalsStore().tabs.push(tab);
+    return tab;
+  }
+
+  it("offers the entry in the directory's menu", async () => {
+    await render(unsorted);
+    drawTheBrowserAsATab();
+
+    const entries = await rightClickArea();
+
+    expect(ids(entries)).toContain("open-terminal");
+    expect(pick(entries, "open-terminal").labelKey).toBe("menu.openTerminalHere");
+  });
+
+  it("leaves the entry out where the backend has no shell to open", async () => {
+    // WebDAV is a folder and nothing more: there is no prompt behind it to stand in this directory.
+    await render(unsorted, { protocol: "webdav" });
+
+    const entries = await rightClickArea();
+
+    expect(ids(entries)).toContain("refresh");
+    expect(ids(entries)).not.toContain("open-terminal");
+  });
+
+  it("takes the terminal that is already open to this directory", async () => {
+    await render(unsorted);
+    drawTheBrowserAsATab();
+    vi.mocked(commandSend).mockClear();
+
+    const entries = await rightClickArea();
+    await pick(entries, "open-terminal").run();
+
+    await vi.waitFor(() =>
+      expect(vi.mocked(commandSend)).toHaveBeenCalledWith(
+        { kind: "terminals", handles: ["t1"] },
+        "cd -- '/home/user'",
+        true,
+        false,
+      ),
+    );
+    expect(vi.mocked(sessionOpen), "no second shell was dialled for a session that had one").not.toHaveBeenCalled();
+  });
+
+  it("opens a shell for a session that has none, and puts it in this directory", async () => {
+    // The browser is drawn on its own, with no terminal behind it: the case the entry exists for.
+    await render(unsorted);
+    useTerminalsStore().tabs.push({
+      kind: "files",
+      id: "tab-files",
+      session,
+      handle: HANDLE,
+      status: "open",
+      failure: null,
+      packed: true,
+    });
+    vi.mocked(sessionOpen).mockResolvedValue({
+      kind: "opened",
+      handle: "t-new",
+      sessionId: session.id,
+      tunnels: [],
+      tunnelFailures: [],
+    });
+    vi.mocked(commandSend).mockClear();
+
+    const entries = await rightClickArea();
+    await pick(entries, "open-terminal").run();
+
+    await vi.waitFor(() => expect(vi.mocked(sessionOpen)).toHaveBeenCalledWith(session.id));
+    await vi.waitFor(() =>
+      expect(vi.mocked(commandSend)).toHaveBeenCalledWith(
+        { kind: "terminals", handles: ["t-new"] },
+        "cd -- '/home/user'",
+        true,
+        false,
+      ),
+    );
+    // And the tab is in the strip, which is where a shell somebody asked for belongs.
+    expect(useTerminalsStore().tabs.some((tab) => tab.kind === "terminal" && tab.handle === "t-new")).toBe(true);
   });
 });

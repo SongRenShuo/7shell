@@ -24,11 +24,14 @@ import {
   FilePlus,
   ClipboardPaste,
   FolderPlus,
+  LayoutGrid,
+  List,
   ListTree,
   LoaderCircle,
   RefreshCw,
   Search,
   Terminal,
+  Trash2,
   Upload,
   X,
 } from "@lucide/vue";
@@ -79,9 +82,19 @@ import {
   parentPath,
 } from "@/lib/files/format";
 import { INITIAL_ORDER, type ListingSort, type Order, orderEntries, pressed } from "@/lib/files/order";
-import { loadOrder, pushRecent, saveOrder } from "@/lib/files/panelMemory";
-import { type Band, type Point, type RowBand, bandBetween, isDrag, rowsInBand, scrollStep } from "@/lib/files/marquee";
-import { rowBands, rowWindow } from "@/lib/files/window";
+import { type ListingView, loadOrder, loadView, pushRecent, saveOrder, saveView } from "@/lib/files/panelMemory";
+import {
+  type Band,
+  type Point,
+  type RowBand,
+  bandBetween,
+  isDrag,
+  rectBetween,
+  rowsInBand,
+  scrollStep,
+} from "@/lib/files/marquee";
+import { tileOf } from "@/lib/files/tiles";
+import { gridBands, gridWindow, rowBands, rowWindow } from "@/lib/files/window";
 import {
   NOTHING_SELECTED,
   type Selection,
@@ -105,10 +118,11 @@ import { useAppStore } from "@/stores/app";
 import { useCommandsStore } from "@/stores/commands";
 import { useFilesStore } from "@/stores/files";
 import { usePreferencesStore } from "@/stores/preferences";
-import { type TerminalTab, useTerminalsStore } from "@/stores/terminals";
+import { type TerminalTab, sessionOf, useTerminalsStore } from "@/stores/terminals";
 import type { Protocol } from "@/types/generated/protocols";
+import { protocolSupports } from "@/types/generated/protocols";
 import type { TerminalPanelPlacement } from "@/types/app";
-import type { SftpEntry } from "@/types/session";
+import type { Session, SftpEntry } from "@/types/session";
 
 const props = withDefaults(
   defineProps<{
@@ -237,6 +251,50 @@ const twoPanes = computed(() => preferences.filesLayout === "tree");
 const treeAvailable = computed(() => twoPanes.value && !props.compact);
 const showTree = computed(() => treeAvailable.value && preferences.filesTreeVisible);
 
+/**
+ * How this panel draws the directory: a column of rows, or a grid of icons.
+ *
+ * A view of this panel rather than a fact about the directory, like the order and the selection —
+ * but unlike those two it is remembered for the session (`panelMemory`, on the same key convention
+ * as the order), because "I browse this server as icons" is a habit worth keeping through a tab
+ * switch and a restart. Both views are the same listing: the same rows, the same selection, the
+ * same gestures. Only the boxes they are drawn in change.
+ */
+const view = ref<ListingView>("list");
+const iconsView = computed(() => view.value === "icons");
+
+/**
+ * The session this browser belongs to, found through the tab that is drawing it.
+ *
+ * A browser is drawn either as a tab of its own or inside a terminal's panel, and in both shapes
+ * the tab is what carries the session. It is not the browser's own `sessionId`: a container's or a
+ * pod's browser is a pseudo-session the tab invents, and there is no shell behind that name to
+ * open anything in.
+ */
+const hostSession = computed(() => {
+  const tab = terminals.tabs.find((entry) => {
+    if (entry.kind === "files") {
+      return entry.handle === props.handle;
+    }
+    if (entry.kind === "terminal") {
+      return entry.panel?.handle === props.handle;
+    }
+    return false;
+  });
+  return tab ? sessionOf(tab) : null;
+});
+
+/** Whether a shell could be opened for this browser at all: a WebDAV or FTP folder has none. */
+const terminalSession = computed(() => {
+  const session = hostSession.value;
+  return session !== null && protocolSupports(session.protocol, "shell") ? session : null;
+});
+
+/** Whether the host behind this browser is known to speak Windows, where a POSIX `cd` is not it. */
+function speaksWindows(session: Session): boolean {
+  return terminals.systemOf(session)?.kernel === "Windows";
+}
+
 /** The terminal of this browser's session, preferring the one on screen when several are open. */
 const locateHandle = computed<string | null>(() => {
   const sessionId = files.browser(props.handle)?.sessionId;
@@ -256,12 +314,27 @@ const locateHandle = computed<string | null>(() => {
   }
   // The file manager can be reached over SFTP to a Windows shell, where a POSIX `cd` is not the
   // way to change directory. There is no terminal answer that is better than leaving it disabled.
-  return terminals.systemOf(chosen.session)?.kernel === "Windows" ? null : chosen.handle;
+  return speaksWindows(chosen.session) ? null : chosen.handle;
+});
+
+/**
+ * Whether "open a terminal here" can do anything: there is a shell to open, and it is not known to
+ * be a Windows one. A host that has not said what it is yet counts as usable — the first terminal
+ * this opens is what will make it say.
+ */
+const canOpenTerminalHere = computed(() => {
+  const session = terminalSession.value;
+  return session !== null && !speaksWindows(session);
 });
 
 /** Quotes a remote path for the POSIX shell the terminal is running. */
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Takes one shell to the directory on screen. */
+async function sendHere(handle: string, path: string): Promise<void> {
+  await commands.sendLineTo(handle, `cd -- ${shellQuote(path)}`);
 }
 
 async function locateTerminal(): Promise<void> {
@@ -270,7 +343,51 @@ async function locateTerminal(): Promise<void> {
   if (handle === null || !path) {
     return;
   }
-  await commands.sendLineTo(handle, `cd -- ${shellQuote(path)}`);
+  await sendHere(handle, path);
+}
+
+/**
+ * "Open a terminal here": the toolbar's locate when a shell exists, and a new shell when it does not.
+ *
+ * The two are one gesture because they are one intention — "I want a prompt in this directory".
+ * Reusing the shell already open on the session is what the toolbar has always done, and it is
+ * what somebody with a terminal beside the panel expects; a session with no terminal at all (a
+ * browser opened on its own, or one opened from the file manager's entry) gets one, and it is put
+ * in this directory rather than in the home the shell starts in.
+ *
+ * The new tab is the store's ordinary `openTerminalTab`, which is the same door the workbench's
+ * terminal entry uses. Nothing here decides where the tab is drawn: that is the store's, and this
+ * channel only asks for a shell.
+ */
+async function openTerminalHere(): Promise<void> {
+  const path = files.browser(props.handle)?.path;
+  if (!path) {
+    return;
+  }
+
+  const open = locateHandle.value;
+  if (open !== null) {
+    await sendHere(open, path);
+    return;
+  }
+
+  const session = terminalSession.value;
+  if (session === null || speaksWindows(session)) {
+    return;
+  }
+
+  // `openTerminalTab` answers the new *tab's* id, not the shell's handle: the handle is what the
+  // command is sent to, so the tab is looked up again rather than guessed at.
+  const tabId = await terminals.openTerminalTab(session);
+  if (tabId === null) {
+    return;
+  }
+  const opened = terminals.tabs.find((entry): entry is TerminalTab => entry.kind === "terminal" && entry.id === tabId);
+  const handle = opened?.handle ?? null;
+  if (handle === null) {
+    return;
+  }
+  await sendHere(handle, path);
 }
 
 /**
@@ -289,16 +406,17 @@ type FileActionKey =
   | "download"
   | "paste"
   | "locate"
+  | "view"
   | "tree"
   | "columns";
 
 const ACTION_ORDER = computed<FileActionKey[]>(() =>
-  ["refresh", "newFile", "newFolder", "upload", "download", "paste", "locate", "tree", "columns"].filter(
+  ["refresh", "newFile", "newFolder", "upload", "download", "paste", "locate", "view", "tree", "columns"].filter(
     (key): key is FileActionKey => key !== "tree" || treeAvailable.value,
   ),
 );
 
-const ACTION_ICONS: Record<FileActionKey, Component> = {
+const ACTION_ICONS: Record<Exclude<FileActionKey, "view">, Component> = {
   refresh: RefreshCw,
   newFile: FilePlus,
   newFolder: FolderPlus,
@@ -309,6 +427,17 @@ const ACTION_ICONS: Record<FileActionKey, Component> = {
   tree: ListTree,
   columns: Columns3,
 };
+
+/**
+ * The glyph of an action, which for the view switch is the view it would turn the listing into.
+ *
+ * A switch that drew the view it is already in would be a button nobody can read: the shape on it
+ * is the answer to "what happens if I press this", which is the convention the tree button beside
+ * it already follows.
+ */
+function actionIcon(key: FileActionKey): Component {
+  return key === "view" ? (iconsView.value ? List : LayoutGrid) : ACTION_ICONS[key];
+}
 
 const actionRow = ref<HTMLElement | null>(null);
 const actionWidth = ref(0);
@@ -348,6 +477,8 @@ function actionLabel(key: FileActionKey): string {
       return t("files.paste.label");
     case "locate":
       return t("files.locateTerminal");
+    case "view":
+      return t(iconsView.value ? "files.view.list" : "files.view.icons");
     case "tree":
       return t(preferences.filesTreeVisible ? "files.tree.hide" : "files.tree.show");
     case "columns":
@@ -367,7 +498,6 @@ function actionDisabled(key: FileActionKey): boolean {
       return false;
   }
 }
-
 function runAction(key: FileActionKey): void {
   moreOpen.value = false;
   switch (key) {
@@ -391,6 +521,9 @@ function runAction(key: FileActionKey): void {
       return;
     case "locate":
       void locateTerminal();
+      return;
+    case "view":
+      toggleView();
       return;
     case "tree":
       void preferences.setFilesTreeVisible(!preferences.filesTreeVisible);
@@ -786,6 +919,10 @@ const {
  * which is the same space the marquee is drawn in. `scrolled` is what the browser reports, and
  * `rowsStart` is where the first row actually begins inside that space — the headings and the
  * padding are above it, and the difference is what the arithmetic wants.
+ *
+ * The grid is the same arithmetic read across: a row of tiles is one "row", so the window is
+ * counted in rows and handed back as a range of entries, and the spacers above and below are always
+ * a whole number of rows tall. That is what keeps the columns under the tiles above them.
  */
 const OVERSCAN_ROWS = 6;
 const scrolled = ref(0);
@@ -795,15 +932,33 @@ const rowPitch = ref(0);
 const rowsStart = ref(0);
 /** How tall the sticky headings are, so a row brought into view is not brought in under them. */
 const headingsHeight = ref(0);
+/**
+ * The grid's own measurements: how many tiles a row holds, how far apart they are and how wide one
+ * is. Measured from the drawn tiles rather than computed from a class, because the room a panel has
+ * is the panel's and the grid fills whatever it is given.
+ */
+const gridColumns = ref(0);
+const gridColumnPitch = ref(0);
+const gridTileWidth = ref(0);
+const gridLeft = ref(0);
 
 const drawnWindow = computed(() =>
-  rowWindow({
-    scrolled: Math.max(0, scrolled.value - rowsStart.value),
-    viewport: viewportHeight.value,
-    pitch: rowPitch.value,
-    count: ordered.value.length,
-    overscan: OVERSCAN_ROWS,
-  }),
+  iconsView.value
+    ? gridWindow({
+        scrolled: Math.max(0, scrolled.value - rowsStart.value),
+        viewport: viewportHeight.value,
+        pitch: rowPitch.value,
+        columns: gridColumns.value,
+        count: ordered.value.length,
+        overscan: OVERSCAN_ROWS,
+      })
+    : rowWindow({
+        scrolled: Math.max(0, scrolled.value - rowsStart.value),
+        viewport: viewportHeight.value,
+        pitch: rowPitch.value,
+        count: ordered.value.length,
+        overscan: OVERSCAN_ROWS,
+      }),
 );
 /** The rows that exist right now, which is what the listing draws. */
 const drawn = computed(() => ordered.value.slice(drawnWindow.value.first, drawnWindow.value.last));
@@ -820,6 +975,9 @@ function drawnRows(): HTMLElement[] {
  * because it can be fractional: a scaled interface draws rows 27.5 pixels tall, and half a pixel is
  * twenty-five thousand over fifty thousand rows. Called when the layout can have changed — a new
  * directory, a resized panel — never on scroll, where only the offset moves.
+ *
+ * For the grid the same call also reads the columns: the tiles of the first drawn row share a top,
+ * so counting the ones that do is how wide the grid ended up without asking a class anything.
  */
 function measureListing(): void {
   const element = listing.value;
@@ -840,9 +998,32 @@ function measureListing(): void {
   }
 
   const first = top.getBoundingClientRect();
+
+  if (iconsView.value) {
+    const firstRow = rows.filter((row) => Math.abs(row.getBoundingClientRect().top - first.top) < 1);
+    const second = firstRow[1];
+    const secondBox = second?.getBoundingClientRect();
+    const tiles = firstRow.length;
+    gridColumns.value = tiles;
+    gridTileWidth.value = first.width;
+    gridLeft.value = top.offsetLeft;
+    gridColumnPitch.value = secondBox ? secondBox.left - first.left : first.width;
+
+    // The next row down, which is the first tile of the second row: its top minus this row's is the
+    // pitch, and it is measured rather than assumed because the gap is part of the stylesheet.
+    const below = rows[tiles];
+    const belowBox = below?.getBoundingClientRect();
+    rowPitch.value = belowBox ? belowBox.top - first.top : first.height;
+    // Where the first drawn row starts in content coordinates. The rows above it are whole rows.
+    const drawnRowIndex = tiles > 0 ? Math.floor(drawnWindow.value.first / tiles) : 0;
+    rowsStart.value = top.offsetTop - drawnRowIndex * rowPitch.value;
+    return;
+  }
+
   const second = next?.getBoundingClientRect();
-  rowPitch.value = second ? second.top - first.top : first.height;
-  rowsStart.value = top.offsetTop - drawnWindow.value.first * rowPitch.value;
+  const listPitch = second ? second.top - first.top : first.height;
+  rowPitch.value = listPitch;
+  rowsStart.value = top.offsetTop - drawnWindow.value.first * listPitch;
 }
 
 /** The listing scrolled. Only the offset moves: the rows under it have not changed size. */
@@ -854,7 +1035,8 @@ function onListingScroll(): void {
  * Brings a row into view, for a keyboard that walks past the bottom of the screen.
  *
  * Worked out from the row's position in the list rather than from its element: the row being walked
- * to is usually not drawn yet, which is the whole point of walking to it.
+ * to is usually not drawn yet, which is the whole point of walking to it. In the grid the position
+ * is a column of a row rather than an index down the list, which is the only difference.
  */
 function reveal(path: string): void {
   const element = listing.value;
@@ -863,7 +1045,11 @@ function reveal(path: string): void {
     return;
   }
 
-  const top = rowsStart.value + index * rowPitch.value;
+  const vertical =
+    iconsView.value && gridColumns.value > 0
+      ? rowsStart.value + Math.floor(index / gridColumns.value) * rowPitch.value
+      : rowsStart.value + index * rowPitch.value;
+  const top = vertical;
   const bottom = top + rowPitch.value;
   if (top - headingsHeight.value < element.scrollTop) {
     element.scrollTop = top - headingsHeight.value;
@@ -964,11 +1150,23 @@ function orderBy(column: ListingSort): void {
 /**
  * What this session remembers, restored when the session arrives and kept as it is used.
  *
- * The order the listing was last drawn in comes back when the panel opens onto a session
- * (`panelMemory`, keyed with the session id — LESSONS I15), and the directories the session walks
- * into collect into the recent list the recent menu offers. Both are device-side memories: a full
- * or refusing store costs the memory, never the panel, and nothing about them reaches the server.
+ * The order the listing was last drawn in and the view it was drawn as come back when the panel
+ * opens onto a session (`panelMemory`, keyed with the session id — LESSONS I15), and the directories
+ * the session walks into collect into the recent list the recent menu offers. All of them are
+ * device-side memories: a full or refusing store costs the memory, never the panel, and nothing
+ * about them reaches the server.
  */
+
+/**
+ * The view last read out of the store, so the write-back watcher can tell a restore from a choice.
+ *
+ * The two are the same assignment and different intentions: a panel that restores what the session
+ * remembered must not then write it down again as if somebody had pressed the switch — and a panel
+ * whose session arrives after it mounted (the browser opens a moment later) restores through a
+ * watcher, which the view's own watcher is already listening to.
+ */
+let restoredView: ListingView | null = null;
+
 watch(
   () => browser.value?.sessionId,
   (session) => {
@@ -979,6 +1177,8 @@ watch(
     if (restored !== null) {
       order.value = restored;
     }
+    restoredView = loadView(session);
+    view.value = restoredView;
   },
   { immediate: true },
 );
@@ -987,6 +1187,21 @@ watch(order, (value) => {
   const session = browser.value?.sessionId;
   if (session !== undefined) {
     saveOrder(session, value);
+  }
+});
+
+/** What pressing the view switch does: the other shape, remembered for this session. */
+function toggleView(): void {
+  view.value = iconsView.value ? "list" : "icons";
+}
+
+watch(view, (value) => {
+  if (value === restoredView) {
+    return;
+  }
+  const session = browser.value?.sessionId;
+  if (session !== undefined) {
+    saveView(session, value);
   }
 });
 
@@ -1349,11 +1564,25 @@ function contentPoint(event: PointerEvent): Point {
  * and a drag held past an edge scrolls, so the rows a rectangle should cover are exactly the ones
  * that are not drawn yet. Where they would be is the only thing that knows about them.
  *
+ * The grid adds the horizontal extent, because a tile only covers its own column: the same
+ * arithmetic with the row read across, so a rectangle over the middle of a tile row takes the
+ * tiles it passes over rather than the whole row.
+ *
  * The drawn rows are the fallback for a listing that has never been laid out, where no row height is
  * known and they are the only thing there is to go on.
  */
 function measureRows(): RowBand[] {
-  if (rowPitch.value > 0) {
+  if (iconsView.value && rowPitch.value > 0 && gridColumns.value > 0) {
+    return gridBands(rows.value, {
+      start: rowsStart.value,
+      pitch: rowPitch.value,
+      columns: gridColumns.value,
+      columnPitch: gridColumnPitch.value > 0 ? gridColumnPitch.value : gridTileWidth.value,
+      tileWidth: gridTileWidth.value,
+      left: gridLeft.value,
+    });
+  }
+  if (!iconsView.value && rowPitch.value > 0) {
     return rowBands(rows.value, rowsStart.value, rowPitch.value);
   }
 
@@ -1361,6 +1590,8 @@ function measureRows(): RowBand[] {
     path: row.dataset.path ?? "",
     top: row.offsetTop,
     bottom: row.offsetTop + row.offsetHeight,
+    left: row.offsetLeft,
+    right: row.offsetLeft + row.offsetWidth,
   }));
 }
 
@@ -1399,7 +1630,11 @@ function onListingPointerMove(event: PointerEvent): void {
   }
   drag.moved = true;
 
-  const band = bandBetween(drag.from, contentPoint(event));
+  // A list's rows span the width, so the band's vertical extent is the whole answer there; a grid's
+  // tiles do not, so the same corners are read as a rectangle. One drag gesture, two readings.
+  const band = iconsView.value
+    ? rectBetween(drag.from, contentPoint(event))
+    : bandBetween(drag.from, contentPoint(event));
   marquee.value = band;
   const covered = rowsInBand(drag.rows, band);
   selection.value = { paths: covered, anchor: covered[0] ?? null, lead: covered[covered.length - 1] ?? null };
@@ -1758,6 +1993,11 @@ function openEntryMenu(event: MouseEvent, entry: SftpEntry): void {
  * The whole scroll area carries it, the sticky column headings included: those headings are part of
  * the same listing, and a strip a few pixels tall that swallowed a right-click would be worse than one
  * that offers the directory's actions.
+ *
+ * "Open a terminal here" rides on this same menu because it is an action about the *directory* rather
+ * than about any row in it: the prompt it opens stands where this panel is standing. It is left off
+ * where the backend has no shell to reach, which is the same condition the toolbar's locate button
+ * uses to disable itself.
  */
 function openAreaMenu(event: MouseEvent): void {
   const current = browser.value;
@@ -1782,6 +2022,7 @@ function openAreaMenu(event: MouseEvent): void {
         paste: () => void pasteClipboard(),
         refresh: () => void files.navigate(props.handle, current.path),
         togglePacked: () => void preferences.setPackedTransfer(!preferences.packedTransfer),
+        openTerminal: canOpenTerminalHere.value ? () => void openTerminalHere() : undefined,
       },
     ),
   );
@@ -2051,6 +2292,18 @@ function openAreaMenu(event: MouseEvent): void {
           <Terminal :size="12" />
         </button>
         <button
+          v-if="actionVisible('view')"
+          type="button"
+          data-files-view
+          class="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          :aria-pressed="iconsView"
+          :title="actionLabel('view')"
+          :aria-label="actionLabel('view')"
+          @click="runAction('view')"
+        >
+          <component :is="actionIcon('view')" :size="12" />
+        </button>
+        <button
           v-if="treeAvailable && actionVisible('tree')"
           type="button"
           data-files-tree
@@ -2131,7 +2384,7 @@ function openAreaMenu(event: MouseEvent): void {
                 :disabled="actionDisabled(key)"
                 @click="runAction(key)"
               >
-                <component :is="ACTION_ICONS[key]" :size="12" class="shrink-0 text-muted-foreground" />
+                <component :is="actionIcon(key)" :size="12" class="shrink-0 text-muted-foreground" />
                 {{ actionLabel(key) }}
               </button>
               <template v-if="hiddenActions.includes('columns')">
@@ -2267,8 +2520,12 @@ function openAreaMenu(event: MouseEvent): void {
             The headings are pinned, and they are the surface rather than a tint over it: a row that
             scrolls under a translucent strip is read through it, as two rows of text on top of each
             other. The tables on the inspect pages carry the same background for the same reason.
+
+            They belong to the list and not to the grid: an icon view has no columns to head, and a
+            strip over a grid of tiles would be a row of labels over nothing.
           -->
           <div
+            v-if="!iconsView"
             data-listing-header
             class="sticky top-0 flex gap-1.5 border-b border-border bg-background px-1.5 py-1.5 text-[10px] font-medium tracking-wide text-muted-foreground uppercase"
             :style="{ minWidth: `${columnsMinWidth}px` }"
@@ -2390,7 +2647,7 @@ function openAreaMenu(event: MouseEvent): void {
             The list carries the same least width the headings do, for the same reason: a panel too
             narrow for the columns scrolls them rather than squeezing the name column to nothing.
           -->
-          <ul class="p-1.5" :style="{ minWidth: `${columnsMinWidth}px` }">
+          <ul v-if="!iconsView" class="p-1.5" :style="{ minWidth: `${columnsMinWidth}px` }">
             <!--
               The parent directory, where file managers that show one put it: above the entries,
               below the headings, scrolling with the list. It is navigation rather than an entry —
@@ -2507,17 +2764,206 @@ function openAreaMenu(event: MouseEvent): void {
           </ul>
 
           <!--
+            The same listing as a grid of icons: one picture per thing on a coloured plate, and its
+            name under it on one line. Every gesture the list has is answered here too — a click
+            selects, the modifiers extend, a double-click opens, a right-click opens the row's menu —
+            because it is the same rows drawn in different boxes rather than a second listing.
+
+            The columns are the browser's: `repeat(auto-fill, ...)` fills the width it is given, and
+            the measurement reads back how many tiles ended up in a row. The spacers span the whole
+            row and stand in for the rows not drawn, which is what keeps the scrollbar honest.
+          -->
+          <ul
+            v-else
+            data-files-grid
+            class="grid content-start gap-1 p-1.5"
+            :style="{ gridTemplateColumns: 'repeat(auto-fill, minmax(5rem, 1fr))' }"
+          >
+            <li v-if="parent !== null" class="list-none">
+              <button
+                type="button"
+                data-files-parent
+                class="flex w-full flex-col items-center gap-1 rounded-lg px-1 py-2 transition-colors hover:bg-accent/50"
+                :title="t('files.parentHint')"
+                :aria-label="t('files.up')"
+                @pointerdown.stop
+                @dblclick="go(parent)"
+                @keydown.enter.prevent.stop="go(parent)"
+                @keydown.space.prevent.stop="go(parent)"
+              >
+                <span
+                  class="grid size-9 shrink-0 place-items-center rounded-[0.6rem] text-white shadow-[0_2px_6px_rgba(0,0,0,0.35)]"
+                  :class="tileOf({ name: '..', kind: 'directory' }).tone"
+                >
+                  <component :is="tileOf({ name: '..', kind: 'directory' }).icon" :size="18" :stroke-width="1.8" />
+                </span>
+                <span class="w-full truncate text-center text-[11px] leading-tight">..</span>
+              </button>
+            </li>
+            <li
+              v-if="!browser.loading && browser.entries.length === 0"
+              class="col-span-full list-none px-3 py-6 text-center text-xs text-muted-foreground"
+            >
+              {{ t("files.empty") }}
+            </li>
+            <li
+              v-else-if="!browser.loading && ordered.length === 0"
+              class="col-span-full list-none px-3 py-6 text-center text-xs text-muted-foreground"
+            >
+              {{
+                searchActive
+                  ? t("files.search.noMatches", { query: searchQuery.trim() })
+                  : t("files.filter.empty", { query: filterQuery })
+              }}
+            </li>
+            <li
+              v-if="drawnWindow.before > 0"
+              aria-hidden="true"
+              class="col-span-full"
+              :style="{ height: `${drawnWindow.before}px` }"
+            ></li>
+            <li v-for="entry in drawn" :key="entry.path" :data-path="entry.path" class="list-none">
+              <div
+                :id="rowId(entry.path)"
+                role="option"
+                :aria-selected="selection.paths.includes(entry.path)"
+                :class="
+                  cn(
+                    'flex flex-col items-center gap-1 rounded-lg px-1 py-2',
+                    selection.paths.includes(entry.path) ? 'bg-accent' : 'hover:bg-accent/50',
+                    selection.lead === entry.path && 'ring-1 ring-primary/50 ring-inset',
+                  )
+                "
+                @click="clickRow($event, entry)"
+                @dblclick="enter(entry)"
+                @contextmenu="openEntryMenu($event, entry)"
+              >
+                <!--
+                  The plate and the glyph: the desktop's own language, so a file icon here and a
+                  door on the desktop are read the same way. The tone is `tileOf`'s, which takes
+                  its family from the same `/90` plates the doors use.
+                -->
+                <span
+                  data-file-tile
+                  class="grid size-9 shrink-0 place-items-center rounded-[0.6rem] text-white shadow-[0_2px_6px_rgba(0,0,0,0.35)]"
+                  :class="tileOf(entry).tone"
+                >
+                  <component :is="tileOf(entry).icon" :size="18" :stroke-width="1.8" />
+                </span>
+                <input
+                  v-if="renaming === entry.path"
+                  :ref="takeRenameField"
+                  :value="renameText"
+                  data-file-name
+                  type="text"
+                  spellcheck="false"
+                  class="w-full min-w-0 rounded-sm border border-border bg-background px-1 py-0.5 text-center text-[11px] select-text focus:border-primary focus:outline-none"
+                  :aria-label="t('files.rename.name')"
+                  @input="renameText = ($event.target as HTMLInputElement).value"
+                  @click.stop
+                  @dblclick.stop
+                  @keydown.stop
+                  @keydown.enter.prevent="submitRename(true)"
+                  @keydown.escape.prevent="cancelRename()"
+                  @blur="submitRename()"
+                />
+                <span
+                  v-else
+                  data-file-name
+                  class="w-full truncate text-center text-[11px] leading-tight"
+                  :title="entry.name"
+                  >{{ entry.name }}</span
+                >
+              </div>
+            </li>
+            <li
+              v-if="drawnWindow.after > 0"
+              aria-hidden="true"
+              class="col-span-full"
+              :style="{ height: `${drawnWindow.after}px` }"
+            ></li>
+          </ul>
+
+          <!--
             The rectangle being dragged, drawn inside the scroller so it travels with the rows it is
             covering. It never takes a pointer: the drag belongs to the listing underneath it.
+
+            A list's rectangle spans the listing, because its rows do; a grid's is the rectangle the
+            pointer actually drew, because a tile is only as wide as itself.
           -->
           <div
             v-if="marquee"
-            class="pointer-events-none absolute inset-x-0 border border-primary/50 bg-primary/10"
-            :style="{ top: `${marquee.top}px`, height: `${marquee.bottom - marquee.top}px` }"
+            class="pointer-events-none absolute border border-primary/50 bg-primary/10"
+            :class="iconsView ? undefined : 'inset-x-0'"
+            :style="
+              iconsView
+                ? {
+                    top: `${marquee.top}px`,
+                    height: `${marquee.bottom - marquee.top}px`,
+                    left: `${marquee.left ?? 0}px`,
+                    width: `${(marquee.right ?? 0) - (marquee.left ?? 0)}px`,
+                  }
+                : { top: `${marquee.top}px`, height: `${marquee.bottom - marquee.top}px` }
+            "
           ></div>
         </div>
       </div>
     </div>
+
+    <!--
+      What is selected, when something is.
+
+      A multi-select is only useful if the panel says what is in it: a person who has ctrl-clicked
+      their way down a column of files needs the count and the two actions they came for, in one
+      place that does not move as the selection grows. It is drawn only while something is selected —
+      an empty bar under a directory nobody has clicked on would be chrome about nothing — and it
+      sits below the listing because the listing is what it is about.
+
+      The two actions are the ones the menu already carries, reached without opening it: download
+      the selection, and delete it. Everything else — copy, cut, permissions, properties — is one
+      edit or one dialog at a time, and a row of buttons for each of those would be a toolbar of
+      things most selections do not want.
+    -->
+    <footer
+      v-if="chosen.length > 0"
+      data-files-selection
+      class="flex shrink-0 items-center gap-2 border-t border-border px-3 py-1.5 text-[11px]"
+    >
+      <span class="min-w-0 truncate text-muted-foreground" role="status">
+        {{ t("files.selection.count", { count: chosen.length }) }}
+      </span>
+      <button
+        type="button"
+        data-files-selection-clear
+        class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('files.selection.clear')"
+        :aria-label="t('files.selection.clear')"
+        @click="selection = clear()"
+      >
+        <X :size="11" />
+      </button>
+      <span class="flex-1"></span>
+      <button
+        type="button"
+        data-files-selection-download
+        class="flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('files.action.download')"
+        @click="download(chosen, supportsPacked && preferences.packedTransfer)"
+      >
+        <Download :size="11" />
+        {{ t("files.action.download") }}
+      </button>
+      <button
+        type="button"
+        data-files-selection-delete
+        class="flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-destructive transition-colors hover:bg-destructive/10"
+        :title="t('files.action.remove')"
+        @click="startRemove(chosen)"
+      >
+        <Trash2 :size="11" />
+        {{ t("files.action.remove") }}
+      </button>
+    </footer>
 
     <FileEditor
       :open="editing !== null"
