@@ -356,3 +356,34 @@ describe("the services window's three states", () => {
     expect(openedForwards).toBe(1);
   });
 });
+
+describe("the services window on a narrow surface", () => {
+  it("makes the window its own container and folds the rows' button words, not the rows", async () => {
+    // Two labelled buttons on every row is the first thing to crowd the address and the process —
+    // but a window is whatever size somebody dragged it to, so the answer is the window's own
+    // width (`@container/services`), never the application window's. In a test document nothing
+    // lays out, so the narrow branch is read off the markup: the class is the mechanism.
+    await mount(Promise.resolve(OVERVIEW));
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+
+    expect(windowBody().className, "the window is the container").toContain("@container/services");
+
+    const row = rows()[0]!;
+    const actions = [...row.querySelectorAll<HTMLButtonElement>("button")];
+    expect(actions.length, "both ways in are still buttons on the row").toBe(2);
+    for (const action of actions) {
+      expect(action.getAttribute("aria-label"), "each keeps its name without its word").toBeTruthy();
+      expect(action.getAttribute("title"), "and says it on hover").toBe(action.getAttribute("aria-label"));
+      const word = action.querySelector("span");
+      expect(word, "the word is the element the narrow branch folds").not.toBeNull();
+      expect(word!.className, "folded below the row's narrow width").toContain("@max-[30rem]/services:hidden");
+    }
+
+    // Folding a word is not losing the action: the button still runs the same call.
+    actions[0]!.click();
+    await nextTick();
+    expect(openMock, "the tunnel is still opened by the folded button").toHaveBeenCalled();
+  });
+});

@@ -306,7 +306,14 @@ function dropOpen(): void {
 </script>
 
 <template>
-  <section class="flex min-h-0 flex-1 flex-col overflow-hidden" data-workbench-forwards-window>
+  <!--
+    The window is its own container: a desktop window is whatever size somebody dragged it to. The
+    add form's labels sit beside their inputs, which is right at the window's default size and wrong
+    at its floor — four fields squeezed to a few characters each so their words can stay on the
+    line. Below the form's own narrow width each label takes a line of its own; nothing is hidden,
+    and every field is still the field it was.
+  -->
+  <section class="@container/forwards flex min-h-0 flex-1 flex-col overflow-hidden" data-workbench-forwards-window>
     <!-- The refusal, for a window hosted by a session that carries no forwards. -->
     <div v-if="!hosted" class="flex min-h-0 flex-1 items-center justify-center p-6 text-center">
       <p class="max-w-sm text-xs text-muted-foreground">{{ t("workbench.desktop.forwards.notHosted") }}</p>
@@ -465,7 +472,7 @@ function dropOpen(): void {
         </div>
 
         <div class="flex flex-wrap items-center gap-x-2 gap-y-2 text-xs">
-          <label class="flex items-center gap-1.5">
+          <label class="flex items-center gap-1.5 @max-[32rem]/forwards:flex-col @max-[32rem]/forwards:items-start">
             <span class="text-muted-foreground">{{
               t(mode === "remote" ? "workbench.desktop.forwards.bindHostServer" : "workbench.desktop.forwards.bindHost")
             }}</span>
@@ -476,7 +483,7 @@ function dropOpen(): void {
               class="w-28 rounded-md border border-border bg-background px-2 py-1 font-mono text-[11px] focus:border-primary focus:outline-none"
             />
           </label>
-          <label class="flex items-center gap-1.5">
+          <label class="flex items-center gap-1.5 @max-[32rem]/forwards:flex-col @max-[32rem]/forwards:items-start">
             <span class="text-muted-foreground">{{
               t(mode === "remote" ? "workbench.desktop.forwards.bindPortServer" : "workbench.desktop.forwards.bindPort")
             }}</span>
@@ -489,7 +496,7 @@ function dropOpen(): void {
             />
           </label>
           <template v-if="mode === 'local' || mode === 'remote'">
-            <label class="flex items-center gap-1.5">
+            <label class="flex items-center gap-1.5 @max-[32rem]/forwards:flex-col @max-[32rem]/forwards:items-start">
               <span class="text-muted-foreground">{{
                 t(
                   mode === "remote"
@@ -504,7 +511,7 @@ function dropOpen(): void {
                 class="w-28 rounded-md border border-border bg-background px-2 py-1 font-mono text-[11px] focus:border-primary focus:outline-none"
               />
             </label>
-            <label class="flex items-center gap-1.5">
+            <label class="flex items-center gap-1.5 @max-[32rem]/forwards:flex-col @max-[32rem]/forwards:items-start">
               <span class="text-muted-foreground">{{
                 t(
                   mode === "remote"

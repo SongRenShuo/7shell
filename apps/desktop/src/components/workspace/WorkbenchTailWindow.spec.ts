@@ -374,3 +374,34 @@ describe("the tail window's line frequency", () => {
     }
   });
 });
+
+describe("the tail window on a narrow surface", () => {
+  it("lets the reading's header wrap, so the path keeps its width instead of the four being squeezed", async () => {
+    // The header carries the path, the frequency strip, the count and the pause button on one
+    // line. Every one of them is `shrink-0` except the path, so without a wrap the path — the one
+    // thing the window is about — is what gives way, and it gives way to a few characters.
+    openMock.mockResolvedValue("tail-1");
+    await mount(windowProps());
+    pathInput().value = "/var/log/app.log";
+    pathInput().dispatchEvent(new Event("input"));
+    await nextTick();
+    followButton().click();
+    for (let turn = 0; turn < 6; turn += 1) {
+      await Promise.resolve();
+    }
+    await nextTick();
+
+    expect(windowBody().className, "the window is the container").toContain("@container/tail");
+
+    const header = windowBody().querySelector("header");
+    expect(header, "the reading's header is drawn").not.toBeNull();
+    expect(header!.className, "the header wraps rather than clipping").toContain("flex-wrap");
+
+    // Wrapping took nothing away: the path, the count and both reading controls are still there.
+    expect(header!.querySelector("code")?.getAttribute("title")).toBe("/var/log/app.log");
+    expect(header!.textContent).toContain("lines");
+    expect(windowBody().querySelector("[data-workbench-tail-follow]"), "the pause is still at hand").not.toBeNull();
+    const stop = [...windowBody().querySelectorAll("button")].find((entry) => entry.textContent?.trim() === "Stop");
+    expect(stop, "and so is the stop").not.toBeNull();
+  });
+});

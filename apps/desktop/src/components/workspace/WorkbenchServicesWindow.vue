@@ -185,7 +185,15 @@ async function openBrowser(listener: SystemListener): Promise<void> {
 </script>
 
 <template>
-  <section class="flex min-h-0 flex-1 flex-col overflow-hidden" data-workbench-services-window>
+  <!--
+    The window is its own container: a desktop window is whatever size somebody dragged it to, and
+    the two action buttons on every row are the first thing to crowd the address and the process
+    out. Below the row's own width the buttons keep their icons, their names and their tooltips and
+    fold only their words — the same re-stack the taskbar's power control takes, for the same
+    reason: a labelled button that has pushed the row it is about out of sight has stopped being
+    useful.
+  -->
+  <section class="@container/services flex min-h-0 flex-1 flex-col overflow-hidden" data-workbench-services-window>
     <header class="flex items-center gap-2 border-b border-border px-3 py-[var(--panel-header-y)]">
       <h2 class="min-w-0 flex-1 text-xs font-medium">{{ t("workbench.desktop.services.listTitle") }}</h2>
       <button
@@ -285,21 +293,23 @@ async function openBrowser(listener: SystemListener): Promise<void> {
             type="button"
             class="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             :title="t('workbench.desktop.services.openTunnel')"
+            :aria-label="t('workbench.desktop.services.openTunnel')"
             :disabled="opening !== null"
             @click="openTunnel(listener)"
           >
             <Cable :size="11" />
-            {{ t("workbench.desktop.services.openTunnel") }}
+            <span class="@max-[30rem]/services:hidden">{{ t("workbench.desktop.services.openTunnel") }}</span>
           </button>
           <button
             type="button"
             class="flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             :title="t('workbench.desktop.services.openBrowser')"
+            :aria-label="t('workbench.desktop.services.openBrowser')"
             :disabled="opening !== null"
             @click="openBrowser(listener)"
           >
             <Globe :size="11" />
-            {{ t("workbench.desktop.services.openBrowser") }}
+            <span class="@max-[30rem]/services:hidden">{{ t("workbench.desktop.services.openBrowser") }}</span>
           </button>
         </li>
       </ul>

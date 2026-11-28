@@ -501,7 +501,11 @@ describe("the panel on a narrow surface", () => {
       [1, "720px"],
       [2, "620px"],
     ] as const) {
-      tabs()[index].click();
+      const tab = tabs()[index];
+      if (!tab) {
+        throw new Error(`tab ${index + 1} was not drawn`);
+      }
+      tab.click();
       await nextTick();
       expect(sectionTable().style.minWidth, `tab ${index + 1}'s table keeps its floor`).toBe(floor);
     }
