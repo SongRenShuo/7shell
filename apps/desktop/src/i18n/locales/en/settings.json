@@ -366,7 +366,7 @@
       "colorTheme": {
         "title": "Colour theme",
         "summary": "The colour the interface is made of, in either of the two themes.",
-        "help": "Overrides the accent and terminal colours; light and dark mode stay independent."
+        "help": "Repaints the window's surfaces, text and accent in one hue, and the terminal after it; light and dark stay a separate choice. Error, warning and success keep their meanings, so the colour that says one of those never moves."
       },
       "uiScale": {
         "title": "Interface scale",
