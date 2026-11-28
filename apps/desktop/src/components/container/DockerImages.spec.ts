@@ -630,6 +630,10 @@ describe("the full check", () => {
     await vi.waitFor(() => expect(checkAllLabel()).toBe("Check for updates"));
     expect(imageNotices().every((notice) => notice.titleKey === "workbench.notices.image.update")).toBe(true);
     expect(
+      imageNotices().every((notice) => notice.target === "docker"),
+      "the image list is a page of the Docker manager, so that is where the notice takes you",
+    ).toBe(true);
+    expect(
       imageNotices()
         .map((notice) => notice.params?.image)
         .sort(),

@@ -41,6 +41,11 @@ vi.mock("@/lib/backend/tauri", () => ({
   onDesktopClosed: vi.fn(async () => () => {}),
   onDesktopFailed: vi.fn(async () => () => {}),
   onContainerStreamEnd: vi.fn(async () => () => {}),
+  // The Docker manager asks for its engine when a window draws it. The jump's whole claim is that
+  // the window opens; the engine's answer is another suite's subject, so this one refuses.
+  desktopEngineOpen: vi.fn(async () => {
+    throw new Error("engine unavailable in this suite");
+  }),
 }));
 
 import WorkbenchPane from "@/components/workspace/WorkbenchPane.vue";
@@ -63,6 +68,7 @@ import {
   WORKBENCH_DESKTOP_SHORTCUTS_KEY,
   type DesktopShortcut,
 } from "@/lib/workbench/desktopIcons";
+import { DESKTOP_SHORTCUTS } from "@/lib/workbench/desktopShortcuts";
 import { iconOrderKey } from "@/lib/workbench/iconOrder";
 import { hiddenDoorsKey } from "@/lib/workbench/hiddenDoors";
 import { useFilesStore } from "@/stores/files";
@@ -628,6 +634,48 @@ describe("the workbench desktop", () => {
     expect(source, "no literal colour is left in the pane").not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 
+  /*
+   * The five-phase leftover: a light theme over a wallpaper left the door labels dimmer than they
+   * needed to be. The fix has two halves and both are asserted here, because either alone would
+   * look like it worked: the text goes to full white, and on a picture it stands on a plate whose
+   * alpha is the measured one — `iconContrast.spec.ts` recomputes the ratio against pure white from
+   * that number.
+   */
+  it("draws a door label in full white, on the measured plate, and only on a picture", async () => {
+    const source = readFileSync(resolve("apps/desktop/src/components/workspace/WorkbenchPane.vue"), "utf8");
+    expect(source, "the label is the wallpaper token at full strength").toContain(
+      "text-[var(--workbench-on-wallpaper)]",
+    );
+    expect(source, "and the 95% it replaced is gone").not.toContain("var(--workbench-on-wallpaper)_95%");
+    expect(source, "the plate is the measured constant, not a number typed here").toContain("LABEL_PLATE_BACKGROUND");
+    // The plate is a picture's answer and nothing else: the binding must stay conditional, because a
+    // dark pill behind a theme's own foreground on the theme's own surface is a second mistake.
+    expect(source, "the plate is bound only while the desk is drawn on a picture").toMatch(
+      /:style="onPicture \? \{ background: LABEL_PLATE_BACKGROUND \} : undefined"/,
+    );
+
+    // The two desks, and the marker the binding reads. jsdom drops a `color-mix` value from an
+    // inline style outright, so the colour itself is asserted at the source above and the state it
+    // hangs on here: a desk on a picture is marked, a desk on the surface is not.
+    await render(deskWithWallpaper);
+    expect(
+      host.firstElementChild?.getAttribute("data-workbench-on-picture"),
+      "a desk on a picture is marked, which is what turns the plate on",
+    ).toBe("");
+    expect(
+      [...iconByLabel("Home").querySelectorAll("span")].some((span) => span.textContent?.trim() === "Home"),
+      "the label is still its own element, so the plate has something to sit behind",
+    ).toBe(true);
+
+    app?.unmount();
+    host.remove();
+    await render(desk);
+    expect(
+      host.firstElementChild?.getAttribute("data-workbench-on-picture"),
+      "and a desk on the surface is not marked, so no plate is drawn",
+    ).toBeNull();
+  });
+
   it("derives the desktop's accent from the Semi brand, one way only", () => {
     // The one-way rule the Semi layer is built on (开发计划 §七.2): `--workbench-*` names
     // `var(--semi-*)` and never restates a colour. The accent is the probe — its declaration must
@@ -884,6 +932,247 @@ describe("the workbench desktop", () => {
       host.querySelector("[data-workbench-window]"),
       "Enter opens the same door a double-click does",
     ).not.toBeNull();
+  });
+
+  /*
+   * Choosing more than one icon. The geometry's own suite (`lib/workbench/iconMarquee.spec.ts`)
+   * says what a rectangle covers; what is only visible here is the wiring — that a press on the
+   * wallpaper measures the icons as they are drawn, that letting go keeps the choice, that a plain
+   * click still means "none of these", and that Ctrl adds rather than replaces.
+   */
+  describe("choosing several icons", () => {
+    /** Gives every icon a cell of its own, since jsdom lays nothing out. 84px cells, 4px gutters. */
+    function layTheGridOut(): void {
+      icons().forEach((element, index) => {
+        const column = index % 3;
+        const row = Math.floor(index / 3);
+        element.getBoundingClientRect = () =>
+          ({
+            left: 8 + column * 88,
+            top: 8 + row * 88,
+            width: 84,
+            height: 84,
+            right: 8 + column * 88 + 84,
+            bottom: 8 + row * 88 + 84,
+            x: 8 + column * 88,
+            y: 8 + row * 88,
+            toJSON: () => ({}),
+          }) as DOMRect;
+      });
+    }
+
+    function press(
+      type: "pointerdown" | "pointermove" | "pointerup",
+      at: { x: number; y: number },
+      ctrl = false,
+    ): void {
+      const target =
+        type === "pointerdown" ? (host.querySelector<HTMLElement>("[data-workbench-desktop]") as HTMLElement) : window;
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: at.x,
+          clientY: at.y,
+          ctrlKey: ctrl,
+          button: 0,
+        }),
+      );
+    }
+
+    /** The icons drawn as chosen, in grid order. */
+    function chosen(): string[] {
+      return icons()
+        .filter((entry) => entry.dataset.selected === "true")
+        .map((entry) => entry.textContent?.trim() ?? "");
+    }
+
+    afterEach(() => {
+      takeTheDeskBack();
+    });
+
+    it("takes every icon a rectangle dragged over the wallpaper covers", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      press("pointerdown", { x: 2, y: 2 });
+      press("pointermove", { x: 100, y: 90 });
+      await nextTick();
+      expect(host.querySelector("[data-workbench-marquee]"), "the rectangle is drawn while it lasts").not.toBeNull();
+      press("pointerup", { x: 100, y: 90 });
+      await nextTick();
+
+      expect(host.querySelector("[data-workbench-marquee]"), "and goes when the hand lets go").toBeNull();
+      expect(chosen(), "the two cells the rectangle covered, in the grid's order").toEqual(["Home", "Terminal"]);
+    });
+
+    it("keeps the rectangle a drawing rather than a surface", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      press("pointerdown", { x: 2, y: 2 });
+      press("pointermove", { x: 100, y: 100 });
+      await nextTick();
+
+      const box = host.querySelector("[data-workbench-marquee]");
+      expect(box?.className, "a rectangle that caught a press would eat the desk under it").toContain(
+        "pointer-events-none",
+      );
+    });
+
+    it("leaves the choice standing for the click that ends a rectangle", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      press("pointerdown", { x: 2, y: 2 });
+      press("pointermove", { x: 100, y: 90 });
+      press("pointerup", { x: 100, y: 90 });
+      // Browsers follow a pointerup with a click; a rectangle's click must not mean "none of these".
+      fire(host.querySelector<HTMLElement>("[data-workbench-desktop]") as HTMLElement, "click");
+      await nextTick();
+
+      expect(chosen(), "the drag's choice survives its own click").toEqual(["Home", "Terminal"]);
+    });
+
+    it("clears the choice on a click that went nowhere", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      expect(chosen()).toEqual(["Home"]);
+
+      press("pointerdown", { x: 600, y: 500 });
+      press("pointerup", { x: 600, y: 500 });
+      fire(host.querySelector<HTMLElement>("[data-workbench-desktop]") as HTMLElement, "click");
+      await nextTick();
+
+      expect(chosen(), "on a desktop, clicking nowhere means none of these").toEqual([]);
+    });
+
+    it("adds with Ctrl and takes an icon back out with a second Ctrl-click", async () => {
+      await render();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      iconByLabel("Terminal").dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
+      );
+      await nextTick();
+      expect(chosen(), "Ctrl-click adds rather than replacing").toEqual(["Home", "Terminal"]);
+
+      iconByLabel("Home").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+      await nextTick();
+      expect(chosen(), "and a second Ctrl-click on a chosen icon takes it back out").toEqual(["Terminal"]);
+    });
+
+    it("adds the rectangle's catch to a choice already made when Ctrl was held", async () => {
+      giveTheDeskItsSize();
+      await render();
+      layTheGridOut();
+
+      fire(iconByLabel("Trash"), "click");
+      await nextTick();
+
+      press("pointerdown", { x: 2, y: 2 }, true);
+      press("pointermove", { x: 100, y: 90 }, true);
+      press("pointerup", { x: 100, y: 90 }, true);
+      await nextTick();
+
+      expect(chosen(), "the click's choice plus the rectangle's, in the grid's order").toEqual([
+        "Home",
+        "Terminal",
+        "Trash",
+      ]);
+    });
+
+    it("opens every chosen icon from the batch menu", async () => {
+      filesOpenMock.mockResolvedValue({
+        kind: "opened",
+        handle: "f1",
+        sessionId: desk.id,
+        listing: { path: "/root", entries: [] },
+        packed: true,
+      });
+      sessionOpenMock.mockResolvedValue({
+        kind: "opened",
+        handle: "t1",
+        sessionId: desk.id,
+        tunnels: [],
+        tunnelFailures: [],
+      });
+      await render();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      iconByLabel("Terminal").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      await nextTick();
+
+      fire(iconByLabel("Terminal"), "contextmenu");
+      await nextTick();
+      expect(
+        lastMenu().entries.value.flatMap((entry) => (entry.kind === "action" ? [entry.id] : [])),
+        "a choice of several offers the batch verbs, not one icon's — and two doors leave nothing to remove",
+      ).toEqual(["selection-open"]);
+
+      await runMenuEntry(lastMenu(), "selection-open");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+
+      const entries = taskbarEntries().map((entry) => entry.dataset.entryId ?? "");
+      expect(
+        entries.some((id) => id.startsWith("files:")),
+        "the Home door opened",
+      ).toBe(true);
+      expect(
+        entries.some((id) => id.startsWith("terminal:")),
+        "and the Terminal door opened",
+      ).toBe(true);
+    });
+
+    it("removes only the shortcuts in a choice, and leaves the doors standing", async () => {
+      writeDesktopShortcuts({ [desk.id]: [{ id: "s1", path: "/srv/one" }] });
+      await render();
+
+      fire(iconByLabel("Trash"), "click");
+      await nextTick();
+      iconByLabel("one").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      await nextTick();
+
+      fire(iconByLabel("Trash"), "contextmenu");
+      await nextTick();
+      const removal = lastMenu().entries.value.find(
+        (entry) => entry.kind === "action" && entry.id === "selection-remove",
+      );
+      expect(removal?.kind === "action" ? removal.params?.count : undefined, "the count is of shortcuts").toBe("1");
+
+      await runMenuEntry(lastMenu(), "selection-remove");
+      await nextTick();
+
+      expect(iconLabels(), "the shortcut is gone from the desk").not.toContain("one");
+      expect(iconLabels(), "and the door it was chosen beside is still there").toContain("Trash");
+      expect(readDesktopShortcuts()[desk.id] ?? [], "the shortcut left storage too").toEqual([]);
+    });
+
+    it("refuses to remove a choice of system doors, and says nothing about a verb it cannot run", async () => {
+      await render();
+
+      fire(iconByLabel("Home"), "click");
+      await nextTick();
+      iconByLabel("Trash").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+      await nextTick();
+
+      fire(iconByLabel("Trash"), "contextmenu");
+      await nextTick();
+
+      const ids = lastMenu().entries.value.flatMap((entry) => (entry.kind === "action" ? [entry.id] : []));
+      expect(ids, "no door is somebody's to delete, so there is no removal to offer").toEqual(["selection-open"]);
+      expect(iconLabels(), "and nothing was taken off the desk").toContain("Home");
+    });
   });
 
   it("offers what the desktop can do from its own right-click, and refresh rereads storage", async () => {
@@ -1469,6 +1758,112 @@ describe("the workbench desktop", () => {
     expect(taskbarEntries(), "the second press brings the windows back").toHaveLength(2);
   });
 
+  /*
+   * The cell's menu: the three verbs a launch dock puts on a window. The bar's own suite says the
+   * press is announced; what is only visible here is that the entries are the window record's
+   * business — that each one runs the same handler the window's chrome runs, and that the middle
+   * verb is the window's mode said out loud rather than a fixed label.
+   */
+  function entryOf(idPrefix: string): HTMLElement {
+    const found = taskbarEntries().find((entry) => entry.dataset.entryId?.startsWith(idPrefix));
+    if (!found) {
+      throw new Error(`the taskbar has no cell for ${idPrefix}`);
+    }
+    return found;
+  }
+
+  /** Right-clicks a cell and answers the menu id of the row it offers, if it offers one. */
+  function menuIdsOf(cell: HTMLElement): string[] {
+    fire(cell, "contextmenu");
+    return lastMenu().entries.value.flatMap((entry) => (entry.kind === "action" ? [entry.id] : []));
+  }
+
+  it("offers minimize, maximize and close on a window's cell, and each one runs", async () => {
+    sessionOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "t1",
+      sessionId: desk.id,
+      tunnels: [],
+      tunnelFailures: [],
+    });
+    await render();
+    fire(iconByLabel("Terminal"), "dblclick");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    const cell = entryOf("terminal:");
+    expect(menuIdsOf(cell), "a window's menu is the three verbs, in the chrome's order").toEqual([
+      "taskbar-minimize",
+      "taskbar-maximize",
+      "taskbar-close",
+    ]);
+
+    await runMenuEntry(lastMenu(), "taskbar-minimize");
+    await nextTick();
+    expect(
+      taskbarEntries().find((entry) => entry.dataset.entryId?.startsWith("terminal:"))?.dataset.active,
+      "a minimised window is no longer the front",
+    ).toBeUndefined();
+
+    // The same cell, now offering the window back: maximizing a minimised window shows it, which
+    // is the record's own rule and the reason this menu does not need a fourth verb.
+    menuIdsOf(entryOf("terminal:"));
+    await runMenuEntry(lastMenu(), "taskbar-maximize");
+    await nextTick();
+    expect(
+      host.querySelector<HTMLElement>('[data-workbench-window][data-window-state="max"]'),
+      "maximize fills the desk with the window it names",
+    ).not.toBeNull();
+
+    // A maximised window's middle verb is the way back, worded from its mode rather than fixed.
+    menuIdsOf(entryOf("terminal:"));
+    const restoreRow = lastMenu().entries.value.find(
+      (entry) => entry.kind === "action" && entry.id === "taskbar-maximize",
+    );
+    expect(
+      restoreRow?.kind === "action" ? restoreRow.labelKey : undefined,
+      "a maximised window offers to give the desk its size back",
+    ).toBe("workbench.desktop.shell.restore");
+    await runMenuEntry(lastMenu(), "taskbar-maximize");
+    await nextTick();
+    expect(
+      host.querySelector<HTMLElement>("[data-workbench-window]")?.dataset.windowState,
+      "and running it puts the window back",
+    ).toBe("normal");
+
+    menuIdsOf(entryOf("terminal:"));
+    await runMenuEntry(lastMenu(), "taskbar-close");
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    await nextTick();
+    expect(taskbarEntries(), "close takes the window, and the tab under it, away").toHaveLength(0);
+    expect(useTerminalsStore().tabs, "the terminal's own tab went with the window").toHaveLength(1);
+  });
+
+  it("stands the minimize verb down on a window that is already away", async () => {
+    sessionOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "t1",
+      sessionId: desk.id,
+      tunnels: [],
+      tunnelFailures: [],
+    });
+    await render();
+    fire(iconByLabel("Terminal"), "dblclick");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    menuIdsOf(entryOf("terminal:"));
+    await runMenuEntry(lastMenu(), "taskbar-minimize");
+    await nextTick();
+
+    menuIdsOf(entryOf("terminal:"));
+    const row = lastMenu().entries.value.find((entry) => entry.kind === "action" && entry.id === "taskbar-minimize");
+    expect(
+      row?.kind === "action" ? row.disabled : undefined,
+      "a verb that would do nothing is drawn out of reach, not answered with nothing",
+    ).toBe(true);
+  });
+
   it("draws a clock at the far end of the taskbar, and clicking it opens the system panel", async () => {
     systemOverviewMock.mockResolvedValue({
       services: [],
@@ -1780,6 +2175,140 @@ describe("the desktop's own keys", () => {
 
     expect(starterOpen()).toBe(false);
   });
+
+  /*
+   * The reference sheet. The table's own suite says what each key means; what can only be seen here
+   * is that the sheet is a view of that same table — every row it draws is an entry the pane's key
+   * handling asks — and that the key handling answers the table's spelling rather than its own.
+   */
+  describe("the keyboard reference sheet", () => {
+    function sheet(): HTMLElement | null {
+      return host.querySelector<HTMLElement>("[data-workbench-shortcuts]");
+    }
+
+    it("is nothing in the DOM until ?, and lists every key in the table when it is", async () => {
+      giveTheDeskItsSize();
+      await render();
+      expect(sheet(), "a closed sheet is not a layer lying over the desk").toBeNull();
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      expect(sheet()).not.toBeNull();
+      const drawn = [...host.querySelectorAll<HTMLElement>("[data-workbench-shortcut-row]")].map(
+        (row) => row.dataset.shortcutId,
+      );
+      expect(drawn, "one row per table entry, in the table's order").toEqual(
+        DESKTOP_SHORTCUTS.map((entry) => entry.id),
+      );
+    });
+
+    it("prints the keys from the table, spelled for a person", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      const keysOf = (id: string) =>
+        [...host.querySelectorAll<HTMLElement>(`[data-shortcut-id="${id}"] kbd`)].map((kbd) => kbd.textContent?.trim());
+      // The platform the mock reports, so the modifier is the word and not a glyph: "Alt + Tab".
+      expect(keysOf("launcher"), "both keys the launcher answers to, said side by side").toEqual(["Meta", "Alt"]);
+      expect(keysOf("cycleForward"), "a combination is spaced the way a menu spaces it").toEqual(["Alt + Tab"]);
+      expect(keysOf("help"), "the character somebody aims for, not Shift and the slash key").toEqual(["?"]);
+      expect(keysOf("dismiss"), "spelled the way a menu spells it").toEqual(["Esc"]);
+    });
+
+    it("closes on ?, on Escape, on its button and on a press on the mask", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      for (const close of [
+        () => key("keydown", { key: "?", shiftKey: true }),
+        () => key("keydown", { key: "Escape" }),
+        () => {
+          host.querySelector<HTMLElement>("[data-workbench-shortcuts-close]")?.click();
+        },
+        () => {
+          fire(host.querySelector<HTMLElement>("[data-workbench-shortcuts-mask]") as HTMLElement, "click");
+        },
+      ]) {
+        key("keydown", { key: "?", shiftKey: true });
+        await nextTick();
+        expect(sheet(), "the sheet is up before the close is asked").not.toBeNull();
+        close();
+        await nextTick();
+        expect(sheet(), "and gone after it").toBeNull();
+      }
+    });
+
+    it("answers the table's keys, not a copy of them: every entry is live", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      // The launcher entry, pressed the way the table spells it.
+      key("keydown", { key: "Meta" });
+      key("keyup", { key: "Meta" });
+      await nextTick();
+      expect(starterOpen(), "launcher: Meta alone").toBe(true);
+      key("keydown", { key: "Meta" });
+      key("keyup", { key: "Meta" });
+      await nextTick();
+
+      // The help entry.
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+      expect(sheet(), "help: ?").not.toBeNull();
+      key("keydown", { key: "Escape" });
+      await nextTick();
+      expect(sheet(), "dismiss: Escape").toBeNull();
+
+      // The two cycle entries, over two windows.
+      fire(iconByLabel("Trash"), "dblclick");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+      fire(iconByLabel("Monitor"), "dblclick");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await nextTick();
+      const front = () => taskbarEntries().find((entry) => entry.dataset.active === "true")?.dataset.entryId;
+
+      const before = front();
+      key("keydown", { key: "Tab", altKey: true });
+      await nextTick();
+      const forward = front();
+      expect(forward, "cycleForward: Alt+Tab").not.toBe(before);
+      key("keydown", { key: "Tab", altKey: true, shiftKey: true });
+      await nextTick();
+      expect(front(), "cycleBackward: Alt+Shift+Tab").toBe(before);
+      expect(forward).not.toBe(undefined);
+    });
+
+    it("keeps ? a character for a terminal that has the focus", async () => {
+      giveTheDeskItsSize();
+      await render();
+
+      const surface = document.createElement("div");
+      surface.className = "terminal-surface";
+      surface.tabIndex = 0;
+      host.append(surface);
+      surface.focus();
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      expect(sheet(), "a prompt waiting for ? must get it, not a sheet").toBeNull();
+    });
+
+    it("stays out of the desk's way while this desktop is not the tab on screen", async () => {
+      giveTheDeskItsSize();
+      await render(undefined, "w1", false);
+
+      key("keydown", { key: "?", shiftKey: true });
+      await nextTick();
+
+      expect(sheet(), "a hidden desk does not open a sheet over the tab somebody is on").toBeNull();
+    });
+  });
 });
 
 /*
@@ -1931,17 +2460,79 @@ describe("the notification centre", () => {
     ).toBe(true);
   });
 
-  it("leaves the panel up for a notice that names no window", async () => {
+  /*
+   * The two targets phase six's second half added: the Docker manager for containers and images,
+   * and the log window for a follow that ended. Each is checked the way the older jumps are — the
+   * panel goes, the window is open — plus the one thing that makes these two different: the tail
+   * jump raises a window that is already there instead of opening a second one.
+   */
+  const PHASE_SIX_JUMPS = [
+    { source: "container" as const, titleKey: "workbench.notices.container.ended", target: "docker" as const },
+    { source: "image" as const, titleKey: "workbench.notices.image.update", target: "docker" as const },
+    { source: "tail" as const, titleKey: "workbench.notices.tail.ended", target: "tail" as const },
+  ];
+
+  it.each(PHASE_SIX_JUMPS)("jumps a $source notice to its window", async ({ source, titleKey, target }) => {
     await render();
     const centre = useNotificationsStore();
-    centre.push({ source: "image", titleKey: "workbench.notices.image.update" });
+    centre.push({ source, titleKey, target });
     await nextTick();
 
     fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
     await nextTick();
-    const row = host.querySelector<HTMLElement>('[data-notice-source="image"]');
+    const row = host.querySelector<HTMLElement>(`[data-notice-source="${source}"]`);
     if (!row) {
-      throw new Error("the panel has no image row");
+      throw new Error(`the panel has no ${source} row`);
+    }
+    fire(row, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(host.querySelector("[data-workbench-notices-layer]"), "the panel went with the jump").toBeNull();
+    // Every window id starts with its kind (`docker:<tab>`, `tail`, `transfers`); a kind that names
+    // a single window is the whole id, which is why the prefix match answers both shapes.
+    const opened = [...host.querySelectorAll<HTMLElement>("[data-workbench-window]")].map(
+      (window) => window.dataset.windowId ?? "",
+    );
+    expect(
+      opened.some((id) => id === target || id.startsWith(`${target}:`)),
+      `the ${target} window is open`,
+    ).toBe(true);
+  });
+
+  it("raises the log window the notice names instead of opening a second one", async () => {
+    await render();
+    // The follow is already on the desk, which is what a notice about it implies.
+    fire(iconByLabel("Logs"), "dblclick");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+    const before = host.querySelectorAll("[data-workbench-window]").length;
+
+    const centre = useNotificationsStore();
+    centre.push({ source: "tail", titleKey: "workbench.notices.tail.ended", target: "tail" });
+    await nextTick();
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    fire(host.querySelector<HTMLElement>('[data-notice-source="tail"]') as HTMLElement, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(host.querySelectorAll("[data-workbench-window]").length, "one log window, raised").toBe(before);
+  });
+
+  it("leaves the panel up for a notice that names no window", async () => {
+    await render();
+    const centre = useNotificationsStore();
+    // The power receipt is the source that has no window to name: the sentence is the whole of what
+    // it can say about a command that has already left.
+    centre.push({ source: "power", titleKey: "workbench.notices.power.issuedShutdown", params: { name: desk.name } });
+    await nextTick();
+
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    const row = host.querySelector<HTMLElement>('[data-notice-source="power"]');
+    if (!row) {
+      throw new Error("the panel has no power row");
     }
     fire(row, "click");
     await nextTick();

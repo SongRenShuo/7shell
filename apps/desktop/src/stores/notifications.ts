@@ -72,10 +72,16 @@ export interface WorkbenchNotice {
    * Where a click goes, when the source has a window to open.
    *
    * Each value names one of the desktop's own windows, and each is added by the lane that first
-   * needed it: `transfers` was the first, `system` and `forwards` are what the service and forward
-   * sources below added. A notice with no target is a sentence and nothing else.
+   * needed it: `transfers` was the first; `system` and `forwards` came with the service and forward
+   * sources; `docker` and `tail` are what the container, image and tail sources below added.
+   *
+   * Two sources deliberately have none, and the reason is that the notice has no window to name:
+   * `power` is a receipt for a command that has already left, and the machine's power state is not
+   * something a desktop window shows; `browser` reports a handover link naming a session the library
+   * does not hold, and the library is sidebar chrome rather than a desktop window. A notice with no
+   * target is a sentence and nothing else, which is what those two are.
    */
-  readonly target?: "transfers" | "system" | "forwards";
+  readonly target?: "transfers" | "system" | "forwards" | "docker" | "tail";
 }
 
 /** How many notices the centre holds; older ones fall off the back. */
@@ -242,6 +248,9 @@ export const useNotificationsStore = defineStore("notifications", () => {
             titleKey: state.error !== null ? "workbench.notices.tail.failed" : "workbench.notices.tail.ended",
             bodyKey: state.error !== null ? "workbench.notices.tail.error" : "workbench.notices.tail.detail",
             params: { path: state.path, error: state.error ?? "" },
+            // The follow is still the window's: this notice says it ended, and the window is where
+            // the path, the last lines and the follow control are.
+            target: "tail",
           });
         }
       },
@@ -254,6 +263,9 @@ export const useNotificationsStore = defineStore("notifications", () => {
           payload.error !== undefined ? "workbench.notices.container.failed" : "workbench.notices.container.ended",
         bodyKey: payload.error !== undefined ? "workbench.notices.container.error" : undefined,
         params: payload.error !== undefined ? { error: payload.error } : undefined,
+        // A finished task is a container: the Docker manager is the window that owns one, and it
+        // draws the tasks it started.
+        target: "docker",
       });
     });
   }

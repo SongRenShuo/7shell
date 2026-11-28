@@ -31,7 +31,19 @@ export type WorkbenchWallpaperId = (typeof WORKBENCH_WALLPAPER_IDS)[number];
  * it is asked about first: the buttons open the same plain confirmation every destructive action
  * here uses, and the acknowledgement that a person answered it is what travels with the command.
  */
-import { ExternalLink, Folder, FolderPlus, Info, LayoutGrid, Power, RotateCw, Settings, X } from "@lucide/vue";
+import {
+  ExternalLink,
+  Folder,
+  FolderPlus,
+  Info,
+  LayoutGrid,
+  Minus,
+  Power,
+  RotateCw,
+  Settings,
+  Square,
+  X,
+} from "@lucide/vue";
 import type { Component } from "vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -52,6 +64,7 @@ import WorkbenchBatchWindow from "@/components/workspace/WorkbenchBatchWindow.vu
 import WorkbenchStarter from "@/components/workspace/WorkbenchStarter.vue";
 import WorkbenchTerminalWindow from "@/components/workspace/WorkbenchTerminalWindow.vue";
 import WorkbenchNotices from "@/components/workspace/WorkbenchNotices.vue";
+import WorkbenchShortcuts, { type ShortcutHelpRow } from "@/components/workspace/WorkbenchShortcuts.vue";
 import WorkbenchStatusBar from "@/components/workspace/WorkbenchStatusBar.vue";
 import WorkbenchTaskbar from "@/components/workspace/WorkbenchTaskbar.vue";
 import WorkbenchWidgets from "@/components/workspace/WorkbenchWidgets.vue";
@@ -62,14 +75,26 @@ import { useToast } from "@/composables/useToast";
 import { backend } from "@/lib/backend/api";
 import { asShellError } from "@/lib/backend/errors";
 import { describeShellError, type Translate } from "@/i18n/errors";
+import { useAppStore } from "@/stores/app";
 import { useFilesStore } from "@/stores/files";
 import { useEditorDocumentsStore } from "@/stores/editorDocuments";
 import { useNotificationsStore, type WorkbenchNotice } from "@/stores/notifications";
 import { usePreferencesStore } from "@/stores/preferences";
 import type { NoticeSourceKey } from "@/components/workspace/WorkbenchNotices.vue";
 import { WORKBENCH_DOORS, workbenchIconOf, workbenchToneOf } from "@/lib/workbench/desktopApps";
+import { DESKTOP_SHORTCUTS, desktopShortcutLabels, isDesktopShortcut } from "@/lib/workbench/desktopShortcuts";
+import { LABEL_PLATE_BACKGROUND } from "@/lib/workbench/iconContrast";
 import { clearIconOrder, moveIcon, normalizeIconOrder, readIconOrder, writeIconOrder } from "@/lib/workbench/iconOrder";
 import { readHiddenDoors, writeHiddenDoors } from "@/lib/workbench/hiddenDoors";
+import {
+  idsCovered,
+  isMarqueeDrag,
+  marqueeBetween,
+  mergeSelection,
+  type MarqueeBox,
+  type MarqueeCandidate,
+  type MarqueePoint,
+} from "@/lib/workbench/iconMarquee";
 import {
   WORKBENCH_WIDGET_IDS,
   readDesktopWidgets,
@@ -133,6 +158,7 @@ const props = defineProps<{
 }>();
 
 const { t, locale } = useI18n();
+const app = useAppStore();
 const terminals = useTerminalsStore();
 const files = useFilesStore();
 const editorDocuments = useEditorDocumentsStore();
@@ -427,8 +453,148 @@ function resetIconOrder(): void {
   iconOrder.value = null;
 }
 
-/** The icon somebody has clicked, which the Enter key opens and a click on the wallpaper clears. */
-const selectedId = ref<string | null>(null);
+/**
+ * The icons somebody has chosen, in the order the grid draws them.
+ *
+ * A desktop chooses more than one thing: a rectangle dragged across the wallpaper takes everything
+ * it covers, Ctrl takes one more, and the choices are what the menu's batch verbs act on. The list
+ * rather than a set because the order is the grid's, and a batch verb that ran in pointer order
+ * would open a shortcut before the door beside it.
+ *
+ * One entry is the ordinary single choice, and the grid's highlight, the Enter key and the single
+ * icon's menu all read that list rather than a separate "selected" field.
+ */
+const selectedIds = ref<string[]>([]);
+
+/** The choice as a lookup, for a grid that asks about every icon it draws. */
+const selectedSet = computed(() => new Set(selectedIds.value));
+
+// -- choosing icons: a click, a Ctrl-click, and a rectangle -----------------
+
+/**
+ * The rectangle being dragged over the wallpaper, in the desktop's own coordinates.
+ *
+ * A drawing and nothing else: `pointer-events-none` on the box is the whole point, because a
+ * rectangle that could catch a press would eat the desk under it while the drag lasted (the
+ * wrapper lesson this desktop already paid for once). What decides the selection is the measured
+ * icon boxes in `drag`, not this.
+ */
+const marquee = ref<MarqueeBox | null>(null);
+
+/** How the rectangle is drawn: the desk's own origin is where the work area starts. */
+const marqueeStyle = computed(() => {
+  const box = marquee.value;
+  const area = workArea.value?.getBoundingClientRect();
+  if (box === null || area === undefined) {
+    return undefined;
+  }
+  return {
+    left: `${box.left - area.left}px`,
+    top: `${box.top - area.top}px`,
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+  };
+});
+
+/**
+ * The drag in progress: where it began, what there was to cover, and what was chosen before it.
+ *
+ * The icons are measured once, when the press lands, because the grid's cell size and column count
+ * are CSS's decision (`auto-fill`, the density preference) and a module recomputing them would be a
+ * second copy of the layout. The boxes stay in pointer coordinates — the space the pointer reports
+ * in — so nothing here has to know about the desk's own scroll.
+ */
+let drag: {
+  readonly from: MarqueePoint;
+  readonly candidates: MarqueeCandidate[];
+  /** What was chosen when the press landed: a Ctrl-drag adds to it, a plain drag replaces it. */
+  readonly base: string[];
+  readonly additive: boolean;
+  moved: boolean;
+} | null = null;
+
+/** Set for the frame after a rectangle was let go, so the click it ends with does not clear it. */
+let swallowDeskClick = false;
+
+/** Every icon's box as it is drawn now, which is what a press measures. */
+function measureIcons(): MarqueeCandidate[] {
+  const grid = iconsGrid.value;
+  if (grid === null) {
+    return [];
+  }
+  return [...grid.querySelectorAll<HTMLElement>("[data-workbench-icon]")].flatMap((element) => {
+    const id = element.dataset.iconId;
+    if (id === undefined) {
+      return [];
+    }
+    const rect = element.getBoundingClientRect();
+    return [{ id, box: { left: rect.left, top: rect.top, width: rect.width, height: rect.height } }];
+  });
+}
+
+/**
+ * A press on the wallpaper: the start of a rectangle, or of a click that means "none of these".
+ *
+ * Only the empty desk starts a drag — an icon, a button or the scroller's own scrollbar all have
+ * their own meaning for a press. Which gesture it was is decided at the *end*, by whether the
+ * pointer moved: deciding it at the press is what makes a rectangle appear under a plain click.
+ */
+function onDeskPointerDown(event: PointerEvent): void {
+  if (event.button !== 0) {
+    return;
+  }
+  if (event.target instanceof Element && event.target.closest("[data-workbench-icon], button") !== null) {
+    return;
+  }
+  drag = {
+    from: { x: event.clientX, y: event.clientY },
+    candidates: measureIcons(),
+    base: [...selectedIds.value],
+    additive: event.ctrlKey || event.metaKey,
+    moved: false,
+  };
+  window.addEventListener("pointermove", onDeskPointerMove);
+  window.addEventListener("pointerup", onDeskPointerUp);
+}
+
+function onDeskPointerMove(event: PointerEvent): void {
+  if (drag === null) {
+    return;
+  }
+  const here = { x: event.clientX, y: event.clientY };
+  if (!drag.moved && !isMarqueeDrag(drag.from, here)) {
+    return;
+  }
+  drag.moved = true;
+
+  const box = marqueeBetween(drag.from, here);
+  marquee.value = box;
+  const covered = idsCovered(drag.candidates, box);
+  selectedIds.value = drag.additive ? mergeSelection(drag.base, covered) : covered;
+}
+
+function onDeskPointerUp(): void {
+  window.removeEventListener("pointermove", onDeskPointerMove);
+  window.removeEventListener("pointerup", onDeskPointerUp);
+  const dragged = drag?.moved ?? false;
+  drag = null;
+  marquee.value = null;
+  // A click follows the pointerup whether or not the pointer travelled; the one that ended a
+  // rectangle must not read as "none of these" and throw the selection away.
+  swallowDeskClick = dragged;
+}
+
+/** A click on the wallpaper: "none of these", unless the selection is being held together. */
+function onDeskClick(event: MouseEvent): void {
+  if (swallowDeskClick) {
+    swallowDeskClick = false;
+    return;
+  }
+  if (event.ctrlKey || event.metaKey) {
+    return;
+  }
+  clearSelection();
+}
 
 // -- the windows -------------------------------------------------------------
 
@@ -477,6 +643,14 @@ const snapPreviewStyle = computed(() => {
 
 /** The work area — everything between the status bar and the taskbar — as the geometry's frame. */
 const workArea = ref<HTMLElement | null>(null);
+/**
+ * The grid the icons are drawn in, which is what a press on the wallpaper measures.
+ *
+ * A separate ref from the work area because they are different frames: the work area is where the
+ * windows are placed, and the grid is where the icons are — the grid sits inside a scroller that
+ * the work area's own box does not describe.
+ */
+const iconsGrid = ref<HTMLElement | null>(null);
 const bounds = ref<WorkbenchBounds>({ width: 1024, height: 700 });
 let areaObserver: ResizeObserver | undefined;
 
@@ -628,36 +802,70 @@ function resizeFrom(
  * launcher. So the flag is armed by a fresh keydown of that key and disarmed by any other key — and
  * the release only counts while it is still armed.
  *
- * Two keys answer to it, for one reason: a desktop handed to a browser lives in a tab where the
- * operating system eats a lone Meta press before the page ever sees the release (it opens the
- * system menu), so the same gesture on Alt is the browser's own way in. Both are armed and both are
- * honoured; whichever the host delivers is the one that works.
+ * Which keys answer to it is `DESKTOP_SHORTCUTS`'s to say, not this file's: two do, for one reason
+ * — a desktop handed to a browser lives in a tab where the operating system eats a lone Meta press
+ * before the page ever sees the release (it opens the system menu), so the same gesture on Alt is
+ * the browser's own way in. Both are armed and both are honoured; whichever the host delivers is
+ * the one that works.
  */
-const LAUNCHER_KEYS: readonly string[] = ["Meta", "Alt"];
 const metaAlone = ref(false);
 
 function onKeydown(event: KeyboardEvent): void {
   if (!props.active) {
     return;
   }
-  if (LAUNCHER_KEYS.includes(event.key)) {
+  if (isDesktopShortcut(event, "launcher")) {
     if (!event.repeat) {
       metaAlone.value = true;
     }
     return;
   }
   metaAlone.value = false;
-  if (event.altKey && event.key === "Tab") {
+
+  if (isDesktopShortcut(event, "help") && !aTerminalHasTheFocus()) {
+    // The reference sheet: the one place a person finds out what the desk's keys are. It toggles,
+    // so `?` again is the way out as well as Escape.
+    //
+    // The terminal guard is what keeps `?` a character: a shell prompt waits for exactly that key,
+    // and a desktop that swallowed it would make `ls ?` impossible to type. The same rule the cycle
+    // keys below follow, for the same reason — a keystroke belongs to whichever surface has the
+    // focus, and a terminal's keystrokes belong to the machine on the other end.
+    event.preventDefault();
+    shortcutsOpen.value = !shortcutsOpen.value;
+    return;
+  }
+
+  if (isDesktopShortcut(event, "dismiss") && shortcutsOpen.value) {
+    // The sheet this file owns. The starter's own Escape is the starter's: it closes itself from a
+    // listener of its own (`WorkbenchStarter.vue`), which is where the sheet that is open knows how
+    // to go away — this handler must not take a press that belongs to whatever has the focus.
+    event.preventDefault();
+    shortcutsOpen.value = false;
+    return;
+  }
+
+  if (isDesktopShortcut(event, "cycleForward") || isDesktopShortcut(event, "cycleBackward")) {
     // A terminal that holds the focus is holding keystrokes for the machine on the other end; the
     // desktop has no business intercepting a key the shell may be waiting for. Everything else on
     // the desk — the icons, the dialogs, the starter's own field — cycles the windows.
-    const focus = document.activeElement;
-    if (focus instanceof Element && focus.closest(".terminal-surface") !== null) {
+    if (aTerminalHasTheFocus()) {
       return;
     }
     event.preventDefault();
-    windows.value = cycleWindow(windows.value, event.shiftKey);
+    windows.value = cycleWindow(windows.value, isDesktopShortcut(event, "cycleBackward"));
   }
+}
+
+/**
+ * Whether the keyboard is inside a terminal, which is the one surface whose keys are not the desk's.
+ *
+ * A shared predicate rather than the same three lines twice: the rule ("the prompt's keys belong to
+ * the prompt") is one rule, and two copies of it is two chances for one to be edited and not the
+ * other.
+ */
+function aTerminalHasTheFocus(): boolean {
+  const focus = document.activeElement;
+  return focus instanceof Element && focus.closest(".terminal-surface") !== null;
 }
 
 function onKeyup(event: KeyboardEvent): void {
@@ -665,7 +873,7 @@ function onKeyup(event: KeyboardEvent): void {
     metaAlone.value = false;
     return;
   }
-  if (LAUNCHER_KEYS.includes(event.key) && metaAlone.value) {
+  if (isDesktopShortcut(event, "launcher") && metaAlone.value) {
     metaAlone.value = false;
     starterOpen.value = !starterOpen.value;
   }
@@ -755,12 +963,65 @@ function fileHandleOf(id: string): string | null {
 
 // -- opening things ----------------------------------------------------------
 
-function select(icon: DesktopIcon): void {
-  selectedId.value = icon.id;
+/**
+ * Chooses one icon, the way a click does.
+ *
+ * A plain click replaces the choice; Ctrl (and Meta, for a desktop handed to a Mac) adds to it, or
+ * takes an icon back out of it — the toggle every file manager has, and the one gesture that makes
+ * a batch possible without a rectangle. Shift is deliberately not a range: the grid's order is the
+ * arrangement somebody dragged into place, and a range over it would be a selection whose meaning
+ * depends on a drag they have long forgotten.
+ */
+function select(icon: DesktopIcon, additive = false): void {
+  if (!additive) {
+    selectedIds.value = [icon.id];
+    return;
+  }
+  selectedIds.value = selectedSet.value.has(icon.id)
+    ? selectedIds.value.filter((id) => id !== icon.id)
+    : mergeSelection(selectedIds.value, [icon.id]);
 }
 
 function clearSelection(): void {
-  selectedId.value = null;
+  selectedIds.value = [];
+}
+
+/** The icons that are chosen, in the grid's order — what the batch verbs act on. */
+const selectedIcons = computed(() => icons.value.filter((icon) => selectedSet.value.has(icon.id)));
+
+/**
+ * Opens every chosen icon, in the order the grid draws them.
+ *
+ * A batch open is N opens, not one: two doors are two windows, and there is no "one window that is
+ * two things". A shortcut is a file browser on its path, a door is whatever its door opens — the
+ * same `openIcon` a double-click runs, so a batch cannot do something a single click cannot.
+ */
+function openSelected(): void {
+  for (const icon of selectedIcons.value) {
+    openIcon(icon);
+  }
+}
+
+/**
+ * The chosen icons a batch delete may take away.
+ *
+ * Shortcuts and only shortcuts. A door is the desktop's furniture — home, the terminal, the panels
+ * — and there is no storage behind it to remove, so "remove" on one would have to mean "hide",
+ * which is a different verb with a different home in the settings. The distinction the batch menu
+ * makes is the same one the single icon's menu already makes: removal is offered on a shortcut and
+ * on nothing else.
+ */
+const removableSelection = computed(() => selectedIcons.value.filter((icon) => icon.shortcutId !== undefined));
+
+/** Takes every chosen shortcut off the desktop, and writes the list down once. */
+function removeSelected(): void {
+  const ids = new Set(removableSelection.value.map((icon) => icon.shortcutId as string));
+  if (ids.size === 0) {
+    return;
+  }
+  shortcuts.value = shortcuts.value.filter((shortcut) => !ids.has(shortcut.id));
+  persistShortcuts();
+  selectedIds.value = [];
 }
 
 /**
@@ -775,7 +1036,9 @@ function clearSelection(): void {
  * force: a desktop with two system panels is a desktop with two readings of one host.
  */
 function openIcon(icon: DesktopIcon, force = false): void {
-  selectedId.value = icon.id;
+  // Both facts at once: the door's Shift asks for a second frame, and the click that got here
+  // makes this icon the choice — alone, because an open is not a multi-select.
+  selectedIds.value = [icon.id];
   switch (icon.kind) {
     case "home":
       void openFilesWindow(undefined, t("workbench.desktop.icons.home"), { force });
@@ -1030,6 +1293,29 @@ async function closeTerminalTab(id: string, tabId: string): Promise<void> {
 
 const starterOpen = ref(false);
 
+/**
+ * Whether the keyboard reference sheet is over the desk.
+ *
+ * Opened by `?` (see the table's `help` entry) and closed by the same key, by Escape, by its button
+ * and by a press on the mask. It carries no state of its own: every row is read out of
+ * `DESKTOP_SHORTCUTS`, which is also what the key handling above asks — an overlay listing a key
+ * the desk does not answer to would be a lie in the one place somebody went looking for the truth.
+ */
+const shortcutsOpen = ref(false);
+
+/**
+ * The reference sheet's rows: the table's entries in its own order, each key spelled by the table
+ * itself (`desktopShortcutLabels`) so a key reads the same here as in a menu, and the sheet cannot
+ * print a spelling the matcher does not hold.
+ */
+const shortcutRows = computed<ShortcutHelpRow[]>(() =>
+  DESKTOP_SHORTCUTS.map((entry) => ({
+    id: entry.id,
+    label: t(entry.labelKey),
+    keys: desktopShortcutLabels(entry.id, app.platform),
+  })),
+);
+
 interface StarterApp {
   readonly id: string;
   readonly label: string;
@@ -1124,31 +1410,60 @@ function toggleNotices(): void {
 }
 
 /**
- * Where a notice's click goes.
+ * Where a notice's click goes, one jump per target the store can hand over.
  *
- * Each target names one of the desktop's own windows and opens it the way its desktop icon does.
- * The mapping is a table rather than a branch chain because a target is a value the store hands
- * over and the pane only translates: adding a source's window is one entry here, and the compiler
- * says so the moment the store grows a target this table does not know.
+ * A table rather than a branch chain because a target is a value the store owns and the pane only
+ * translates: adding a source's window is one entry here, and the `Record` over the union is what
+ * makes the compiler complain the moment the store grows a target this table does not know.
+ *
+ * The entries are functions rather than window id/title/kind triples because three of these jumps
+ * are not "open this record": the Docker manager has to ask the store for a container tab before
+ * it has a window to open, and the tail's jump is "raise the window that is already there, or open
+ * one" — reopening the tail door would throw away a follow somebody is watching. A triple could
+ * express the first three jumps and not the last two, so all five are said the same way.
+ *
+ * **Which sources have no target, and why** (the judgement this table is):
+ *
+ * - `power` — the notice is the receipt for a command that has already left, and the sentence is
+ *   the whole of what it has to say. There is no window onto a machine's power state; the closest
+ *   thing is the status bar's connection chip, which is chrome rather than something that can be
+ *   opened. A jump would have to invent a destination.
+ * - `browser` — this source's only notice is a handover link naming a session the library does not
+ *   hold. The thing it is about is the *library*, which lives in the sidebar outside every desktop
+ *   window; a desktop cannot raise what it does not own. The notice keeps the id it was given, and
+ *   that is the useful part.
  */
-const NOTICE_TARGETS: Record<
-  NonNullable<WorkbenchNotice["target"]>,
-  { readonly id: string; readonly titleKey: string; readonly kind: string }
-> = {
-  transfers: { id: "transfers", titleKey: "workbench.desktop.icons.transfers", kind: "transfers" },
-  system: { id: "system", titleKey: "workbench.desktop.icons.system", kind: "system" },
-  forwards: { id: "forwards", titleKey: "workbench.desktop.icons.forwards", kind: "forwards" },
+const NOTICE_TARGETS: Record<NonNullable<WorkbenchNotice["target"]>, () => void> = {
+  transfers: () => openRecord("transfers", t("workbench.desktop.icons.transfers"), "transfers"),
+  system: () => openRecord("system", t("workbench.desktop.icons.system"), "system"),
+  forwards: () => openRecord("forwards", t("workbench.desktop.icons.forwards"), "forwards"),
+  // Containers and images both live in the Docker manager, which is one window. The manager opens
+  // on its overview rather than on the page the notice names — its pages are its own state, and the
+  // desktop has no way to ask one of them to start somewhere else — so this is "the window that
+  // owns the object", one click short of the exact row. Saying so here is the honest version; a
+  // second desktop window onto the images page would be a second container connection.
+  docker: () => void openDockerWindow(),
+  // The tail window is a single door, so a live one is raised rather than reopened: reopening it
+  // would drop the follow somebody is reading, which is the one thing the notice is telling them
+  // to go and look at.
+  tail: () => {
+    if (windows.value.some((window) => window.kind === "tail")) {
+      raise("tail");
+      return;
+    }
+    openRecord("tail", t("workbench.desktop.icons.tail"), "tail");
+  },
 };
 
 function activateNotice(id: string): void {
   notifications.markRead(session.value.id, id);
   const notice = notifications.notices.find((entry: WorkbenchNotice) => entry.id === id);
-  const target = notice?.target === undefined ? undefined : NOTICE_TARGETS[notice.target];
-  if (target !== undefined) {
+  const jump = notice?.target === undefined ? undefined : NOTICE_TARGETS[notice.target];
+  if (jump !== undefined) {
     // The jump the notice promises: the window where what it names can be looked at, opened the
     // way its desktop icon opens it.
     noticesOpen.value = false;
-    openRecord(target.id, t(target.titleKey), target.kind);
+    jump();
   }
 }
 
@@ -1385,6 +1700,63 @@ function pressTaskbar(id: string): void {
 }
 
 /**
+ * What a window's cell offers when it is right-clicked.
+ *
+ * The three verbs a launch dock puts on a window, in the order the window's own chrome puts them:
+ * put it away, fill the desk with it (or give the desk back its size), close it. The middle one is
+ * the window's current mode said out loud — a maximised window offers "restore", everything else
+ * offers "maximize", and a minimised window is brought back by maximising it, which `setMaximized`
+ * already does.
+ *
+ * "Minimize" stands down on a window that is already away, the way the desktop cell stands down on
+ * an empty desk: a verb that would do nothing is drawn out of reach rather than answering a press
+ * with nothing.
+ */
+function openTaskbarMenu(id: string, event: MouseEvent): void {
+  const window = windows.value.find((entry) => entry.id === id);
+  if (window === undefined) {
+    return;
+  }
+  const maximized = window.mode === "max";
+  openMenu(
+    event,
+    { key: "workbench.desktop.title" },
+    [
+      {
+        kind: "action",
+        id: "taskbar-minimize",
+        labelKey: "workbench.desktop.shell.minimize",
+        icon: Minus,
+        disabled: window.mode === "min",
+        run: () => minimize(id),
+      },
+      {
+        kind: "action",
+        id: "taskbar-maximize",
+        labelKey: maximized ? "workbench.desktop.shell.restore" : "workbench.desktop.shell.maximize",
+        icon: Square,
+        run: () => {
+          if (maximized) {
+            restore(id);
+          } else {
+            maximize(id);
+          }
+        },
+      },
+      { kind: "separator", id: "taskbar-sep" },
+      {
+        kind: "action",
+        id: "taskbar-close",
+        labelKey: "workbench.desktop.shell.close",
+        icon: X,
+        run: () => close(id),
+      },
+    ],
+    { tone: "desktop" },
+  );
+}
+
+/**
  * The desktop button: empty the desk, or bring everything back.
  *
  * The button is a toggle between two desk-wide states, decided by what is on screen now — a desk
@@ -1520,11 +1892,26 @@ function openDesktopMenu(event: MouseEvent): void {
 
 function refreshDesktop(): void {
   shortcuts.value = readDesktopShortcuts()[session.value.id] ?? [];
-  selectedId.value = null;
+  selectedIds.value = [];
 }
 
-/** What an icon offers when it is right-clicked: the door, its removal, and what it is. */
+/**
+ * What an icon offers when it is right-clicked: the door, its removal, and what it is.
+ *
+ * A right-click on an icon that is part of a larger choice is a question about the choice, not
+ * about that one icon — the same rule every file manager follows — so the entries become the batch
+ * verbs and the icon under the pointer is not singled out. A right-click on an icon outside the
+ * choice makes it the choice first, which is what a person pointing at a thing expects.
+ */
 function openIconMenu(event: MouseEvent, icon: DesktopIcon): void {
+  if (!selectedSet.value.has(icon.id)) {
+    selectedIds.value = [icon.id];
+  }
+  const chosen = selectedIcons.value;
+  if (chosen.length > 1) {
+    openBatchMenu(event);
+    return;
+  }
   const entries: MenuEntry[] = [
     {
       kind: "action",
@@ -1556,15 +1943,48 @@ function openIconMenu(event: MouseEvent, icon: DesktopIcon): void {
   openMenu(event, { key: "workbench.desktop.title" }, entries, { tone: "desktop" });
 }
 
+/**
+ * The menu a choice of several offers: open all of them, and take away the shortcuts among them.
+ *
+ * The removal row carries the count of *shortcuts* rather than the count of the choice, and it is
+ * absent when that count is zero — a choice of system doors has nothing to remove, and the single
+ * door's menu says the same thing by offering no removal at all. A mixed choice removes the
+ * shortcuts and leaves the doors standing, which is the one behaviour a batch verb can have here
+ * that does not quietly mean "hide".
+ */
+function openBatchMenu(event: MouseEvent): void {
+  const removable = removableSelection.value.length;
+  const entries: MenuEntry[] = [
+    {
+      kind: "action",
+      id: "selection-open",
+      labelKey: "workbench.desktop.menu.openMany",
+      params: { count: String(selectedIds.value.length) },
+      icon: ExternalLink,
+      run: openSelected,
+    },
+  ];
+  if (removable > 0) {
+    entries.push({
+      kind: "action",
+      id: "selection-remove",
+      labelKey: "workbench.desktop.menu.removeMany",
+      params: { count: String(removable) },
+      icon: X,
+      danger: true,
+      run: removeSelected,
+    });
+  }
+  openMenu(event, { key: "workbench.desktop.title" }, entries, { tone: "desktop" });
+}
+
 function removeIcon(icon: DesktopIcon): void {
   if (icon.shortcutId === undefined) {
     return;
   }
   shortcuts.value = removeShortcut(shortcuts.value, icon.shortcutId);
   persistShortcuts();
-  if (selectedId.value === icon.id) {
-    selectedId.value = null;
-  }
+  selectedIds.value = selectedIds.value.filter((id) => id !== icon.id);
 }
 
 // -- adding a shortcut -------------------------------------------------------
@@ -1905,17 +2325,19 @@ function hostInBrowser(): void {
     <div
       ref="workArea"
       class="relative z-0 min-h-0 flex-1 overflow-hidden"
-      @click="clearSelection()"
+      @pointerdown="onDeskPointerDown"
+      @click="onDeskClick"
       @contextmenu="openDesktopMenu"
       @dragover.prevent="dragOverDesk($event)"
       @dragleave="dragLeftDesk($event)"
       @drop.prevent="dropOnDesk($event)"
     >
       <!--
-        The desktop: the icons from the top left, and nothing else on it. A click on the wallpaper
-        clears the selection, because on a desktop that is what clicking nowhere means; an icon
-        stops the click on its way up. A drop on the wallpaper is where a dragged icon goes when it
-        is not dropped onto another one: the end of the grid.
+        The desktop: the icons from the top left, and nothing else on it. A press on the wallpaper
+        starts a rectangle, or — when it turns out to be a click that went nowhere — means "none of
+        these" and clears the selection; an icon stops the press on its way up. A drop on the
+        wallpaper is where a dragged icon goes when it is not dropped onto another one: the end of
+        the grid.
       -->
       <!--
         The icons' container reserves the widgets' column when widgets are on the desk: a door that
@@ -1934,6 +2356,7 @@ function hostInBrowser(): void {
         :class="connected && widgetIds.length > 0 ? 'pr-[14.5rem]' : undefined"
       >
         <div
+          ref="iconsGrid"
           class="grid content-start justify-start gap-1 p-2"
           :class="
             iconDensity === 'compact' ? 'grid-cols-[repeat(auto-fill,4.5rem)]' : 'grid-cols-[repeat(auto-fill,5.5rem)]'
@@ -1946,14 +2369,15 @@ function hostInBrowser(): void {
             type="button"
             data-workbench-icon
             :data-icon-id="icon.id"
+            :data-selected="selectedSet.has(icon.id) ? 'true' : undefined"
             draggable="true"
             class="flex h-[5.25rem] w-[5.25rem] flex-col items-center justify-start gap-1.5 rounded-lg px-1 py-2 text-center transition duration-150 active:scale-[0.96]"
             :class="[
               onPicture
-                ? selectedId === icon.id
+                ? selectedSet.has(icon.id)
                   ? 'bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_20%,transparent)] text-[var(--workbench-on-wallpaper)]'
-                  : 'text-[color-mix(in_srgb,var(--workbench-on-wallpaper)_95%,transparent)] hover:bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_10%,transparent)]'
-                : selectedId === icon.id
+                  : 'text-[var(--workbench-on-wallpaper)] hover:bg-[color-mix(in_srgb,var(--workbench-on-wallpaper)_10%,transparent)]'
+                : selectedSet.has(icon.id)
                   ? 'bg-[var(--semi-color-primary-light-default)] text-foreground'
                   : 'text-foreground hover:bg-[var(--workbench-wash-hover)]',
               dragOverId === icon.id
@@ -1962,7 +2386,7 @@ function hostInBrowser(): void {
                   : 'ring-2 ring-[color-mix(in_srgb,var(--semi-color-primary)_60%,transparent)]'
                 : undefined,
             ]"
-            @click.stop="select(icon)"
+            @click.stop="select(icon, $event.ctrlKey || $event.metaKey)"
             @dblclick.stop="openIcon(icon, $event.shiftKey)"
             @keydown.enter.prevent="openIcon(icon, $event.shiftKey)"
             @contextmenu.stop="openIconMenu($event, icon)"
@@ -1982,14 +2406,38 @@ function hostInBrowser(): void {
             >
               <component :is="icon.icon" :size="22" :stroke-width="1.8" />
             </span>
+            <!--
+              The label, and on a picture the plate under it. The plate is the five-phase gap closed:
+              white text on a white photograph measures 1.00:1 at any opacity, so opacity was never
+              the problem — the backdrop was. The alpha is `LABEL_PLATE_ALPHA`, the smallest that
+              clears WCAG AA against pure white (see `lib/workbench/iconContrast`), and the text
+              itself is full white rather than the 95% it was: the two changes answer the same
+              report from the two directions it had.
+            -->
             <span
-              class="w-full truncate text-[13px] leading-tight"
+              class="w-full truncate rounded-[4px] px-1 text-[13px] leading-tight"
               :class="onPicture ? '[text-shadow:var(--wb-shadow-text-picture)]' : undefined"
+              :style="onPicture ? { background: LABEL_PLATE_BACKGROUND } : undefined"
               >{{ icon.label }}</span
             >
           </button>
         </div>
       </div>
+
+      <!--
+        The rectangle being dragged across the wallpaper: a drawing, never a surface. It is a
+        sibling of the scroller rather than a child, so it does not travel with the icons' scroll —
+        the pointer's own coordinates are what it is drawn in, and the two would disagree the moment
+        the desk scrolled under a held pointer. `pointer-events-none` is the whole point (the
+        wrapper lesson): a rectangle that could catch a press would eat the desk it is drawn over.
+      -->
+      <div
+        v-if="marquee !== null"
+        data-workbench-marquee
+        aria-hidden="true"
+        class="pointer-events-none absolute z-20 rounded-sm border border-[color-mix(in_srgb,var(--workbench-on-picture)_60%,transparent)] bg-[color-mix(in_srgb,var(--workbench-accent)_15%,transparent)]"
+        :style="marqueeStyle"
+      ></div>
 
       <!--
         The widgets column, on the desk's right edge: the machine's vitals, each card a button into
@@ -2262,6 +2710,35 @@ function hostInBrowser(): void {
       />
     </div>
 
+    <!--
+      The keyboard reference sheet, over the whole desk: the keys this desktop answers to, read
+      out of the same table the key handling above asks. The layer is a layer, not a surface — it
+      exists only while the sheet is open (the wrapper lesson, again), and inside it the mask is the
+      one thing that catches a press, whose whole job is closing the sheet.
+    -->
+    <div
+      v-if="shortcutsOpen"
+      class="pointer-events-none absolute inset-0 z-40 flex items-center justify-center"
+      data-workbench-shortcuts-layer
+    >
+      <div
+        data-workbench-shortcuts-mask
+        class="pointer-events-auto absolute inset-0 bg-[color-mix(in_srgb,var(--semi-black)_35%,transparent)]"
+        aria-hidden="true"
+        @click="shortcutsOpen = false"
+      ></div>
+      <WorkbenchShortcuts
+        class="pointer-events-auto relative"
+        :rows="shortcutRows"
+        :labels="{
+          title: t('workbench.desktop.shortcuts.title'),
+          hint: t('workbench.desktop.shortcuts.hint'),
+          close: t('common.action.close'),
+        }"
+        @close="shortcutsOpen = false"
+      />
+    </div>
+
     <WorkbenchTaskbar
       :entries="taskbarEntries"
       :clock="clockTime"
@@ -2278,6 +2755,7 @@ function hostInBrowser(): void {
       @starter="starterOpen = !starterOpen"
       @desktop="pressDesktop()"
       @launch="pressTaskbar($event)"
+      @entry-menu="openTaskbarMenu"
       @clock="openRecord('system', t('workbench.desktop.icons.system'), 'system')"
       @power="openPowerMenu()"
       @notices="toggleNotices()"

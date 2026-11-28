@@ -4,16 +4,23 @@
  * applications, the clock and the power control.
  *
  * Like the rest of the desktop's chrome it carries no state. The entries are handed in — one per
- * window the session has open, with the one in front already marked — and the five things a person
- * can do here are announced rather than performed: open the starter, show the desktop, bring an
- * application forward, open the clock, ask about power. Whoever assembled the desktop decides what
- * those mean.
+ * window the session has open, with the one in front already marked — and the things a person can
+ * do here are announced rather than performed: open the starter, show the desktop, bring an
+ * application forward, ask about one of its windows, open the clock, ask about power. Whoever
+ * assembled the desktop decides what those mean.
  *
  * The bar reads in three segments — getting around, what is open, the system end — with a hairline
  * between each, and the window in front is marked the way a launch dock marks it: a short bar at
  * the cell's left edge, not a dot under it. The system end's bell opens the notification centre;
  * its badge is the reference's unread count, capped at 9+, because a two-digit count on a 49px cell
  * is a number nobody reads.
+ *
+ * A window's cell answers a right-click as well as a click. What the menu holds is a launch dock's
+ * three verbs on a window — put it away, fill the desk with it (or give the desk its size back),
+ * close it — and the *choice* of the middle verb depends on the window's mode, which the bar is not
+ * told. So the cell announces the press and names the window; whoever assembled the bar, the same
+ * one that owns the windows, decides. That keeps the bar as stateless as the rest of the chrome
+ * here, and it is why the middle verb is worded by the owner rather than by this file.
  *
  * The metrics are the reference's, not the theme's: a 57px pill inset 73px from either side and 15px
  * off the floor, a 5px blur under a glass wash, and 49px cells. The wash and the colours are the
@@ -71,6 +78,14 @@ defineProps<{
 const emit = defineEmits<{
   /** An application's cell was clicked: bring this window forward. */
   launch: [id: string];
+  /**
+   * A window's cell was right-clicked: draw its menu at the pointer.
+   *
+   * The event travels with the id because the menu is placed where the pointer was, and the id
+   * travels because the entries a menu holds are a decision about a window — the bar knows how to
+   * announce the press, not what can be done to the thing it names.
+   */
+  entryMenu: [id: string, event: MouseEvent];
   /** The clock was clicked. */
   clock: [];
   /** The power control was clicked. */
@@ -149,6 +164,7 @@ const emit = defineEmits<{
           :title="entry.label"
           :aria-label="entry.label"
           @click="emit('launch', entry.id)"
+          @contextmenu.prevent.stop="emit('entryMenu', entry.id, $event)"
         >
           <!-- The running mark: a bar at the cell's left edge, the way a launch dock marks the front. -->
           <span class="taskbar-mark" aria-hidden="true"></span>

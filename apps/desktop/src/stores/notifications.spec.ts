@@ -213,6 +213,7 @@ describe("the tail source", () => {
     expect(centre.notices).toHaveLength(1);
     expect(centre.notices[0]?.titleKey).toBe("workbench.notices.tail.ended");
     expect(centre.notices[0]?.params).toMatchObject({ path: "/var/log/syslog" });
+    expect(centre.notices[0]?.target, "the follow is a window, so the notice names it").toBe("tail");
 
     tail.tails["w-log"]!.status = "ended";
     await nextTick();
@@ -257,10 +258,12 @@ describe("the container source", () => {
     streamEndListeners[0]!({ streamId: "s1" });
     expect(centre.notices).toHaveLength(1);
     expect(centre.notices[0]?.titleKey).toBe("workbench.notices.container.ended");
+    expect(centre.notices[0]?.target, "a finished task belongs to the Docker manager").toBe("docker");
 
     streamEndListeners[0]!({ streamId: "s2", error: "container stopped" });
     expect(centre.notices).toHaveLength(2);
     expect(centre.notices[0]?.titleKey).toBe("workbench.notices.container.failed");
+    expect(centre.notices[0]?.target).toBe("docker");
   });
 
   it("subscribes once, however many times the pane asks", async () => {

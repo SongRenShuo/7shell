@@ -231,6 +231,8 @@ function announceUpdate(reference: string): void {
     titleKey: "workbench.notices.image.update",
     bodyKey: "workbench.notices.image.updateDetail",
     params: { image: reference },
+    // The image list is a page of the Docker manager, so that is the window a pull starts from.
+    target: "docker",
   });
 }
 
