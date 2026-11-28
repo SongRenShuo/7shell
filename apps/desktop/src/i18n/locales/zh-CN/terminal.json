@@ -10,6 +10,9 @@
       "endedNoReason": "连接已结束，服务器未给出原因。",
       "failedTitle": "该终端无法打开。"
     },
+    "window": {
+      "title": "终端"
+    },
     "tunnels": {
       "title": "隧道",
       "stop": "停止此转发",

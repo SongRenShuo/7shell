@@ -41,7 +41,6 @@ import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import FileBrowser from "@/components/files/FileBrowser.vue";
 import HostPage from "@/components/inspect/HostPage.vue";
 import SystemReport from "@/components/inspect/SystemReport.vue";
-import TerminalPane from "@/components/terminal/TerminalPane.vue";
 import SystemPanel from "@/components/workspace/SystemPanel.vue";
 import TrashWindow from "@/components/workspace/TrashWindow.vue";
 import WorkbenchDockerWindow from "@/components/workspace/WorkbenchDockerWindow.vue";
@@ -51,6 +50,7 @@ import WorkbenchForwardsWindow from "@/components/workspace/WorkbenchForwardsWin
 import WorkbenchTailWindow from "@/components/workspace/WorkbenchTailWindow.vue";
 import WorkbenchBatchWindow from "@/components/workspace/WorkbenchBatchWindow.vue";
 import WorkbenchStarter from "@/components/workspace/WorkbenchStarter.vue";
+import WorkbenchTerminalWindow from "@/components/workspace/WorkbenchTerminalWindow.vue";
 import WorkbenchNotices from "@/components/workspace/WorkbenchNotices.vue";
 import WorkbenchStatusBar from "@/components/workspace/WorkbenchStatusBar.vue";
 import WorkbenchTaskbar from "@/components/workspace/WorkbenchTaskbar.vue";
@@ -444,6 +444,16 @@ interface WindowPayload {
   /** The SFTP browser the window draws, once `files.open` answered with one. */
   readonly fileHandle?: string;
   readonly path?: string;
+  /**
+   * The windowed terminal tabs a terminal window carries, in the order its strip draws them.
+   *
+   * One frame per desktop with a row of shells in it, which is what makes a second terminal a second
+   * tab rather than a second window: the ids are the desk's own record of what the frame holds, and
+   * `WorkbenchTerminalWindow` is the body that draws them.
+   */
+  readonly terminalTabIds?: readonly string[];
+  /** The terminal tab in front of its window. The desk owns it because the title bar reads it. */
+  readonly terminalActiveId?: string;
 }
 
 const windows = ref<WorkbenchWindowState[]>([]);
@@ -507,7 +517,13 @@ function openRecord(id: string, title: string, kind: string, payload: WindowPayl
   // it is now; a kind never opened here opens centred at the default.
   const remembered = rememberedRect(session.value.id, kind, bounds.value);
   windows.value = openWindow(windows.value, { id, title, kind, bounds: bounds.value, remembered });
-  if (payload.tabId !== undefined || payload.path !== undefined || payload.fileHandle !== undefined) {
+  if (
+    payload.tabId !== undefined ||
+    payload.path !== undefined ||
+    payload.fileHandle !== undefined ||
+    payload.terminalTabIds !== undefined ||
+    payload.terminalActiveId !== undefined
+  ) {
     payloads.value = { ...payloads.value, [id]: payload };
   }
 }
@@ -689,6 +705,11 @@ function close(id: string): void {
     if (payload?.tabId !== undefined) {
       terminals.closeTab(payload.tabId);
     }
+    // Every shell the terminal frame carried goes with it: the frame is the only place those tabs
+    // are drawn, so a connection left behind would be one nobody can see or close.
+    for (const tabId of payload?.terminalTabIds ?? []) {
+      void terminals.closeTab(tabId);
+    }
     if (payload?.fileHandle !== undefined) {
       // The browser was this window's own; closing it is what releases the channel it opened.
       void files.close(payload.fileHandle);
@@ -703,20 +724,6 @@ const windowLabels = computed(() => ({
   close: t("workbench.desktop.shell.close"),
 }));
 
-function terminalOf(id: string): TerminalTab | null {
-  const tabId = payloads.value[id]?.tabId;
-  if (tabId === undefined) {
-    return null;
-  }
-  const tab = terminals.tabs.find((entry) => entry.id === tabId);
-  return tab?.kind === "terminal" ? tab : null;
-}
-
-/** The handle a terminal window draws, or null while there is no shell to draw. */
-function terminalHandle(id: string): string | null {
-  return terminalOf(id)?.handle ?? null;
-}
-
 /** The container tab a Docker window carries, or null before its open answered. */
 function dockerTabOf(id: string): ContainerTab | null {
   const tabId = payloads.value[id]?.tabId;
@@ -725,19 +732,6 @@ function dockerTabOf(id: string): ContainerTab | null {
   }
   const tab = terminals.tabs.find((entry) => entry.id === tabId);
   return tab?.kind === "container" ? tab : null;
-}
-
-/** Whether the terminal a window holds can still take keystrokes. */
-function terminalInteractive(id: string): boolean {
-  return terminalOf(id)?.status === "open";
-}
-
-/** Asks the store to reconnect the terminal under a window, which is its tab's own offer. */
-function reconnectWindow(id: string): void {
-  const tab = terminalOf(id);
-  if (tab !== null) {
-    terminals.reconnect(tab.id);
-  }
 }
 
 /**
@@ -775,12 +769,16 @@ function clearSelection(): void {
  * A path handed to the file browser is a place to be: the window opens there, and the browser's own
  * navigation walks from it — the same browser the panels use, with the workbench's connection under
  * it, so nothing is opened twice and no connection is made for a window.
+ *
+ * `force` is the Shift held down, which the file doors honour by opening a second frame onto the same
+ * place. Every other door already owns a fixed id, so asking twice is a raise and there is nothing to
+ * force: a desktop with two system panels is a desktop with two readings of one host.
  */
-function openIcon(icon: DesktopIcon): void {
+function openIcon(icon: DesktopIcon, force = false): void {
   selectedId.value = icon.id;
   switch (icon.kind) {
     case "home":
-      void openFilesWindow(undefined, t("workbench.desktop.icons.home"));
+      void openFilesWindow(undefined, t("workbench.desktop.icons.home"), { force });
       return;
     case "terminal":
       void openTerminalWindow();
@@ -815,7 +813,7 @@ function openIcon(icon: DesktopIcon): void {
       openRecord("trash", t("workbench.desktop.icons.trash"), "trash");
       return;
     case "shortcut":
-      void openFilesWindow(icon.path, icon.label);
+      void openFilesWindow(icon.path, icon.label, { force });
       return;
   }
 }
@@ -836,6 +834,14 @@ async function openDockerWindow(): Promise<void> {
   openRecord(`docker:${tabId}`, t("workbench.desktop.icons.docker"), "docker", { tabId });
 }
 
+/** The one home-directory window this desktop has. A second ask raises it rather than opening one. */
+const HOME_WINDOW_ID = "files:home";
+
+/** What a window opened onto a path is keyed by, so the same path is one window and not two. */
+function pathWindowId(path: string): string {
+  return `files:path:${path}`;
+}
+
 /**
  * Opens a file browser in a window, on a browser of its own.
  *
@@ -843,9 +849,27 @@ async function openDockerWindow(): Promise<void> {
  * handle, which is what `files.open` creates. So a window asks for one, the way a files tab does,
  * and keeps it until the window closes — the listing, the editor and the transfers all hang off
  * that handle, and a window that borrowed another surface's would close it from under that surface.
+ *
+ * A door that names a place is single-instance: the home directory is one place, and the shortcut to
+ * `/srv/data` is one place too, so asking for it again raises the frame already showing it instead of
+ * opening a second browser onto the same directory. `force` is the deliberate exception — Shift plus
+ * the double-click — and it gets an id of its own so the single one stays the single one; a person
+ * comparing two directories side by side asked for exactly that.
+ *
+ * The browser is opened only once the window is known to be needed: an ask that finds its frame
+ * already up must not spend a handle nobody will close.
  */
-async function openFilesWindow(path: string | undefined, title: string): Promise<void> {
+async function openFilesWindow(
+  path: string | undefined,
+  title: string,
+  options: { force?: boolean } = {},
+): Promise<void> {
   if (props.tab.handle === null) {
+    return;
+  }
+  const id = path === undefined ? HOME_WINDOW_ID : pathWindowId(path);
+  if (options.force !== true && windows.value.some((window) => window.id === id)) {
+    windows.value = showWindow(windows.value, id, bounds.value);
     return;
   }
   const outcome = await files.open(session.value.id);
@@ -854,7 +878,32 @@ async function openFilesWindow(path: string | undefined, title: string): Promise
     // to draw until it is answered.
     return;
   }
-  openRecord(`files:${crypto.randomUUID()}`, title, "files", { path, fileHandle: outcome.handle });
+  openRecord(options.force === true ? `${id}#${crypto.randomUUID()}` : id, title, "files", {
+    path,
+    fileHandle: outcome.handle,
+  });
+}
+
+/** The one terminal window this desktop has, whatever it currently carries. */
+const TERMINAL_WINDOW_ID = "terminal:window";
+
+/** The terminal window's record, or null when the desk has none up. */
+function terminalWindow(): WorkbenchWindowState | null {
+  return windows.value.find((window) => window.id === TERMINAL_WINDOW_ID) ?? null;
+}
+
+/** What a terminal window is called: the shell in front, numbered the way its copy is. */
+function terminalWindowTitle(tabId: string): string {
+  const tab = terminals.tabs.find((entry): entry is TerminalTab => entry.kind === "terminal" && entry.id === tabId);
+  if (tab === undefined) {
+    return t("terminal.window.title");
+  }
+  return sessionTabTitle(tab.session.name, terminals.copyOf(tabId));
+}
+
+/** Writes the record's title, which is what the title bar and the taskbar cell read. */
+function retitleTerminalWindow(id: string, title: string): void {
+  windows.value = windows.value.map((window) => (window.id === id ? { ...window, title } : window));
 }
 
 /**
@@ -904,18 +953,77 @@ function retitleEditorWindow(id: string, title: string): void {
 }
 
 /**
- * Opens a terminal window.
+ * Opens a terminal, in the desk's one terminal window.
  *
  * The tab is asked for first: the window draws a tab, so a window opened before there is one would
  * be an empty frame. A refused open — a host key still being decided, a connection that failed —
- * produces no tab and therefore no window, and the store has already said why.
+ * produces no tab and therefore no change, and the store has already said why.
+ *
+ * A desktop that already has its terminal window appends the new shell to it and raises it. That is
+ * the whole change: three terminals are three tabs in one frame rather than three frames competing
+ * for the desk, and the second one costs a tab rather than a window.
  */
 async function openTerminalWindow(): Promise<void> {
   const tabId = await terminals.openTerminalTab(session.value, { windowed: true });
   if (tabId === null) {
     return;
   }
-  openRecord(`terminal:${tabId}`, sessionTabTitle(session.value.name, terminals.copyOf(tabId)), "terminal", { tabId });
+  const existing = terminalWindow();
+  if (existing !== null) {
+    appendTerminalTab(existing.id, tabId);
+    return;
+  }
+  openRecord(TERMINAL_WINDOW_ID, terminalWindowTitle(tabId), "terminal", {
+    terminalTabIds: [tabId],
+    terminalActiveId: tabId,
+  });
+}
+
+/** Adds a shell to a terminal window's strip as the one in front, and raises the frame. */
+function appendTerminalTab(id: string, tabId: string): void {
+  const payload = payloads.value[id];
+  const carried = payload?.terminalTabIds ?? [];
+  payloads.value = {
+    ...payloads.value,
+    [id]: { ...payload, terminalTabIds: [...carried, tabId], terminalActiveId: tabId },
+  };
+  windows.value = showWindow(windows.value, id, bounds.value);
+  retitleTerminalWindow(id, terminalWindowTitle(tabId));
+}
+
+/** Brings one shell of a terminal window to the front, and lets the title follow it. */
+function activateTerminalTab(id: string, tabId: string): void {
+  const payload = payloads.value[id];
+  payloads.value = { ...payloads.value, [id]: { ...payload, terminalActiveId: tabId } };
+  retitleTerminalWindow(id, terminalWindowTitle(tabId));
+}
+
+/**
+ * Closes one shell of a terminal window, and the window with the last one.
+ *
+ * The tab is closed through the store like any other, because the window is its surface here: a
+ * closed tab that left a connection running would be a connection nobody can see or close. The
+ * frame goes when nothing is left in it — an empty terminal frame is a window about nothing.
+ */
+async function closeTerminalTab(id: string, tabId: string): Promise<void> {
+  const payload = payloads.value[id];
+  const carried = payload?.terminalTabIds ?? [];
+  const remaining = carried.filter((entry) => entry !== tabId);
+  await terminals.closeTab(tabId);
+  if (remaining.length === 0) {
+    // The record is written first, so the collapse that takes the frame does not find a shell in it
+    // and close one the store already let go.
+    payloads.value = { ...payloads.value, [id]: { ...payload, terminalTabIds: [], terminalActiveId: undefined } };
+    close(id);
+    return;
+  }
+  const nextActive =
+    payload?.terminalActiveId === tabId ? (remaining[remaining.length - 1] ?? remaining[0]) : payload?.terminalActiveId;
+  payloads.value = {
+    ...payloads.value,
+    [id]: { ...payload, terminalTabIds: remaining, terminalActiveId: nextActive },
+  };
+  retitleTerminalWindow(id, terminalWindowTitle(nextActive ?? remaining[0] ?? ""));
 }
 
 // -- the starter -------------------------------------------------------------
@@ -1855,8 +1963,8 @@ function hostInBrowser(): void {
                 : undefined,
             ]"
             @click.stop="select(icon)"
-            @dblclick.stop="openIcon(icon)"
-            @keydown.enter.prevent="openIcon(icon)"
+            @dblclick.stop="openIcon(icon, $event.shiftKey)"
+            @keydown.enter.prevent="openIcon(icon, $event.shiftKey)"
             @contextmenu.stop="openIconMenu($event, icon)"
             @dragstart.stop="beginDrag($event, icon)"
             @dragover.prevent="dragOverIcon($event, icon)"
@@ -1930,27 +2038,22 @@ function hostInBrowser(): void {
         @resize="resize(window.id, $event)"
         @resize-dir="resizeFrom(window.id, $event)"
       >
-        <!-- The terminal the window holds: an ordinary terminal tab drawn here instead of in the strip. -->
-        <template v-if="window.kind === 'terminal'">
-          <TerminalPane
-            v-if="terminalHandle(window.id) !== null"
-            :handle="terminalHandle(window.id) ?? ''"
-            :active="window.focused"
-            :interactive="terminalInteractive(window.id)"
-            class="h-full"
-          />
-          <div v-else class="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-            <p class="text-xs text-muted-foreground">{{ t("workbench.tab.ended") }}</p>
-            <button
-              type="button"
-              class="flex items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs transition-colors hover:bg-accent"
-              @click="reconnectWindow(window.id)"
-            >
-              <RotateCw :size="12" />
-              {{ t("workbench.tab.retry") }}
-            </button>
-          </div>
-        </template>
+        <!--
+          The terminal window: one frame, a strip, and a shell per tab. The body owns the strip and
+          the panes; the record carries the ids and which of them is in front, because the title bar
+          and the taskbar cell read the record and cannot look inside the frame.
+        -->
+        <WorkbenchTerminalWindow
+          v-if="window.kind === 'terminal'"
+          :tab-ids="payloads[window.id]?.terminalTabIds ?? []"
+          :active-id="payloads[window.id]?.terminalActiveId ?? null"
+          :active="window.focused"
+          class="h-full"
+          @activate="activateTerminalTab(window.id, $event)"
+          @close-tab="void closeTerminalTab(window.id, $event)"
+          @new-tab="void openTerminalWindow()"
+          @update:title="retitleTerminalWindow(window.id, $event)"
+        />
 
         <!-- The file browser, on the workbench's own connection: no tab, no second connection. -->
         <FileBrowser

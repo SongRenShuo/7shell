@@ -718,6 +718,144 @@ describe("the workbench desktop", () => {
     expect(host.querySelector("[data-workbench-window]"), "the terminal is drawn in a window").not.toBeNull();
   });
 
+  it("puts a second terminal in the same window as a second tab, not a second window", async () => {
+    sessionOpenMock
+      .mockResolvedValueOnce({ kind: "opened", handle: "t1", sessionId: desk.id, tunnels: [], tunnelFailures: [] })
+      .mockResolvedValueOnce({ kind: "opened", handle: "t2", sessionId: desk.id, tunnels: [], tunnelFailures: [] });
+
+    const terminals = useTerminalsStore();
+    await render();
+
+    /** Two opens deep: the double-click, then the strip the frame draws once it has a shell. */
+    async function openAndSettle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("Terminal"), "dblclick");
+    await openAndSettle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "the first shell has a window").toHaveLength(1);
+
+    fire(iconByLabel("Terminal"), "dblclick");
+    await openAndSettle();
+
+    expect(
+      terminals.tabs.filter((entry) => entry.kind === "terminal"),
+      "two shells are open",
+    ).toHaveLength(2);
+    const windows = host.querySelectorAll("[data-workbench-window]");
+    expect(windows, "but they live in one window").toHaveLength(1);
+    expect(sessionOpenMock, "the second ask did open a connection of its own").toHaveBeenCalledTimes(2);
+    // The strip the frame drew carries both, which is what makes the second one a tab.
+    const rows = windows[0]?.querySelectorAll("[data-terminal-tab]") ?? [];
+    expect(rows.length, "one row per shell").toBe(2);
+  });
+
+  it("closes one shell's tab without closing the window, and the window with the last one", async () => {
+    sessionOpenMock
+      .mockResolvedValueOnce({ kind: "opened", handle: "t1", sessionId: desk.id, tunnels: [], tunnelFailures: [] })
+      .mockResolvedValueOnce({ kind: "opened", handle: "t2", sessionId: desk.id, tunnels: [], tunnelFailures: [] });
+
+    const terminals = useTerminalsStore();
+    await render();
+
+    async function settle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("Terminal"), "dblclick");
+    await settle();
+    fire(iconByLabel("Terminal"), "dblclick");
+    await settle();
+    expect(terminals.tabs.filter((entry) => entry.kind === "terminal")).toHaveLength(2);
+
+    // One shell goes: the frame stays, with one row left.
+    const shells = terminals.tabs.filter((entry) => entry.kind === "terminal");
+    const first = shells[0];
+    const second = shells[1];
+    host.querySelector<HTMLElement>(`[data-terminal-tab-close="${first?.id ?? ""}"]`)?.click();
+    await settle();
+    expect(
+      terminals.tabs.filter((entry) => entry.kind === "terminal"),
+      "one shell is left",
+    ).toHaveLength(1);
+    expect(host.querySelectorAll("[data-workbench-window]"), "and the window is still there").toHaveLength(1);
+
+    // The last one goes: the frame folds away with it.
+    host.querySelector<HTMLElement>(`[data-terminal-tab-close="${second?.id ?? ""}"]`)?.click();
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    await settle();
+    expect(
+      terminals.tabs.filter((entry) => entry.kind === "terminal"),
+      "no shell is left",
+    ).toHaveLength(0);
+    expect(host.querySelector("[data-workbench-window]"), "and neither is the window").toBeNull();
+  });
+
+  it("reuses the one home window on a second double-click, and opens a second only with Shift", async () => {
+    filesOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "f1",
+      sessionId: desk.id,
+      listing: { path: "/root", entries: [] },
+      packed: true,
+    });
+    await render();
+
+    async function settle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("Home"), "dblclick");
+    await settle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "the home has a window").toHaveLength(1);
+    const openedOnce = filesOpenMock.mock.calls.length;
+
+    fire(iconByLabel("Home"), "dblclick");
+    await settle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "a second ask raises it").toHaveLength(1);
+    expect(filesOpenMock.mock.calls.length, "and opens no second browser").toBe(openedOnce);
+
+    iconByLabel("Home").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, shiftKey: true }));
+    await settle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "Shift asks for a second frame").toHaveLength(2);
+    expect(filesOpenMock.mock.calls.length, "with a browser of its own").toBe(openedOnce + 1);
+  });
+
+  it("opens one window per shortcut path, whatever the order its icons are pressed in", async () => {
+    filesOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "f1",
+      sessionId: desk.id,
+      listing: { path: "/root", entries: [] },
+      packed: true,
+    });
+    writeDesktopShortcuts({ [desk.id]: [{ id: "s1", path: "/srv/data" }] });
+    await render();
+
+    async function settle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("data"), "dblclick");
+    await settle();
+    fire(iconByLabel("data"), "dblclick");
+    await settle();
+
+    expect(host.querySelectorAll("[data-workbench-window]"), "one path, one window").toHaveLength(1);
+  });
+
   it("opens the monitor's system page from both monitor doors, in a single window", async () => {
     await render();
 
