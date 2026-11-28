@@ -98,7 +98,13 @@
       "killTitle": "结束 {name}？",
       "killMessage": "该进程会收到终止信号，它正在处理的内容会一并中止；本次操作按这台机器的策略裁决执行。",
       "killConfirm": "结束进程",
-      "killIssued": "已请求机器结束 {name}。"
+      "killIssued": "已请求机器结束 {name}。",
+      "killMessageBatch": "该进程会收到终止信号，它正在处理的内容会一并中止；本次操作按这台机器的策略裁决执行。这是选中的 {total} 个之一，其余 {remaining} 个会逐个询问，在这里选「取消」即结束整轮。",
+      "killBatchFailed": "有 {count} 个进程未能结束：{detail}",
+      "picked": "已选择 {count} 个进程",
+      "clearPicks": "清除选择",
+      "killPicked": "结束 {count} 个进程",
+      "pickHint": "Ctrl 点击可加入进程，Shift 点击可选一段范围。"
     }
   }
 }

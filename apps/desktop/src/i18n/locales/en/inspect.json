@@ -98,7 +98,13 @@
       "killTitle": "End {name}?",
       "killMessage": "The process is sent a termination signal. Anything it was working on stops with it, and the policy decision for this machine applies.",
       "killConfirm": "End process",
-      "killIssued": "Asked the machine to end {name}."
+      "killIssued": "Asked the machine to end {name}.",
+      "killMessageBatch": "The process is sent a termination signal. Anything it was working on stops with it, and the policy decision for this machine applies. This is one of {total} picked; {remaining} more will be asked about separately, and answering no here ends the run.",
+      "killBatchFailed": "{count} of the processes could not be ended: {detail}",
+      "picked": "{count} processes picked",
+      "clearPicks": "Clear the picks",
+      "killPicked": "End {count} processes",
+      "pickHint": "Ctrl-click to add a process, Shift-click to take a range."
     }
   }
 }
