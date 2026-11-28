@@ -50,6 +50,7 @@ import {
   filesReadText,
   onContainerStreamLine,
 } from "@/lib/backend/tauri";
+import { normalizeShellError } from "@/lib/backend/errors";
 import type { ContainerSession } from "@/stores/container";
 import type { ContainerTab } from "@/stores/terminals";
 import type { ComposeProject } from "@/types/container";
@@ -866,5 +867,92 @@ describe("the orchestration export", () => {
     await runMenuEntry("web-app", "export");
     await settle();
     expect(document.querySelector("[data-compose-failure]")?.textContent).toContain("export");
+  });
+});
+
+/**
+ * The strip's retry: the listing is a read and is asked again in place; the three gated verbs are
+ * writes and go back to the confirmation that let them through.
+ */
+describe("the failure strip's retry", () => {
+  it("asks the listing again in place when the read failed", async () => {
+    listMock.mockRejectedValueOnce(
+      normalizeShellError(
+        {
+          code: "CONTAINER-NOT-CONNECTED",
+          messageKey: "errors.container.notConnected",
+          messageParams: {},
+          origin: { subsystem: "container" },
+          outcome: "notSent",
+        },
+        "compose_ls",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-compose-failure]")).not.toBeNull();
+    });
+
+    expect(document.querySelector("[data-compose-retry]"), "a read is retried in place").not.toBeNull();
+    expect(document.querySelector("[data-compose-retry-write]"), "the listing is not a write").toBeNull();
+
+    (document.querySelector("[data-compose-retry]") as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(listMock).toHaveBeenCalledTimes(2);
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent, "the answer the retry got is drawn").toContain("web-app");
+    });
+  });
+
+  it("goes back to the confirmation when a verb was refused, never running it again on its own", async () => {
+    restartMock.mockRejectedValue(
+      normalizeShellError(
+        {
+          code: "CONTAINER-COMMAND-FAILED",
+          messageKey: "errors.container.commandFailed",
+          messageParams: { operation: "compose restart" },
+          detail: "no such container",
+          origin: { subsystem: "container" },
+          outcome: "failed",
+        },
+        "compose_restart",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("web-app");
+    });
+
+    const menu = useContextMenu();
+    const row = [...document.querySelectorAll<HTMLTableRowElement>("tbody tr")].find((entry) =>
+      entry.textContent?.includes("web-app"),
+    );
+    row?.querySelector("button")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const entry = menu.entries.value.find((item) => item.kind === "action" && item.id === "restart");
+    if (entry === undefined || entry.kind !== "action") {
+      throw new Error("the menu has no restart action");
+    }
+    entry.run();
+    menu.closeMenu();
+    await nextTick();
+
+    const confirm = [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+      (button) => button.textContent?.trim() === "Restart",
+    );
+    confirm?.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-compose-failure]")).not.toBeNull();
+    });
+
+    const again = document.querySelector("[data-compose-retry-write]");
+    expect(again, "a refused write offers the confirmation step").not.toBeNull();
+    expect(document.querySelector("[data-compose-retry]"), "a write is not re-read").toBeNull();
+
+    (again as HTMLElement).click();
+    await nextTick();
+    expect(restartMock, "asking again is not restarting again").toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("Restart the project “web-app”?");
   });
 });

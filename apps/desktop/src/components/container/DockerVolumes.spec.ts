@@ -20,6 +20,7 @@ import DockerVolumes from "@/components/container/DockerVolumes.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { i18n } from "@/i18n";
 import { volumeList, volumeRemove } from "@/lib/backend/tauri";
+import { normalizeShellError } from "@/lib/backend/errors";
 import type { ContainerSession } from "@/stores/container";
 import type { VolumeSummary } from "@/types/container";
 
@@ -277,5 +278,124 @@ describe("the containers a volume is mounted by", () => {
     more?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
     expect(seen, "the menu is the menu, not a jump").toEqual([]);
+  });
+});
+
+/**
+ * The strip's retry: a read is asked again in place, and a write goes back to its confirmation.
+ * The split matters — a failed listing is nothing but a question that was not answered, while a
+ * refused removal is a removal that has to be asked about again, out loud.
+ */
+describe("the failure strip's retry", () => {
+  it("asks the listing again in place when a read failed", async () => {
+    listMock.mockRejectedValueOnce(
+      normalizeShellError(
+        {
+          code: "CONTAINER-NOT-CONNECTED",
+          messageKey: "errors.container.notConnected",
+          messageParams: {},
+          origin: { subsystem: "container" },
+          outcome: "notSent",
+        },
+        "volume_list",
+      ),
+    );
+    listMock.mockResolvedValue([NAMED]);
+    await mount();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-volumes-failure]")).not.toBeNull();
+    });
+
+    const retry = document.querySelector("[data-volumes-retry]");
+    expect(retry, "a read offers its own retry, in place").not.toBeNull();
+    expect(document.querySelector("[data-volumes-retry-write]"), "no confirmation step for a read").toBeNull();
+
+    (retry as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(listMock).toHaveBeenCalledTimes(2);
+    });
+    await vi.waitFor(() => {
+      expect(rows(), "the answer the retry got is drawn").toHaveLength(1);
+    });
+  });
+
+  it("goes back to the confirmation when a removal was refused, never running it again on its own", async () => {
+    removeMock.mockRejectedValue(
+      normalizeShellError(
+        {
+          code: "CONTAINER-COMMAND-FAILED",
+          messageKey: "errors.container.commandFailed",
+          messageParams: { operation: "volume rm" },
+          detail: "remove site-data: volume is in use - [abc123]",
+          origin: { subsystem: "container" },
+          outcome: "failed",
+        },
+        "volume_remove",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows()).toHaveLength(2);
+    });
+
+    const menu = useContextMenu();
+    const more = rows()
+      .find((row) => row.textContent?.includes("site-data"))
+      ?.querySelector("button");
+    more?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const entry = menu.entries.value.find((item) => item.kind === "action" && item.id === "remove");
+    if (entry === undefined || entry.kind !== "action") {
+      throw new Error("the menu has no remove action");
+    }
+    entry.run();
+    menu.closeMenu();
+    await nextTick();
+
+    const confirm = [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+      (button) => button.textContent?.trim() === "Remove",
+    );
+    confirm?.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-volumes-failure]")).not.toBeNull();
+    });
+
+    // The write's retry is a sentence on the strip that re-opens the question, not a verb that
+    // runs: the removal has not been tried a second time until the confirm is answered again.
+    const again = document.querySelector("[data-volumes-retry-write]");
+    expect(again, "a refused write offers the confirmation step").not.toBeNull();
+    expect(document.querySelector("[data-volumes-retry]"), "a write is not re-read").toBeNull();
+
+    (again as HTMLElement).click();
+    await nextTick();
+    expect(removeMock, "asking again is not running again").toHaveBeenCalledTimes(1);
+    expect(body()).toContain("Remove the volume “site-data”?");
+  });
+
+  it("clears the retry with the strip's own dismissal", async () => {
+    listMock.mockRejectedValue(
+      normalizeShellError(
+        {
+          code: "CONTAINER-NOT-CONNECTED",
+          messageKey: "errors.container.notConnected",
+          messageParams: {},
+          origin: { subsystem: "container" },
+          outcome: "notSent",
+        },
+        "volume_list",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-volumes-failure]")).not.toBeNull();
+    });
+
+    const dismiss = document.querySelector<HTMLElement>("[data-volumes-failure] button:last-of-type");
+    dismiss?.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-volumes-failure]")).toBeNull();
+    });
+    // Reopening the page's read offers a fresh retry rather than a stale one.
+    expect(document.querySelector("[data-volumes-retry]")).toBeNull();
   });
 });

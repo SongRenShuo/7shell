@@ -79,6 +79,7 @@
         "removeTitle": "Remove the volume “{name}”?",
         "removeMessage": "The volume and everything stored in it goes away. The engine refuses to remove a volume while a container still mounts it, and its refusal is the sentence the strip shows.",
         "removeVerb": "Remove",
+        "retryRemove": "Ask again",
         "loading": "Reading volumes…",
         "none": "This engine has no volumes of its own to show.",
         "noMatch": "No volume matches this filter."
@@ -147,6 +148,7 @@
         "removeTitle": "Remove the network “{name}”?",
         "removeMessage": "The network goes away. Containers still attached lose it; the engine refuses to remove a network while any are attached.",
         "removeVerb": "Remove",
+        "retryRemove": "Ask again",
         "submit": "Create",
         "creating": "Creating…",
         "loading": "Reading networks…",
@@ -199,6 +201,7 @@
         "downTitle": "Bring down the project “{name}”?",
         "downMessage": "The project's containers will stop and be removed. Networks the project made go with it; volumes with names stay.",
         "up": "Start",
+        "retryAction": "Ask again",
         "upTitle": "Start the project “{name}”?",
         "upMessage": "The project is brought up detached from the project's own file; the containers are created and started.",
         "edit": "Edit YAML",

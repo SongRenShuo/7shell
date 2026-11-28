@@ -537,3 +537,88 @@ describe("the network detail drawer", () => {
     });
   });
 });
+
+/**
+ * The strip's retry: a read is asked again in place, a refused write goes back to its confirmation.
+ */
+describe("the failure strip's retry", () => {
+  it("asks the listing again in place when a read failed, and no second button for a read", async () => {
+    listMock.mockRejectedValueOnce(
+      normalizeShellError(
+        {
+          code: "CONTAINER-NOT-CONNECTED",
+          messageKey: "errors.container.notConnected",
+          messageParams: {},
+          origin: { subsystem: "container" },
+          outcome: "notSent",
+        },
+        "network_list",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-networks-failure]")).not.toBeNull();
+    });
+
+    expect(document.querySelector("[data-networks-retry]"), "a read is retried in place").not.toBeNull();
+    expect(document.querySelector("[data-networks-retry-write]"), "a read is not a write").toBeNull();
+
+    (document.querySelector("[data-networks-retry]") as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(listMock).toHaveBeenCalledTimes(2);
+    });
+    await vi.waitFor(() => {
+      expect(rows(), "the answer the retry got is drawn").toHaveLength(2);
+    });
+  });
+
+  it("goes back to the confirmation when a removal was refused, never removing again on its own", async () => {
+    removeMock.mockRejectedValue(
+      normalizeShellError(
+        {
+          code: "CONTAINER-NETWORK-IN-USE",
+          messageKey: "errors.container.networkInUse",
+          messageParams: { network: "mem-net-test", containers: "2" },
+          origin: { subsystem: "container" },
+          outcome: "notSent",
+        },
+        "network_remove",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(rows().length).toBe(2);
+    });
+
+    const menu = useContextMenu();
+    const more = rows()
+      .find((row) => row.textContent?.includes("mem-net-test"))
+      ?.querySelector("button");
+    more?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await nextTick();
+    const entry = menu.entries.value.find((item) => item.kind === "action" && item.id === "remove");
+    if (entry === undefined || entry.kind !== "action") {
+      throw new Error("the menu has no remove action");
+    }
+    entry.run();
+    menu.closeMenu();
+    await settle();
+
+    const confirm = [...document.querySelectorAll("footer button, dialog button, button")].find(
+      (button) => button.textContent?.trim() === "Remove",
+    );
+    (confirm as HTMLElement)?.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-networks-failure]")).not.toBeNull();
+    });
+
+    const again = document.querySelector("[data-networks-retry-write]");
+    expect(again, "a refused write offers the confirmation step").not.toBeNull();
+    expect(document.querySelector("[data-networks-retry]"), "a write is not re-read").toBeNull();
+
+    (again as HTMLElement).click();
+    await nextTick();
+    expect(removeMock, "asking again is not removing again").toHaveBeenCalledTimes(1);
+    expect(body()).toContain("Remove the network “mem-net-test”?");
+  });
+});

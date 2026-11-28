@@ -239,6 +239,17 @@ function describe(error: ShellError): string {
       data-cleanup-failure
     >
       <span class="min-w-0 flex-1 text-[11px]">{{ describe(failure) }}</span>
+      <!-- The reading is the only thing that reaches this strip, so its retry is the reading again. -->
+      <button
+        type="button"
+        class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('container.retry')"
+        :aria-label="t('container.retry')"
+        data-cleanup-retry
+        @click="load()"
+      >
+        <RotateCw :size="11" />
+      </button>
       <button
         type="button"
         class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

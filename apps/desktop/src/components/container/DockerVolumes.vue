@@ -83,10 +83,16 @@ async function load(): Promise<void> {
     if (props.session.connectionId === connectionId) {
       volumes.value = answer;
       failure.value = null;
+      removeRefusal.value = null;
+      retryKind.value = null;
+      removableRetry.value = null;
     }
   } catch (error) {
     if (props.session.connectionId === connectionId) {
       failure.value = asShellError(error, "volume_list");
+      // A read: the retry is the same read, in place.
+      retryKind.value = "read";
+      removableRetry.value = null;
     }
   } finally {
     if (props.session.connectionId === connectionId) {
@@ -113,6 +119,37 @@ const removing = ref<VolumeSummary | null>(null);
 const removingBusy = ref(false);
 /** The engine's own sentence for a refused removal, kept beside the catalog's rendering. */
 const removeRefusal = ref<string | null>(null);
+
+/**
+ * What the strip's retry should do, which depends on what failed.
+ *
+ * A read that failed is retried in place — the same read, asked again, because asking again is
+ * exactly what a person would do and nothing on the engine changed. A write that failed goes back
+ * to its confirmation step instead: a removal that was refused is a removal that must be asked about
+ * again, out loud, not one this strip may run a second time on its own.
+ */
+const retryKind = ref<"read" | "write" | null>(null);
+/** The volume whose removal was refused: what the write retry re-asks about. */
+const removableRetry = ref<VolumeSummary | null>(null);
+
+function dismissFailure(): void {
+  failure.value = null;
+  removeRefusal.value = null;
+  retryKind.value = null;
+  removableRetry.value = null;
+}
+
+/**
+ * Back to the confirmation step, with the volume and the engine's sentence still on screen beside
+ * the question — the retry a refusal gets is the same gate the first attempt went through.
+ */
+function retryRemove(): void {
+  const volume = removableRetry.value;
+  if (volume === null) {
+    return;
+  }
+  removing.value = volume;
+}
 
 function openRowMenu(event: MouseEvent, volume: VolumeSummary): void {
   const entries: MenuEntry[] = [
@@ -144,11 +181,19 @@ async function removeVolume(): Promise<void> {
     await backend.dockerVolumes.remove(connectionId, volume.name, true);
     removing.value = null;
     failure.value = null;
+    removeRefusal.value = null;
+    retryKind.value = null;
+    removableRetry.value = null;
     void load();
   } catch (error) {
     const shellError = asShellError(error, "volume_remove");
     removeRefusal.value = shellError.detail ?? null;
     failure.value = shellError;
+    // A write: the retry goes back to the confirmation, which is the gate this one went through.
+    // Nothing on the engine changed, so the list is not read again — a reload would wipe the
+    // refusal nobody has read yet.
+    retryKind.value = "write";
+    removableRetry.value = volume;
   } finally {
     removingBusy.value = false;
   }
@@ -200,11 +245,32 @@ async function removeVolume(): Promise<void> {
         </span>
       </span>
       <button
+        v-if="retryKind === 'read'"
+        type="button"
+        class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('container.retry')"
+        :aria-label="t('container.retry')"
+        data-volumes-retry
+        @click="load()"
+      >
+        <RotateCw :size="11" />
+      </button>
+      <button
+        v-else-if="retryKind === 'write' && removableRetry !== null"
+        type="button"
+        class="shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('container.desktop.volumes.retryRemove')"
+        data-volumes-retry-write
+        @click="retryRemove()"
+      >
+        {{ t("container.desktop.volumes.retryRemove") }}
+      </button>
+      <button
         type="button"
         class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         :title="t('container.dismiss')"
         :aria-label="t('container.dismiss')"
-        @click="failure = null"
+        @click="dismissFailure()"
       >
         <X :size="11" />
       </button>

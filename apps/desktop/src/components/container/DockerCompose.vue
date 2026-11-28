@@ -87,6 +87,43 @@ const projects = ref<ComposeProject[]>([]);
 const loading = ref(false);
 const failure = ref<ShellError | null>(null);
 /**
+ * What the strip's retry should do, which depends on what failed: a read is asked again in place,
+ * a write goes back to the confirmation step.
+ */
+const retryKind = ref<"read" | "write" | null>(null);
+/** The read a refused strip should ask again — the listing or the project's file, as it was. */
+const retryRead = ref<(() => void) | null>(null);
+/** The write a refused verb was, so the strip can re-open its confirmation. */
+const retryAction = ref<{ kind: "restart" | "down" | "up" | "create"; project: ComposeProject } | null>(null);
+
+function dismissFailure(): void {
+  failure.value = null;
+  fileChannelRefusal.value = null;
+  retryKind.value = null;
+  retryRead.value = null;
+  retryAction.value = null;
+}
+
+/** The read again, in place: the same call the strip's sentence is about. */
+function retryFailure(): void {
+  retryRead.value?.();
+}
+
+/** Back to the confirmation step, which is the gate the refused verb went through. */
+function retryWrite(): void {
+  const action = retryAction.value;
+  if (action === null) {
+    return;
+  }
+  if (action.kind === "create") {
+    // A refused create is its dialog's own answer; re-opening it is the step the wizard's own
+    // failure leaves the person in, with the text still in it.
+    creatingOpen.value = true;
+    return;
+  }
+  confirming.value = { kind: action.kind, project: action.project };
+}
+/**
  * The one refusal the interface itself knows — a file channel that stood behind a host-key
  * decision nobody on this page can answer — kept apart from the engine's own failures, which
  * travel in envelopes this page describes.
@@ -115,11 +152,17 @@ async function load(): Promise<void> {
     if (props.session.connectionId === connectionId) {
       projects.value = answer;
       failure.value = null;
+      retryKind.value = null;
+      retryAction.value = null;
       emit("running-count", composeRunningCount(answer));
     }
   } catch (error) {
     if (props.session.connectionId === connectionId) {
       failure.value = asShellError(error, "compose_ls");
+      // A read: the retry is the same listing, in place.
+      retryKind.value = "read";
+      retryRead.value = () => void load();
+      retryAction.value = null;
       emit("running-count", null);
     }
   } finally {
@@ -235,9 +278,14 @@ async function confirmAction(): Promise<void> {
       }
     }
     failure.value = null;
+    retryKind.value = null;
+    retryAction.value = null;
     void load();
   } catch (error) {
     failure.value = asShellError(error, `compose_${kind}`);
+    // A write: the retry goes back to the confirmation, which is the gate this verb went through.
+    retryKind.value = "write";
+    retryAction.value = { kind, project };
   }
 }
 
@@ -451,8 +499,13 @@ async function writeProjectYaml(project: ComposeProject, apply: boolean): Promis
     editOpen.value = false;
     editing.value = null;
     failure.value = null;
+    retryKind.value = null;
+    retryRead.value = null;
+    retryAction.value = null;
     void load();
   } catch (error) {
+    // A refused write stays where it was refused: the editor keeps the text, which is the step the
+    // retry would otherwise have to rebuild. The strip is not where this failure lives.
     editFailure.value = describe(asShellError(error, apply ? "compose_up" : "compose_write_yaml"));
   } finally {
     editBusy.value = false;
@@ -523,11 +576,18 @@ async function exportProject(project: ComposeProject): Promise<void> {
     downloadTextFile(composeExportFileName(project.name), yml);
     failure.value = null;
     fileChannelRefusal.value = null;
+    retryKind.value = null;
+    retryAction.value = null;
   } catch (error) {
     if (error instanceof ChannelRefused) {
       fileChannelRefusal.value = t("container.desktop.compose.exportRefused");
     } else {
+      // A file read, and the read is the project's file: the retry is that read again, which is
+      // the row's own export. Named as a read so the strip offers it in place.
       failure.value = asShellError(error, "files_read_text");
+      retryKind.value = "read";
+      retryRead.value = () => void exportProject(project);
+      retryAction.value = null;
     }
   } finally {
     exportingFor.value = null;
@@ -806,10 +866,18 @@ async function submitCreate(): Promise<void> {
     }
     creatingOpen.value = false;
     failure.value = null;
+    retryKind.value = null;
+    retryRead.value = null;
+    retryAction.value = null;
     void load();
   } catch (error) {
-    // The dialog stays open with the text in it: a refusal is read against what was refused.
+    // The dialog stays open with the text in it: a refusal is read against what was refused, and
+    // the dialog itself is the step the retry goes back to — which is why the strip offers no
+    // second button here. The flag is the one the write used, so the sentence names that verb.
     failure.value = asShellError(error, startNow.value ? "compose_up" : "compose_write_yaml");
+    retryKind.value = null;
+    retryRead.value = null;
+    retryAction.value = null;
   } finally {
     createBusy.value = false;
   }
@@ -875,15 +943,38 @@ onBeforeUnmount(() => {
       <span class="min-w-0 flex-1 text-[11px]">
         {{ failure ? describe(failure) : fileChannelRefusal }}
       </span>
+      <!--
+        The retry follows what failed. The listing and the file-channel reads are reads, so they are
+        asked again in place; the three gated verbs are writes, so their retry is the confirmation
+        step — a project that would not come up is asked about again, not restarted silently.
+      -->
+      <button
+        v-if="failure && retryKind === 'read' && retryRead !== null"
+        type="button"
+        class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('container.retry')"
+        :aria-label="t('container.retry')"
+        data-compose-retry
+        @click="retryFailure()"
+      >
+        <RotateCw :size="11" />
+      </button>
+      <button
+        v-else-if="failure && retryKind === 'write' && retryAction !== null"
+        type="button"
+        class="shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('container.desktop.compose.retryAction')"
+        data-compose-retry-write
+        @click="retryWrite()"
+      >
+        {{ t("container.desktop.compose.retryAction") }}
+      </button>
       <button
         type="button"
         class="grid size-5 shrink-0 place-items-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         :title="t('container.dismiss')"
         :aria-label="t('container.dismiss')"
-        @click="
-          failure = null;
-          fileChannelRefusal = null;
-        "
+        @click="dismissFailure()"
       >
         <X :size="11" />
       </button>
