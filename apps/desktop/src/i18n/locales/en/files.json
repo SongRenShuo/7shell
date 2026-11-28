@@ -162,7 +162,15 @@
       "fontSizeDecrease": "Smaller text",
       "fontSizeIncrease": "Larger text",
       "status": "{lines} lines · {characters} characters",
-      "dirty": "Unsaved"
+      "dirty": "Unsaved",
+      "windowTitle": "Editor",
+      "windowTabs": "Editor ({count} files)",
+      "closeTab": "Close tab",
+      "closeWindow": "Close window",
+      "opening": "Opening the file…",
+      "unsavedWindowTitle": "Unsaved changes",
+      "unsavedWindowMessage": "{count} file(s) in this window have text that was not saved. Save them all before closing?",
+      "unsavedDiscardAll": "Discard all"
     },
     "transfer": {
       "title": "Transfers",

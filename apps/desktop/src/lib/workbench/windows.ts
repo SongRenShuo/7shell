@@ -74,6 +74,14 @@ export interface WorkbenchWindowState {
   z: number;
   /** Whether this is the window the pointer last activated. At most one record carries it. */
   focused: boolean;
+  /**
+   * Whether the window holds work that is not on the far side — an editor with unsaved text.
+   *
+   * Part of the record rather than of the body, because the desk draws the title bar and the taskbar
+   * cell and neither of them can look inside the frame it is decorating. Optional, so every kind
+   * with nothing to save writes nothing; see [`setWindowUnsaved`].
+   */
+  unsaved?: boolean;
   /** Where the window was before it was maximised: the geometry `restoreWindow` puts back. */
   restore?: WorkbenchWindowRect;
 }
@@ -523,6 +531,26 @@ export function closeWindow(list: readonly WorkbenchWindowState[], id: string): 
   }
   const remaining = list.filter((window) => window.id !== id).map(copyWindow);
   return target.focused ? focusHighest(remaining) : remaining;
+}
+
+/**
+ * Records whether a window holds work that is not on the far side.
+ *
+ * The flag is written by the body that knows — an editor with a dirty document — and read by the
+ * desk's title bar and taskbar cell, which is why it has to live on the record rather than in the
+ * frame. Writing the same value back is a no-op, so a body can call this from a watcher that fires
+ * on every keystroke without rebuilding the window list each time.
+ */
+export function setWindowUnsaved(
+  list: readonly WorkbenchWindowState[],
+  id: string,
+  unsaved: boolean,
+): WorkbenchWindowState[] {
+  const target = list.find((window) => window.id === id);
+  if (target === undefined || (target.unsaved === true) === unsaved) {
+    return list as WorkbenchWindowState[];
+  }
+  return list.map((window) => (window.id === id ? { ...copyWindow(window), unsaved } : window));
 }
 
 /**

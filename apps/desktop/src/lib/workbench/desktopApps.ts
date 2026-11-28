@@ -17,6 +17,7 @@ import {
   ArrowUpDown,
   Boxes,
   Cpu,
+  FilePen,
   FileText,
   Folder,
   Globe,
@@ -209,6 +210,10 @@ export function workbenchToneOf(kind: string): string {
     case "files":
     case "shortcut":
       return "bg-amber-500/90";
+    // The editor is the browser's sibling rather than its child: it opens files the browser found,
+    // and its plate is close enough in family to read as related without being the same door.
+    case "editor":
+      return "bg-emerald-600/90";
     default:
       return "bg-slate-500/90";
   }
@@ -228,6 +233,8 @@ export function workbenchIconOf(kind: string): Component {
       return Terminal;
     case "files":
       return Folder;
+    case "editor":
+      return FilePen;
     case "monitor":
     case "systemInfo":
       return Cpu;

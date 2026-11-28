@@ -162,7 +162,15 @@
       "fontSizeDecrease": "缩小字号",
       "fontSizeIncrease": "放大字号",
       "status": "{lines} 行 · {characters} 字符",
-      "dirty": "未保存"
+      "dirty": "未保存",
+      "windowTitle": "编辑器",
+      "windowTabs": "编辑器（{count} 个文件）",
+      "closeTab": "关闭标签页",
+      "closeWindow": "关闭窗口",
+      "opening": "正在打开文件…",
+      "unsavedWindowTitle": "有未保存的改动",
+      "unsavedWindowMessage": "此窗口中有 {count} 个文件还有未保存的内容。关闭前全部保存吗？",
+      "unsavedDiscardAll": "全部放弃"
     },
     "transfer": {
       "title": "传输",

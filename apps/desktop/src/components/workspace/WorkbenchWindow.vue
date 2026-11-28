@@ -74,6 +74,13 @@ const props = defineProps<{
    * The middle one is the restore label while maximised and the maximize label otherwise.
    */
   labels: { minimize: string; maximize: string; restore: string; close: string };
+  /**
+   * Whether the window holds work that is not on the far side, drawn as a dot beside the title.
+   *
+   * The caller decides, because the record it is drawing is the caller's: this component is the
+   * frame, and the frame does not know what is inside it.
+   */
+  unsaved?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -379,6 +386,16 @@ function onResizePointerUp(event: PointerEvent): void {
         class="min-w-0 flex-1 truncate text-[17px] leading-none text-[var(--workbench-on-picture)]"
       >
         {{ title }}
+        <!--
+          The unsaved mark, beside the name rather than inside it: a title is the file's own and a
+          dot is a fact about it, so the same window keeps the same name while the dot comes and goes.
+        -->
+        <span
+          v-if="props.unsaved"
+          class="ml-1.5 inline-block size-1.5 translate-y-[-2px] rounded-full bg-[var(--semi-color-warning)]"
+          data-workbench-window-unsaved
+          aria-hidden="true"
+        ></span>
       </h2>
 
       <div class="flex shrink-0 items-center gap-0.5">

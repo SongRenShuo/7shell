@@ -56,12 +56,14 @@ import WorkbenchStatusBar from "@/components/workspace/WorkbenchStatusBar.vue";
 import WorkbenchTaskbar from "@/components/workspace/WorkbenchTaskbar.vue";
 import WorkbenchWidgets from "@/components/workspace/WorkbenchWidgets.vue";
 import WorkbenchWindow from "@/components/workspace/WorkbenchWindow.vue";
+import WorkbenchEditorWindow from "@/components/workspace/WorkbenchEditorWindow.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { useToast } from "@/composables/useToast";
 import { backend } from "@/lib/backend/api";
 import { asShellError } from "@/lib/backend/errors";
 import { describeShellError, type Translate } from "@/i18n/errors";
 import { useFilesStore } from "@/stores/files";
+import { useEditorDocumentsStore } from "@/stores/editorDocuments";
 import { useNotificationsStore, type WorkbenchNotice } from "@/stores/notifications";
 import { usePreferencesStore } from "@/stores/preferences";
 import type { NoticeSourceKey } from "@/components/workspace/WorkbenchNotices.vue";
@@ -96,6 +98,7 @@ import {
   restoreAll,
   restoreWindow,
   setMaximized,
+  setWindowUnsaved,
   showWindow,
   snapRect,
   snapZoneAt,
@@ -132,6 +135,7 @@ const props = defineProps<{
 const { t, locale } = useI18n();
 const terminals = useTerminalsStore();
 const files = useFilesStore();
+const editorDocuments = useEditorDocumentsStore();
 const { openMenu } = useContextMenu();
 const { toast } = useToast();
 
@@ -854,6 +858,52 @@ async function openFilesWindow(path: string | undefined, title: string): Promise
 }
 
 /**
+ * Opens the editor window, on a file the browser inside it asked to edit.
+ *
+ * One window, many tabs: the pane keeps a single editor frame per desktop, and a second file joins
+ * the strip rather than opening a second frame. The window's own title follows what is in it, so the
+ * record is created with the generic name and updated by the body once the document store knows what
+ * is open.
+ *
+ * The file browser hands over a path; the handle is the browser's, which is the one the window rides
+ * on. Both are needed because a path alone does not say which connection it means.
+ */
+function openEditorWindow(handle: string, path: string): void {
+  const existing = windows.value.find((window) => window.kind === "editor");
+  editorDocuments.open(handle, path);
+  if (existing !== undefined) {
+    // The frame is already there; the tab was added to it, and raising it is the whole move.
+    windows.value = showWindow(windows.value, existing.id, bounds.value);
+    return;
+  }
+  openRecord(`editor:${crypto.randomUUID()}`, t("files.editor.windowTitle"), "editor", {});
+}
+
+/**
+ * Keeps the editor frame's own title and unsaved mark in step with what its body holds.
+ *
+ * The window record is what the title bar and the taskbar cell read, and neither can look inside
+ * the frame — so the body says, per change, and the recorder writes the same value back as a no-op
+ * otherwise.
+ */
+watch(
+  () => editorDocuments.anyUnsaved,
+  (unsaved) => {
+    for (const window of windows.value) {
+      if (window.kind !== "editor") {
+        continue;
+      }
+      windows.value = setWindowUnsaved(windows.value, window.id, unsaved);
+    }
+  },
+);
+
+/** The title the editor body last asked the record to wear, applied where the desk reads it. */
+function retitleEditorWindow(id: string, title: string): void {
+  windows.value = windows.value.map((window) => (window.id === id ? { ...window, title } : window));
+}
+
+/**
  * Opens a terminal window.
  *
  * The tab is asked for first: the window draws a tab, so a window opened before there is one would
@@ -1175,6 +1225,8 @@ interface TaskbarEntry {
   /** The plate behind the icon, the same tone the desktop grid gives that door. */
   readonly tone: string;
   readonly active: boolean;
+  /** Whether the window holds work that is not on the far side. Drawn as a mark on the cell. */
+  readonly unsaved: boolean;
 }
 
 /**
@@ -1195,6 +1247,7 @@ const taskbarEntries = computed<TaskbarEntry[]>(() =>
       icon: workbenchIconOf(window.kind),
       tone: workbenchToneOf(window.kind),
       active: window.focused && window.mode !== "min",
+      unsaved: window.unsaved === true,
     })),
 );
 
@@ -1835,6 +1888,7 @@ function hostInBrowser(): void {
         :height="window.height"
         :closing="closingIds.includes(window.id)"
         :labels="windowLabels"
+        :unsaved="window.unsaved === true"
         :style="{ zIndex: window.z }"
         class="absolute"
         @contextmenu.stop
@@ -1877,7 +1931,22 @@ function hostInBrowser(): void {
           :handle="fileHandleOf(window.id) ?? ''"
           :protocol="session.protocol"
           :initial-path="homeOf(window.id)"
+          edit-in-window
           class="h-full"
+          @edit="openEditorWindow(fileHandleOf(window.id) ?? '', $event)"
+        />
+
+        <!--
+          The editor, as a window of the desktop rather than a dialog over it: one frame with a tab
+          per file, so two configuration files can be compared without the desk disappearing behind
+          a modal. The body owns the documents; the record carries only what the desk must draw.
+        -->
+        <WorkbenchEditorWindow
+          v-else-if="window.kind === 'editor'"
+          :active="window.focused"
+          class="h-full"
+          @close="close(window.id)"
+          @update:title="retitleEditorWindow(window.id, $event)"
         />
 
         <!-- The monitor's system page, about this host rather than connected to it. -->
