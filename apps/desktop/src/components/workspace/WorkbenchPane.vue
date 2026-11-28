@@ -765,12 +765,16 @@ function clearSelection(): void {
  * A path handed to the file browser is a place to be: the window opens there, and the browser's own
  * navigation walks from it — the same browser the panels use, with the workbench's connection under
  * it, so nothing is opened twice and no connection is made for a window.
+ *
+ * `force` is the Shift held down, which the file doors honour by opening a second frame onto the same
+ * place. Every other door already owns a fixed id, so asking twice is a raise and there is nothing to
+ * force: a desktop with two system panels is a desktop with two readings of one host.
  */
-function openIcon(icon: DesktopIcon): void {
+function openIcon(icon: DesktopIcon, force = false): void {
   selectedId.value = icon.id;
   switch (icon.kind) {
     case "home":
-      void openFilesWindow(undefined, t("workbench.desktop.icons.home"));
+      void openFilesWindow(undefined, t("workbench.desktop.icons.home"), { force });
       return;
     case "terminal":
       void openTerminalWindow();
@@ -805,7 +809,7 @@ function openIcon(icon: DesktopIcon): void {
       openRecord("trash", t("workbench.desktop.icons.trash"), "trash");
       return;
     case "shortcut":
-      void openFilesWindow(icon.path, icon.label);
+      void openFilesWindow(icon.path, icon.label, { force });
       return;
   }
 }
@@ -826,6 +830,14 @@ async function openDockerWindow(): Promise<void> {
   openRecord(`docker:${tabId}`, t("workbench.desktop.icons.docker"), "docker", { tabId });
 }
 
+/** The one home-directory window this desktop has. A second ask raises it rather than opening one. */
+const HOME_WINDOW_ID = "files:home";
+
+/** What a window opened onto a path is keyed by, so the same path is one window and not two. */
+function pathWindowId(path: string): string {
+  return `files:path:${path}`;
+}
+
 /**
  * Opens a file browser in a window, on a browser of its own.
  *
@@ -833,9 +845,27 @@ async function openDockerWindow(): Promise<void> {
  * handle, which is what `files.open` creates. So a window asks for one, the way a files tab does,
  * and keeps it until the window closes — the listing, the editor and the transfers all hang off
  * that handle, and a window that borrowed another surface's would close it from under that surface.
+ *
+ * A door that names a place is single-instance: the home directory is one place, and the shortcut to
+ * `/srv/data` is one place too, so asking for it again raises the frame already showing it instead of
+ * opening a second browser onto the same directory. `force` is the deliberate exception — Shift plus
+ * the double-click — and it gets an id of its own so the single one stays the single one; a person
+ * comparing two directories side by side asked for exactly that.
+ *
+ * The browser is opened only once the window is known to be needed: an ask that finds its frame
+ * already up must not spend a handle nobody will close.
  */
-async function openFilesWindow(path: string | undefined, title: string): Promise<void> {
+async function openFilesWindow(
+  path: string | undefined,
+  title: string,
+  options: { force?: boolean } = {},
+): Promise<void> {
   if (props.tab.handle === null) {
+    return;
+  }
+  const id = path === undefined ? HOME_WINDOW_ID : pathWindowId(path);
+  if (options.force !== true && windows.value.some((window) => window.id === id)) {
+    windows.value = showWindow(windows.value, id, bounds.value);
     return;
   }
   const outcome = await files.open(session.value.id);
@@ -844,7 +874,10 @@ async function openFilesWindow(path: string | undefined, title: string): Promise
     // to draw until it is answered.
     return;
   }
-  openRecord(`files:${crypto.randomUUID()}`, title, "files", { path, fileHandle: outcome.handle });
+  openRecord(options.force === true ? `${id}#${crypto.randomUUID()}` : id, title, "files", {
+    path,
+    fileHandle: outcome.handle,
+  });
 }
 
 /** The one terminal window this desktop has, whatever it currently carries. */
@@ -1870,8 +1903,8 @@ function hostInBrowser(): void {
                 : undefined,
             ]"
             @click.stop="select(icon)"
-            @dblclick.stop="openIcon(icon)"
-            @keydown.enter.prevent="openIcon(icon)"
+            @dblclick.stop="openIcon(icon, $event.shiftKey)"
+            @keydown.enter.prevent="openIcon(icon, $event.shiftKey)"
             @contextmenu.stop="openIconMenu($event, icon)"
             @dragstart.stop="beginDrag($event, icon)"
             @dragover.prevent="dragOverIcon($event, icon)"

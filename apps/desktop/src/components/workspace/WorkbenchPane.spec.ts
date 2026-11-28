@@ -797,6 +797,65 @@ describe("the workbench desktop", () => {
     expect(host.querySelector("[data-workbench-window]"), "and neither is the window").toBeNull();
   });
 
+  it("reuses the one home window on a second double-click, and opens a second only with Shift", async () => {
+    filesOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "f1",
+      sessionId: desk.id,
+      listing: { path: "/root", entries: [] },
+      packed: true,
+    });
+    await render();
+
+    async function settle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("Home"), "dblclick");
+    await settle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "the home has a window").toHaveLength(1);
+    const openedOnce = filesOpenMock.mock.calls.length;
+
+    fire(iconByLabel("Home"), "dblclick");
+    await settle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "a second ask raises it").toHaveLength(1);
+    expect(filesOpenMock.mock.calls.length, "and opens no second browser").toBe(openedOnce);
+
+    iconByLabel("Home").dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true, shiftKey: true }));
+    await settle();
+    expect(host.querySelectorAll("[data-workbench-window]"), "Shift asks for a second frame").toHaveLength(2);
+    expect(filesOpenMock.mock.calls.length, "with a browser of its own").toBe(openedOnce + 1);
+  });
+
+  it("opens one window per shortcut path, whatever the order its icons are pressed in", async () => {
+    filesOpenMock.mockResolvedValue({
+      kind: "opened",
+      handle: "f1",
+      sessionId: desk.id,
+      listing: { path: "/root", entries: [] },
+      packed: true,
+    });
+    writeDesktopShortcuts({ [desk.id]: [{ id: "s1", path: "/srv/data" }] });
+    await render();
+
+    async function settle(): Promise<void> {
+      for (let hop = 0; hop < 20; hop += 1) {
+        await nextTick();
+        await Promise.resolve();
+      }
+    }
+
+    fire(iconByLabel("data"), "dblclick");
+    await settle();
+    fire(iconByLabel("data"), "dblclick");
+    await settle();
+
+    expect(host.querySelectorAll("[data-workbench-window]"), "one path, one window").toHaveLength(1);
+  });
+
   it("opens the monitor's system page from both monitor doors, in a single window", async () => {
     await render();
 
