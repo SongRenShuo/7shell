@@ -8,6 +8,9 @@
  * draws the readings it is handed. The tones are asserted where the desktops' one pair of cuts
  * decides them — the memory chart and the disk bars wear what `usageTone` names.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { createPinia, setActivePinia } from "pinia";
 import { type App, createApp, h, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -394,5 +397,31 @@ describe("the three bodies", () => {
     button.click();
     await nextTick();
     expect(retry, "the retry asks the store for a sample").toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the report on a narrow surface", () => {
+  it("is its own container, and every body of it declares the same one", async () => {
+    // The page is drawn in the workspace's tab and in the desktop's monitor window, and what it
+    // gets is what is left after the sidebar, the monitor panel and the assistant — never the
+    // window's width. So the five tiles and the two charts answer to the report, and all three
+    // bodies of it declare the same container: a page drawn at 700px is 700px whichever of them
+    // is on screen, and the skeleton has to reflow with the readings it stands in for.
+    await mount(true);
+    seedReadings();
+    await nextTick();
+
+    const drawings = document.querySelector<HTMLElement>("[data-report-band]");
+    expect(drawings, "the readings are drawn").not.toBeNull();
+    const container = drawings!.closest<HTMLElement>("[class*='@container/report']");
+    expect(container, "the page is a container").not.toBeNull();
+
+    const source = readFileSync(resolve("apps/desktop/src/components/inspect/SystemReport.vue"), "utf8");
+    expect(source.match(/@container\/report/g)?.length, "every body declares it: skeleton, unanswered, readings").toBe(
+      3,
+    );
+    expect(source, "five tiles need 44rem of the page, not of the window").toContain("@[44rem]/report:grid-cols-5");
+    expect(source, "two charts side by side need 60rem of it").toContain("@[60rem]/report:grid-cols-2");
+    expect(source, "and no grid answers to the window any more").not.toMatch(/\bmd:grid-cols/);
   });
 });

@@ -431,7 +431,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="relative flex min-h-0 flex-1 flex-col" @keydown="onPaneKeydown">
+  <!--
+    The pane is its own container. It is drawn in the desktop's Docker window — whatever size that
+    was dragged to — and in the workspace's tab beside the sidebar and the monitor panel, so the
+    width it gets is never the window's. What answers to it is the 220px rail: below the pane's own
+    narrow width the rail keeps its icons, its marks and its counts and gives up only its words,
+    which is what leaves the list beside it the room the list is read in.
+  -->
+  <section class="@container/container-pane relative flex min-h-0 flex-1 flex-col" @keydown="onPaneKeydown">
     <!--
       The quick search: the window's own jump, opened from the table's key. It sits over the pane
       rather than in a tab, because what it finds is every page's rows at once.

@@ -458,19 +458,35 @@ function targetOf(id: WorkbenchWidgetId): "monitor" | "system" {
  * own — the windows carry the numbers), out of the click path when nobody is over it, and glass
  * like every other piece of chrome. The cards are the clickable things; the column itself never
  * catches a press meant for the wallpaper behind it.
+ *
+ * Where it sits and which way it runs is a variable, because a narrow desk puts the same cards
+ * along the floor instead of down the edge — and that is the window's decision, not this
+ * component's. `styles/globals.css` carries the one width query that turns it, and this rule is
+ * what makes the turn one declaration rather than a second copy of the layout. The fallbacks are
+ * the reference column: down the right edge, 13rem wide.
  */
 .widgets {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: var(--wb-widgets-inset-top, 8px);
+  right: var(--wb-widgets-inset-x, 8px);
+  bottom: var(--wb-widgets-inset-bottom, auto);
+  left: var(--wb-widgets-inset-x, auto);
   display: flex;
-  width: 13rem;
-  flex-direction: column;
+  width: var(--wb-widgets-width, 13rem);
+  flex-direction: var(--wb-widgets-direction, column);
   gap: 8px;
 }
 
+/*
+ * A card in the strip keeps its own width rather than sharing the strip's, so four of them scroll
+ * sideways instead of squeezing into four unreadable slivers. The shorthand is a variable because
+ * only the strip has an axis a card could be squeezed on: down the edge the card is as wide as the
+ * column and the default (`0 1 auto`) is right. `styles/globals.css` is where the strip sets it —
+ * one declaration, in the one width block, rather than a second copy of the layout here.
+ */
 .widget {
   display: flex;
+  flex: var(--wb-widget-flex, 0 1 auto);
   flex-direction: column;
   gap: 3px;
   padding: 8px 10px;

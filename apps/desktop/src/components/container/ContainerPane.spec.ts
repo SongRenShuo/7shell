@@ -385,6 +385,26 @@ describe("the banner's second line", () => {
   });
 });
 
+describe("the pane on a narrow surface", () => {
+  it("is its own container, so the rail folds by the pane's width rather than the window's", async () => {
+    // The Docker page is drawn twice: in its own desktop window, and in the workspace's tab beside
+    // the sidebar and the monitor panel. In the second place the window can be 1400px wide while
+    // the pane has 600px, so the rail cannot answer to a window breakpoint — it answers to the
+    // pane, and the pane declares the container the rail's `@max-[48rem]` classes read.
+    await mount(tab("docker"), "desktop");
+
+    const pane = host?.querySelector<HTMLElement>("[class*='@container/container-pane']");
+    expect(pane, "the pane declares the container its rail answers to").not.toBeNull();
+
+    const rail = pane!.querySelector<HTMLElement>("[aria-label='Container workspace']");
+    expect(rail, "and the desktop rail is inside it").not.toBeNull();
+    const railHost = rail!.closest("aside");
+    expect(railHost?.className, "the rail gives up its 220px at 48rem of the pane, not of the window").toContain(
+      "@max-[48rem]/container-pane:w-14",
+    );
+  });
+});
+
 describe("the flat layout's zero-diff guard", () => {
   /**
    * Read from the source, not the DOM: the guard is about what the flat branch *writes down* —

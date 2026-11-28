@@ -482,7 +482,24 @@ watch(
       </button>
     </p>
 
-    <nav class="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1" data-workbench-system-tabs>
+    <!--
+      The seven sections, in one row.
+
+      A row of seven labels is the first thing a narrow panel runs out of room for: the buttons are
+      `shrink-0` and `whitespace-nowrap`, so they do not compress — they run off the edge of a panel
+      that clips, and the last two sections become unreachable. Below the panel's own narrow width
+      the labels step aside and the row becomes the icon strip it can afford, every button keeping
+      its name on the element (and in the tooltip) for whoever needs it. That is a re-stack, not a
+      removal: the same seven tabs, all pressable, at any width.
+
+      The container is the panel, not the window: this panel is drawn in a floating window of its
+      own on a desktop, and in the workspace's tab where the monitor panel and the sidebar have
+      already taken their share — two very different widths, and neither of them the window's.
+    -->
+    <nav
+      class="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-2 py-1 @container/tabs"
+      data-workbench-system-tabs
+    >
       <button
         v-for="entry in sections"
         :key="entry.id"
@@ -493,10 +510,12 @@ watch(
             ? 'bg-accent text-foreground'
             : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
         "
+        :title="entry.label"
+        :aria-label="entry.label"
         @click.stop="choose(entry.id)"
       >
         <component :is="entry.icon" :size="11" />
-        {{ entry.label }}
+        <span class="@max-[40rem]/tabs:hidden">{{ entry.label }}</span>
       </button>
     </nav>
 
@@ -618,7 +637,18 @@ watch(
           </span>
         </div>
 
-        <table :class="TABLE.page.table" :aria-label="t('workbench.system.sections.services')">
+        <!--
+          The floor is the table's, not the panel's (the `caa9f8e` rule: a table scrolls inside its
+          own surface rather than being squeezed into unreadable columns). A service name, a
+          description and seven headings need about this much; below it the table keeps its columns
+          and the section's scroller scrolls sideways, with the tabs and the facts left where they
+          are because they are outside it.
+        -->
+        <table
+          :class="TABLE.page.table"
+          :style="{ minWidth: '780px' }"
+          :aria-label="t('workbench.system.sections.services')"
+        >
           <thead :class="TABLE.page.head">
             <tr :class="TABLE.page.headRow">
               <th :class="cn(TABLE.page.headCell, 'text-left')">{{ t("workbench.system.services.name") }}</th>
@@ -753,7 +783,13 @@ watch(
           </figure>
         </div>
 
-        <table :class="TABLE.page.table" :aria-label="t('workbench.system.sections.disks')">
+        <!-- The disks' floor, the same rule: six headings and a mount path that is not truncated
+             by the column's width but by the cell's own `truncate`. -->
+        <table
+          :class="TABLE.page.table"
+          :style="{ minWidth: '720px' }"
+          :aria-label="t('workbench.system.sections.disks')"
+        >
           <thead :class="TABLE.page.head">
             <tr :class="TABLE.page.headRow">
               <th :class="cn(TABLE.page.headCell, 'text-left')">{{ t("workbench.system.disks.name") }}</th>
@@ -792,6 +828,7 @@ watch(
       <table
         v-else-if="section === 'accounts'"
         :class="TABLE.page.table"
+        :style="{ minWidth: '620px' }"
         :aria-label="t('workbench.system.sections.accounts')"
       >
         <thead :class="TABLE.page.head">
@@ -944,6 +981,7 @@ watch(
       <table
         v-else-if="section === 'logins'"
         :class="TABLE.page.table"
+        :style="{ minWidth: '720px' }"
         :aria-label="t('workbench.system.sections.logins')"
       >
         <thead :class="TABLE.page.head">

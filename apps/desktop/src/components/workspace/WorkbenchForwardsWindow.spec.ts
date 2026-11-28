@@ -571,6 +571,41 @@ describe("the forwards window's rows and empty state", () => {
   });
 });
 
+describe("the forwards window on a narrow surface", () => {
+  it("stacks the add form's labels over their fields when the window is narrow, hiding nothing", async () => {
+    // The form's four fields sit label-beside-input, which is right at the window's default size
+    // and wrong at its floor: the labels and their inputs share one line with nothing left over,
+    // and the field is what gets squeezed. The window is its own container (`@container/forwards`),
+    // because a desktop window is whatever size somebody dragged it to.
+    await mount("ssh");
+    await vi.waitFor(() => {
+      expect(windowBody().querySelector("[data-workbench-forwards-add]")).not.toBeNull();
+    });
+
+    expect(windowBody().className, "the window is the container").toContain("@container/forwards");
+
+    const form = windowBody().querySelector<HTMLElement>("[data-workbench-forwards-add]")!;
+    const labels = [...form.querySelectorAll<HTMLElement>("label")].filter(
+      (label) => label.querySelector("input") !== null,
+    );
+    expect(labels.length, "the bind host, the bind port and the two destinations under a local forward").toBe(4);
+    for (const label of labels) {
+      expect(label.className, "each label stacks below the form's narrow width").toContain(
+        "@max-[32rem]/forwards:flex-col",
+      );
+      // Both halves of the pair are still there: the word, and the field it names.
+      expect(label.querySelector("span"), "the label's word").not.toBeNull();
+      expect(label.querySelector("input"), "and the field").not.toBeNull();
+    }
+
+    // Every one of the form's fields is still typeable, which is what folding a label must not cost.
+    const bindHost = form.querySelectorAll<HTMLInputElement>("input")[0]!;
+    type(bindHost, "127.0.0.2");
+    await nextTick();
+    expect(bindHost.value).toBe("127.0.0.2");
+  });
+});
+
 /*
  * The forward source of the notification centre. What is up is the window's own list, and a
  * forward that leaves it is exactly the state the list can no longer say — so the centre is where

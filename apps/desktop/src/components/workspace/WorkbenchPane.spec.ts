@@ -891,6 +891,90 @@ describe("the workbench desktop", () => {
     expect(iconLabels()).toEqual(DEFAULT_ICON_LABELS);
   });
 
+  it("draws the settings card as its own container, so the two checklists reflow by the card's width", async () => {
+    // The card is 22rem wide on a full desk and takes whatever the window can give it on a narrow
+    // one; ten door names in two columns there would truncate, and in one column on a wide desk
+    // would waste half the card. The container is the card, not the window, which is why the
+    // reflow is the card's own — a dialog that answered to the window would draw differently
+    // depending on a window it is not sized against.
+    await render();
+    await openSettings();
+
+    const card = document.body.querySelector<HTMLElement>("[data-workbench-settings]");
+    expect(card, "the settings card is drawn").not.toBeNull();
+    expect(card!.className, "the card is the container its checklists answer to").toContain("@container/settings");
+    expect(card!.className, "and it never outgrows the window it is centred in").toContain(
+      "w-[min(22rem,calc(100vw-2rem))]",
+    );
+
+    const lists = [...document.body.querySelectorAll<HTMLElement>("[data-workbench-settings] .grid")].filter(
+      (list) => list.querySelector("[data-workbench-setting-door], [data-workbench-setting-widget]") !== null,
+    );
+    expect(lists.length, "the hidden-door list and the widget list").toBe(2);
+    for (const list of lists) {
+      expect(list.className, "one column until the card has room for two").toContain("grid-cols-1");
+      expect(list.className, "and two once it does").toContain("@[16rem]/settings:grid-cols-2");
+    }
+
+    // Nothing was taken away to make room: every door and every widget is still a checkbox.
+    expect(document.body.querySelectorAll("[data-workbench-setting-door]").length).toBe(10);
+    expect(document.body.querySelectorAll("[data-workbench-setting-widget]").length).toBe(4);
+  });
+
+  it("draws the shortcut and properties cards as their own containers, so their footers reflow by the card", async () => {
+    // Both cards are 26rem on a full desk and shrink with the window; their two-button footers were
+    // the last pair of viewport breakpoints left in this file (`sm:flex-row`), which is the one
+    // thing the narrow-window decision rules out: a dialog is sized against the card it sits in, not
+    // against a window the card is merely centred in. Each footer now answers to its own card.
+    await render();
+
+    const menu = lastMenu();
+    fire(host.querySelector<HTMLElement>("[data-workbench-desktop]") as HTMLElement, "contextmenu");
+    await runMenuEntry(menu, "desktop-new-shortcut");
+    await nextTick();
+
+    const shortcutCard = document.body.querySelector<HTMLElement>("[data-workbench-shortcut-card]");
+    expect(shortcutCard, "the shortcut card is drawn").not.toBeNull();
+    expect(shortcutCard!.className, "the card is the container its footer answers to").toContain(
+      "@container/shortcut-card",
+    );
+    expect(shortcutCard!.className, "and it never outgrows the window it is centred in").toContain(
+      "w-[min(26rem,calc(100vw-2rem))]",
+    );
+
+    const shortcutFooter = shortcutCard!.querySelector<HTMLElement>("footer");
+    expect(shortcutFooter, "the card has its footer").not.toBeNull();
+    expect(shortcutFooter!.className, "stacked until the card is wide enough for a row").toContain("flex-col-reverse");
+    expect(shortcutFooter!.className, "a row once the card has 20rem of its own").toContain(
+      "@[20rem]/shortcut-card:flex-row",
+    );
+    expect(shortcutFooter!.className, "and no viewport breakpoint is left in it").not.toMatch(
+      /(^|\s)(sm|md|lg|xl|2xl):/,
+    );
+    // Re-stacking is not removal: both buttons are still there, still labelled.
+    const shortcutButtons = [...shortcutCard!.querySelectorAll("button")].map((button) => button.textContent?.trim());
+    expect(shortcutButtons).toContain("Cancel");
+    expect(shortcutButtons).toContain("Create shortcut");
+
+    // The properties card is the same shape, reached from an icon's own menu rather than the desk's.
+    fire(iconByLabel("Home"), "contextmenu");
+    await nextTick();
+    await runMenuEntry(menu, "icon-properties");
+    await nextTick();
+
+    const propertiesCard = document.body.querySelector<HTMLElement>("[data-workbench-icon-properties]");
+    expect(propertiesCard, "the properties card is drawn").not.toBeNull();
+    expect(propertiesCard!.className, "the card is the container its footer answers to").toContain(
+      "@container/properties-card",
+    );
+    const propertiesFooter = propertiesCard!.querySelector<HTMLElement>("footer");
+    expect(propertiesFooter, "the card has its footer").not.toBeNull();
+    expect(propertiesFooter!.className, "the same re-stack, by this card's own width").toContain(
+      "@[20rem]/properties-card:flex-row",
+    );
+    expect(propertiesFooter!.className, "and no viewport breakpoint either").not.toMatch(/(^|\s)(sm|md|lg|xl|2xl):/);
+  });
+
   it("hides a door from the grid and the starter when the settings ask, and remembers the choice", async () => {
     await render();
 

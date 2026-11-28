@@ -1813,6 +1813,12 @@ function hostInBrowser(): void {
         The icons' container reserves the widgets' column when widgets are on the desk: a door that
         wraps into the right edge would sit under the cards, a door under glass is a door nobody
         can press, and the reservation is what keeps every door pressable however narrow the desk.
+
+        The reservation is the `pr-[14.5rem]` class, and the shell's one width block overrides it
+        (`styles/globals.css`): on a narrow desk the cards lie along the floor, and a right-hand
+        inset with nothing behind it would be a band of empty desk with the doors squeezed beside
+        it. The block's rule is unlayered and the class is in `@layer utilities`, so the block wins
+        without an `!important` — the ordering the stylesheet already relies on.
       -->
       <div
         data-workbench-desktop
@@ -2183,7 +2189,8 @@ function hostInBrowser(): void {
       <DialogPortal>
         <DialogOverlay class="fixed inset-0 z-50 bg-overlay" />
         <DialogContent
-          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
+          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] @container/shortcut-card -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
+          data-workbench-shortcut-card
         >
           <div class="px-4 pt-4">
             <DialogTitle class="text-sm font-medium">{{ t("workbench.desktop.shortcut.title") }}</DialogTitle>
@@ -2205,7 +2212,7 @@ function hostInBrowser(): void {
             </p>
           </div>
           <footer
-            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 sm:flex-row sm:justify-end"
+            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 @[20rem]/shortcut-card:flex-row @[20rem]/shortcut-card:justify-end"
           >
             <button
               type="button"
@@ -2238,7 +2245,7 @@ function hostInBrowser(): void {
       <DialogPortal>
         <DialogOverlay class="fixed inset-0 z-50 bg-overlay" />
         <DialogContent
-          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
+          class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] @container/properties-card -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card shadow-xl select-none focus:outline-none"
           data-workbench-icon-properties
         >
           <div v-if="propertiesIcon" class="px-4 pt-4">
@@ -2271,7 +2278,7 @@ function hostInBrowser(): void {
             </dl>
           </div>
           <footer
-            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 sm:flex-row sm:justify-end"
+            class="mt-4 flex flex-col-reverse gap-2 rounded-b-lg border-t border-border bg-muted/40 px-4 py-3 @[20rem]/properties-card:flex-row @[20rem]/properties-card:justify-end"
           >
             <template v-if="propertiesIcon?.path">
               <button
@@ -2320,7 +2327,7 @@ function hostInBrowser(): void {
       <DialogPortal>
         <DialogOverlay class="fixed inset-0 z-50 bg-overlay" />
         <DialogContent
-          class="fixed left-1/2 top-1/2 z-50 w-[22rem] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-4 shadow-lg"
+          class="fixed left-1/2 top-1/2 z-50 w-[min(22rem,calc(100vw-2rem))] @container/settings -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-card p-4 shadow-lg"
           data-workbench-settings
         >
           <h2 class="text-sm font-medium">{{ t("workbench.desktop.settings.title") }}</h2>
@@ -2463,6 +2470,11 @@ function hostInBrowser(): void {
             The doors this desktop hides, checked off one by one. A checked box is a door taken off
             the wall — its icon leaves the grid and the starter, and its open path stays intact, so
             unchecking it puts it back exactly where the arrangement says it goes.
+
+            Two columns while the card has room for them, one when it does not: this is the
+            dialog's own width (`@container/settings` on the card above), not the window's — the
+            same desk draws the same card whatever the window is doing, and a card squeezed to its
+            minimum holds ten door names in one column without truncating any of them.
           -->
           <h3 class="mb-1 mt-3 text-[11px] font-medium text-muted-foreground">
             {{ t("workbench.desktop.settings.hidden") }}
@@ -2470,7 +2482,7 @@ function hostInBrowser(): void {
           <p class="mb-1.5 text-[11px] leading-relaxed text-muted-foreground">
             {{ t("workbench.desktop.settings.hiddenHelp") }}
           </p>
-          <div class="grid grid-cols-2 gap-0.5">
+          <div class="grid grid-cols-1 gap-0.5 @[16rem]/settings:grid-cols-2">
             <label
               v-for="(labelKey, id) in HIDEABLE_DOOR_LABEL_KEYS"
               :key="id"
@@ -2520,7 +2532,7 @@ function hostInBrowser(): void {
           <h3 class="mb-1 mt-3 text-[11px] font-medium text-muted-foreground">
             {{ t("workbench.desktop.settings.widgets") }}
           </h3>
-          <div class="grid grid-cols-2 gap-0.5">
+          <div class="grid grid-cols-1 gap-0.5 @[16rem]/settings:grid-cols-2">
             <label
               v-for="id in WORKBENCH_WIDGET_IDS"
               :key="id"

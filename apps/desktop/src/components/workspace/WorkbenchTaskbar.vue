@@ -85,123 +85,151 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div data-workbench-taskbar class="taskbar" :class="align === 'center' ? 'is-centered' : undefined">
-    <!--
-      The wash and the blur are one layer of their own so the contents stay crisp: a backdrop filter
-      on the same element that holds the text also blurs the text in some engines.
-    -->
-    <div class="taskbar-mask" aria-hidden="true"></div>
+  <!--
+    The bar is its own container: how much room its cells have is a question about the strip it sits
+    in, not about the window — the same desk loses a third of its width when the monitor panel and
+    the sidebar are both open, and a bar that answered to the window would keep its words long after
+    they stopped fitting.
 
-    <div class="taskbar-content">
-      <button
-        type="button"
-        data-workbench-taskbar-starter
-        class="taskbar-cell"
-        :title="labels.starter"
-        :aria-label="labels.starter"
-        @click="emit('starter')"
-      >
-        <LayoutGrid :size="30" />
-      </button>
-
+    The container is this wrapper rather than the pill, and that is deliberate: `container-type:
+    inline-size` sizes an element as if it had no contents, and `is-centered`'s `width: fit-content`
+    is a question about contents — the pill would collapse to nothing in the one mode that measures
+    itself against its own cells. The wrapper takes its width from the desk and contains nothing
+    that measures itself.
+  -->
+  <div class="taskbar-host @container/taskbar">
+    <div data-workbench-taskbar class="taskbar" :class="align === 'center' ? 'is-centered' : undefined">
       <!--
-        The desktop cell answers only when there is something on the desk to put away or bring
-        back: on an empty desk the press would be a silent no-op, and a control that does nothing
-        without saying so reads as broken. Disabled says it: the tooltip names the empty desk.
+        The wash and the blur are one layer of their own so the contents stay crisp: a backdrop
+        filter on the same element that holds the text also blurs the text in some engines.
       -->
-      <button
-        type="button"
-        data-workbench-taskbar-desktop
-        class="taskbar-cell"
-        :class="entries.length === 0 ? 'is-idle' : undefined"
-        :disabled="entries.length === 0"
-        :title="entries.length === 0 ? labels.desktopEmpty : labels.desktop"
-        :aria-label="entries.length === 0 ? labels.desktopEmpty : labels.desktop"
-        @click="emit('desktop')"
-      >
-        <Monitor :size="26" />
-      </button>
+      <div class="taskbar-mask" aria-hidden="true"></div>
 
-      <span class="taskbar-divider" aria-hidden="true"></span>
+      <div class="taskbar-content">
+        <button
+          type="button"
+          data-workbench-taskbar-starter
+          class="taskbar-cell"
+          :title="labels.starter"
+          :aria-label="labels.starter"
+          @click="emit('starter')"
+        >
+          <LayoutGrid :size="30" />
+        </button>
 
-      <button
-        v-for="entry in entries"
-        :key="entry.id"
-        type="button"
-        data-workbench-taskbar-entry
-        :data-entry-id="entry.id"
-        :data-active="entry.active ? 'true' : undefined"
-        class="taskbar-cell taskbar-entry"
-        :class="entry.active ? 'is-active' : undefined"
-        :title="entry.label"
-        :aria-label="entry.label"
-        @click="emit('launch', entry.id)"
-      >
-        <!-- The running mark: a bar at the cell's left edge, the way a launch dock marks the front. -->
-        <span class="taskbar-mark" aria-hidden="true"></span>
-        <span class="taskbar-plate" :style="{ background: entry.tone }">
-          <component :is="entry.icon" :size="20" />
-          <!--
-            The unsaved dot, on the plate's corner: the cell's face says the application, and this
-            says the application has something in it nobody has written out.
-          -->
-          <span
-            v-if="entry.unsaved"
-            class="absolute -top-0.5 -right-0.5 size-2 rounded-full border border-[var(--workbench-surface-1)] bg-warning"
-            data-taskbar-unsaved
-          ></span>
-        </span>
-      </button>
-
-      <span class="taskbar-spacer"></span>
-
-      <span class="taskbar-divider" aria-hidden="true"></span>
-
-      <button
-        type="button"
-        data-workbench-taskbar-notices
-        class="taskbar-cell taskbar-bell"
-        :title="labels.notices"
-        :aria-label="labels.notices"
-        @click="emit('notices')"
-      >
-        <Bell :size="26" />
         <!--
-          The unread badge, the reference's own: a count over the bell, capped at 9+ — a two-digit
-          count on a 49px cell is a number nobody reads.
+          The desktop cell answers only when there is something on the desk to put away or bring
+          back: on an empty desk the press would be a silent no-op, and a control that does nothing
+          without saying so reads as broken. Disabled says it: the tooltip names the empty desk.
         -->
-        <span v-if="unread !== undefined && unread > 0" data-workbench-taskbar-notices-badge class="taskbar-badge">
-          {{ unread > 9 ? "9+" : unread }}
-        </span>
-      </button>
+        <button
+          type="button"
+          data-workbench-taskbar-desktop
+          class="taskbar-cell"
+          :class="entries.length === 0 ? 'is-idle' : undefined"
+          :disabled="entries.length === 0"
+          :title="entries.length === 0 ? labels.desktopEmpty : labels.desktop"
+          :aria-label="entries.length === 0 ? labels.desktopEmpty : labels.desktop"
+          @click="emit('desktop')"
+        >
+          <Monitor :size="26" />
+        </button>
 
-      <button
-        type="button"
-        data-workbench-taskbar-clock
-        class="taskbar-clock"
-        :title="labels.clock"
-        :aria-label="labels.clock"
-        @click="emit('clock')"
-      >
-        {{ clock }}
-      </button>
+        <span class="taskbar-divider" aria-hidden="true"></span>
 
-      <button
-        type="button"
-        data-workbench-taskbar-power
-        class="taskbar-power"
-        :title="power"
-        :aria-label="power"
-        @click="emit('power')"
-      >
-        <Power :size="16" />
-        <span>{{ power }}</span>
-      </button>
+        <button
+          v-for="entry in entries"
+          :key="entry.id"
+          type="button"
+          data-workbench-taskbar-entry
+          :data-entry-id="entry.id"
+          :data-active="entry.active ? 'true' : undefined"
+          class="taskbar-cell taskbar-entry"
+          :class="entry.active ? 'is-active' : undefined"
+          :title="entry.label"
+          :aria-label="entry.label"
+          @click="emit('launch', entry.id)"
+        >
+          <!-- The running mark: a bar at the cell's left edge, the way a launch dock marks the front. -->
+          <span class="taskbar-mark" aria-hidden="true"></span>
+          <span class="taskbar-plate relative" :style="{ background: entry.tone }">
+            <component :is="entry.icon" :size="20" />
+            <!--
+              The unsaved dot, on the plate's corner: the cell's face says the application, and this
+              says the application has something in it nobody has written out.
+            -->
+            <span
+              v-if="entry.unsaved"
+              class="absolute -top-0.5 -right-0.5 size-2 rounded-full border border-[var(--workbench-surface-1)] bg-warning"
+              data-taskbar-unsaved
+            ></span>
+          </span>
+        </button>
+
+        <span class="taskbar-spacer"></span>
+
+        <span class="taskbar-divider" aria-hidden="true"></span>
+
+        <button
+          type="button"
+          data-workbench-taskbar-notices
+          class="taskbar-cell taskbar-bell"
+          :title="labels.notices"
+          :aria-label="labels.notices"
+          @click="emit('notices')"
+        >
+          <Bell :size="26" />
+          <!--
+            The unread badge, the reference's own: a count over the bell, capped at 9+ — a
+            two-digit count on a 49px cell is a number nobody reads.
+          -->
+          <span v-if="unread !== undefined && unread > 0" data-workbench-taskbar-notices-badge class="taskbar-badge">
+            {{ unread > 9 ? "9+" : unread }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-workbench-taskbar-clock
+          class="taskbar-clock"
+          :title="labels.clock"
+          :aria-label="labels.clock"
+          @click="emit('clock')"
+        >
+          {{ clock }}
+        </button>
+
+        <button
+          type="button"
+          data-workbench-taskbar-power
+          class="taskbar-power"
+          :title="power"
+          :aria-label="power"
+          @click="emit('power')"
+        >
+          <Power :size="16" />
+          <!--
+            The word, as its own element: below the bar's own narrow width it goes, because a
+            57px bar that clips cannot show a label *and* the clock beside it. What a screen
+            reader and a tooltip hear is the button's own name, which does not go.
+          -->
+          <span data-workbench-taskbar-power-label class="@max-[52rem]/taskbar:hidden">{{ power }}</span>
+        </button>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+/*
+ * The host the container query measures: a block across the desk. It draws nothing of its own —
+ * the pill inside it is the surface, and it keeps its own insets and its own floor gap — so the
+ * row the desk stacks is the row it always was.
+ */
+.taskbar-host {
+  flex: none;
+}
+
 /*
  * One step above the starter's 20, which is the reference's ordering said locally: the bar stays
  * reachable while the sheet is open, so the starter's own cell can close it again.
@@ -314,7 +342,6 @@ const emit = defineEmits<{
 /* The plate is the entry's 32px picture: the icon inside it is smaller so the colour still reads. */
 .taskbar-plate {
   display: flex;
-  position: relative;
   width: 32px;
   height: 32px;
   align-items: center;

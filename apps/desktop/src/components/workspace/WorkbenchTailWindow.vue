@@ -221,7 +221,14 @@ const describedFailure = computed(() =>
 </script>
 
 <template>
-  <section class="flex min-h-0 flex-1 flex-col overflow-hidden" data-workbench-tail-window>
+  <!--
+    The window is its own container: a desktop window is whatever size somebody dragged it to. The
+    reading's header carries four things on one line — the followed path, its frequency strip, the
+    line count and the pause button — and the path is the one that must not be squeezed, because it
+    is what the window is about. Below the header's own narrow width the strip and the count step
+    under it, so the path keeps the room.
+  -->
+  <section class="@container/tail flex min-h-0 flex-1 flex-col overflow-hidden" data-workbench-tail-window>
     <!--
       The ask, drawn while nothing is being followed. Once a stream is live the form makes way for
       the reading — the path being followed is named in the reading's header instead.
@@ -282,7 +289,14 @@ const describedFailure = computed(() =>
       below it, the lines.
     -->
     <template v-else>
-      <header class="flex items-center gap-2 border-b border-border px-3 py-[var(--panel-header-y)]">
+      <!--
+        The header wraps rather than clipping. Its four things stay on one line while the window
+        has room — the reference's arrangement — and below the window's own narrow width the
+        frequency strip and the count take a second line, which is what leaves the path (the one
+        thing the window is about) its whole width to be read in. Wrapping is the whole of the
+        answer: nothing is hidden, and no control moves to a place it cannot be reached from.
+      -->
+      <header class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-[var(--panel-header-y)]">
         <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" :title="state.path">
           {{ state.path }}
         </code>

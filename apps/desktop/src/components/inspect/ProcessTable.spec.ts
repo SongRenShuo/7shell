@@ -6,6 +6,8 @@
  * same as a page that is frozen unless something asserts that it asks.
  */
 import { createPinia, setActivePinia } from "pinia";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { type App, createApp, h, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -195,6 +197,20 @@ describe("the process table", () => {
       "sep-kill",
       "kill",
     ]);
+  });
+
+  it("is its own container, so the detail split stacks by the page's width and not the window's", async () => {
+    // This page is drawn in the workspace's tab beside whatever the sidebar, the monitor panel and
+    // the assistant have taken. That is never the window's width, so `lg:` was asking the wrong
+    // question: the detail's five-rem column beside an environment list needs the page's room, and
+    // the answer is a container query on the page itself.
+    await render();
+    const page = host.querySelector<HTMLElement>("[class*='@container/processes']");
+    expect(page, "the page is a container").not.toBeNull();
+
+    const source = readFileSync(resolve("apps/desktop/src/components/inspect/ProcessTable.vue"), "utf8");
+    expect(source, "the detail splits on the page's own width").toContain("@[56rem]/processes:flex-row");
+    expect(source, "and no longer answers to the window").not.toContain("lg:flex-row");
   });
 });
 

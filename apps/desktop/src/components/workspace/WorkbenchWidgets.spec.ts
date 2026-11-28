@@ -337,4 +337,24 @@ describe("the cards' skin", () => {
     );
     expect(source, "no literal colour is left in the chrome").not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
+
+  it("leaves where the column sits to the shell's width block, not to a rule of its own", () => {
+    // The narrow desk puts these same cards along the floor instead of down the edge, and that is
+    // one declaration in the shell's width block — which only works while the column's own rule
+    // reads the variables instead of hard-coding `right: 8px` and `13rem`. A scoped sheet that went
+    // back to literals would leave the block re-pointing nothing, and the desk would look right in
+    // every test and overlap itself on the machine it was fixed for.
+    const source = readFileSync(resolve("apps/desktop/src/components/workspace/WorkbenchWidgets.vue"), "utf8");
+    for (const variable of ["--wb-widgets-direction", "--wb-widgets-width", "--wb-widgets-inset-top"]) {
+      expect(source, `${variable} is read by the column`).toContain(`var(${variable}`);
+    }
+    expect(source, "and the card reads its own growth the same way").toContain("var(--wb-widget-flex");
+    // The width block is the only thing that moves them, and it moves all four: a strip that
+    // dropped a card would be the widget quietly taken away on a small screen.
+    mount({ handle: "h1", active: true });
+    expect(
+      cards().map((entry) => entry.dataset.widgetId),
+      "all four stay in the strip",
+    ).toEqual(["system", "cpu", "net", "storage"]);
+  });
 });
