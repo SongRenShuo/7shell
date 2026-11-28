@@ -268,7 +268,8 @@
         "image": "Images",
         "tail": "Log tracking",
         "power": "System",
-        "browser": "Browser handover"
+        "browser": "Browser handover",
+        "editor": "Editor"
       },
       "transfer": {
         "doneUpload": "Upload finished",
@@ -298,6 +299,14 @@
       },
       "deepLink": {
         "missing": "The desktop this link asked for is not in the library ({id})."
+      },
+      "editor": {
+        "saved": "Saved",
+        "savedDetail": "{name}",
+        "copy": "Saved a copy",
+        "copyDetail": "{name}",
+        "conflict": "Save refused: the file changed",
+        "conflictDetail": "{name}"
       }
     },
     "system": {

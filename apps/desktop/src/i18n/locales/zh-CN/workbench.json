@@ -268,7 +268,8 @@
         "image": "镜像",
         "tail": "日志追踪",
         "power": "系统",
-        "browser": "浏览器交接"
+        "browser": "浏览器交接",
+        "editor": "编辑器"
       },
       "transfer": {
         "doneUpload": "上传完成",
@@ -298,6 +299,14 @@
       },
       "deepLink": {
         "missing": "链接指向的桌面不在会话库中（{id}）。"
+      },
+      "editor": {
+        "saved": "已保存",
+        "savedDetail": "{name}",
+        "copy": "已另存副本",
+        "copyDetail": "{name}",
+        "conflict": "保存被拒：文件已改动",
+        "conflictDetail": "{name}"
       }
     },
     "system": {

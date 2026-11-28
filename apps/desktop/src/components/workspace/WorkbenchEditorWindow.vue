@@ -247,9 +247,13 @@ function conflictPaneOf(document: EditorDocument | null): EditorPaneSurface | nu
 
 function noteConflict(documentId: string): void {
   const document = tabs.value.find((entry) => entry.id === documentId);
-  if (document !== undefined) {
-    conflictOf.value = document;
+  if (document === undefined) {
+    return;
   }
+  conflictOf.value = document;
+  // The notice centre hears about it too: the question is answered here, but the reason it was
+  // asked is a fact about the file somebody may only discover after the frame is behind another.
+  panes[document.id]?.announceConflict();
 }
 
 // Each pane reports its own conflict by id; the listener is wired in the template below.
@@ -269,7 +273,7 @@ async function copyAndSettle(): Promise<void> {
   const pane = conflictPaneOf(conflictOf.value);
   conflictOf.value = null;
   if (pane !== null) {
-    await pane.file.saveCopy();
+    await pane.writeCopyForNotice();
   }
 }
 

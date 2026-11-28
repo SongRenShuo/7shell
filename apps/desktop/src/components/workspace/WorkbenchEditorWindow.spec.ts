@@ -30,6 +30,7 @@ import { filesReadText, filesWriteText } from "@/lib/backend/tauri";
 import WorkbenchEditorWindow from "@/components/workspace/WorkbenchEditorWindow.vue";
 import { useEditorDocumentsStore } from "@/stores/editorDocuments";
 import { useFilesStore } from "@/stores/files";
+import { useNotificationsStore } from "@/stores/notifications";
 import { EditorView } from "@codemirror/view";
 
 const readText = vi.mocked(filesReadText);
@@ -356,6 +357,55 @@ describe("closing the window", () => {
     expect(writeText).toHaveBeenCalledWith("browser-1", CONF, "conf changed\n", STAMP);
     expect(writeText).toHaveBeenCalledWith("browser-1", YML, "yml changed\n", STAMP);
     expect(closed).toBe(1);
+  });
+});
+
+describe("the notice centre", () => {
+  it("is told when a save lands, in the editor's own class", async () => {
+    await render();
+    useEditorDocumentsStore().activate(`browser-1:${CONF}`);
+    await settle();
+    await type("changed\n");
+
+    const notifications = useNotificationsStore();
+    expect(notifications.notices, "nothing has happened yet").toEqual([]);
+
+    visiblePane().querySelector<HTMLButtonElement>("[data-editor-tab-save]")?.click();
+    await settle();
+
+    const notice = notifications.notices[0];
+    expect(notice, "the save was announced").toBeDefined();
+    expect(notice?.source, "it belongs to the editor's own class").toBe("editor");
+    expect(notice?.titleKey).toBe("workbench.notices.editor.saved");
+    expect(notice?.params?.name).toBe(CONF);
+  });
+
+  it("is told where a copy landed, because that name is on screen nowhere else", async () => {
+    writeText.mockImplementation(async (_handle: string, path: string) => {
+      if (path === CONF) {
+        throw {
+          version: 1,
+          code: "FILE-MODIFIED-SINCE-READ",
+          messageKey: "errors.file.modifiedSinceRead",
+          messageParams: { path: CONF },
+          origin: { subsystem: "sftp" },
+          outcome: "notSent",
+        };
+      }
+    });
+    await render();
+    useEditorDocumentsStore().activate(`browser-1:${CONF}`);
+    await settle();
+    await type("changed\n");
+
+    visiblePane().querySelector<HTMLButtonElement>("[data-editor-tab-save]")?.click();
+    await settle();
+    buttonNamed(question() as HTMLElement, "Save a copy").click();
+    await settle();
+
+    const copy = useNotificationsStore().notices.find((notice) => notice.titleKey === "workbench.notices.editor.copy");
+    expect(copy, "the copy was announced").toBeDefined();
+    expect(copy?.params?.name).toBe("/etc/nginx/nginx (copy).conf");
   });
 });
 

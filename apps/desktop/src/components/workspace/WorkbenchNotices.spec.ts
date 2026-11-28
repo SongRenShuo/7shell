@@ -36,6 +36,7 @@ const GROUPS = {
   tail: "Log tracking",
   power: "System",
   browser: "Browser handover",
+  editor: "Editor",
 };
 
 function row(id: string, source: NoticeRow["source"], extra: Partial<NoticeRow> = {}): NoticeRow {

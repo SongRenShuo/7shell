@@ -1056,6 +1056,7 @@ const noticeGroupLabels = computed<Record<NoticeSourceKey, string>>(() => ({
   tail: t("workbench.notices.group.tail"),
   power: t("workbench.notices.group.power"),
   browser: t("workbench.notices.group.browser"),
+  editor: t("workbench.notices.group.editor"),
 }));
 
 const noticeLabels = computed(() => ({

@@ -28,10 +28,18 @@ export interface NoticeRow {
   readonly actionable: boolean;
 }
 
-export type NoticeSourceKey = "transfer" | "container" | "image" | "tail" | "power" | "browser";
+export type NoticeSourceKey = "transfer" | "container" | "image" | "tail" | "power" | "browser" | "editor";
 
 /** The groups in the order the panel draws them. */
-export const NOTICE_GROUPS: readonly NoticeSourceKey[] = ["transfer", "container", "image", "tail", "power", "browser"];
+export const NOTICE_GROUPS: readonly NoticeSourceKey[] = [
+  "transfer",
+  "container",
+  "image",
+  "tail",
+  "power",
+  "browser",
+  "editor",
+];
 </script>
 
 <script setup lang="ts">

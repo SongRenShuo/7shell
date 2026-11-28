@@ -22,6 +22,7 @@ import { useEditorFile } from "@/lib/files/editorFile";
 import { formatSize } from "@/lib/files/format";
 import { useEditorDocumentsStore } from "@/stores/editorDocuments";
 import { useFilesStore } from "@/stores/files";
+import { useNotificationsStore } from "@/stores/notifications";
 
 const props = defineProps<{
   /** The document this tab holds: the browser handle, the path, and the id both are keyed by. */
@@ -40,6 +41,7 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const files = useFilesStore();
 const documents = useEditorDocumentsStore();
+const notifications = useNotificationsStore();
 
 const file = useEditorFile(
   () => props.handle,
@@ -147,7 +149,47 @@ watch(
 
 /** Saves without closing, which is what Ctrl+S means inside a window. */
 async function saveNow(): Promise<void> {
+  const wasDirty = dirty.value;
   await save();
+  // The notice centre hears about a save that landed: by the time somebody looks back at the
+  // desktop the frame may be behind another, and "it went through" is what they want to find.
+  // A refusal is the window's question to draw, not a notice — it is still on screen.
+  if (wasDirty && !dirty.value && !conflict.value && failure.value === null) {
+    notifications.push({
+      source: "editor",
+      titleKey: "workbench.notices.editor.saved",
+      bodyKey: "workbench.notices.editor.savedDetail",
+      params: { name: props.path },
+    });
+  }
+}
+
+/**
+ * A copy written beside a file is announced, because where it landed is not on screen.
+ *
+ * The window's question is answered and dismissed by then, and the copy's name is the one thing the
+ * person needs to find it in the browser underneath.
+ */
+function noteCopy(written: string | null): void {
+  if (written === null) {
+    return;
+  }
+  notifications.push({
+    source: "editor",
+    titleKey: "workbench.notices.editor.copy",
+    bodyKey: "workbench.notices.editor.copyDetail",
+    params: { name: written },
+  });
+}
+
+/** A save refused as stale is announced too: the answer was a question, and the frame stays behind. */
+function noteConflict(): void {
+  notifications.push({
+    source: "editor",
+    titleKey: "workbench.notices.editor.conflict",
+    bodyKey: "workbench.notices.editor.conflictDetail",
+    params: { name: props.path },
+  });
 }
 
 /** Puts the keyboard in this tab's document, for the window to call when the tab is switched to. */
@@ -155,8 +197,23 @@ function focus(): void {
   editor.value?.focus();
 }
 
+/**
+ * The conflict question was answered with a copy, and this is where the notice is filed.
+ *
+ * The window asks and the pane owns the buffer, so the pane is the one that knows a copy landed —
+ * and the notice centre is the pane's to tell, because the copy's name is the only way to find it.
+ */
+async function writeCopyForNotice(): Promise<void> {
+  noteCopy(await file.saveCopy());
+}
+
+/** A conflict raised by a save is worth a notice, because the question may outlive the window. */
+function announceConflict(): void {
+  noteConflict();
+}
+
 /** The buffer and its rules, for the answers the window draws: overwrite, copy, re-read. */
-defineExpose({ focus, file, dirty });
+defineExpose({ focus, file, dirty, writeCopyForNotice, announceConflict });
 
 /**
  * What the window sees of this pane.
@@ -169,6 +226,10 @@ defineExpose({ focus, file, dirty });
 export interface EditorPaneSurface {
   focus: () => void;
   dirty: { readonly value: boolean };
+  /** "Save a copy", writing the notice about where the copy landed with it. */
+  writeCopyForNotice: () => Promise<void>;
+  /** Files the notice about a save that was refused as stale. */
+  announceConflict: () => void;
   file: {
     save: (options?: { expected?: number | null; path?: string }) => Promise<boolean>;
     overwrite: () => Promise<boolean>;
