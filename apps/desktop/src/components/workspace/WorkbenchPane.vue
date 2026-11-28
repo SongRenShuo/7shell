@@ -1759,6 +1759,12 @@ function hostInBrowser(): void {
         The icons' container reserves the widgets' column when widgets are on the desk: a door that
         wraps into the right edge would sit under the cards, a door under glass is a door nobody
         can press, and the reservation is what keeps every door pressable however narrow the desk.
+
+        The reservation is the `pr-[14.5rem]` class, and the shell's one width block overrides it
+        (`styles/globals.css`): on a narrow desk the cards lie along the floor, and a right-hand
+        inset with nothing behind it would be a band of empty desk with the doors squeezed beside
+        it. The block's rule is unlayered and the class is in `@layer utilities`, so the block wins
+        without an `!important` — the ordering the stylesheet already relies on.
       -->
       <div
         data-workbench-desktop
