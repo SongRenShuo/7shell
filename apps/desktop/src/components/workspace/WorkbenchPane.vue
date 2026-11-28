@@ -1249,31 +1249,60 @@ function toggleNotices(): void {
 }
 
 /**
- * Where a notice's click goes.
+ * Where a notice's click goes, one jump per target the store can hand over.
  *
- * Each target names one of the desktop's own windows and opens it the way its desktop icon does.
- * The mapping is a table rather than a branch chain because a target is a value the store hands
- * over and the pane only translates: adding a source's window is one entry here, and the compiler
- * says so the moment the store grows a target this table does not know.
+ * A table rather than a branch chain because a target is a value the store owns and the pane only
+ * translates: adding a source's window is one entry here, and the `Record` over the union is what
+ * makes the compiler complain the moment the store grows a target this table does not know.
+ *
+ * The entries are functions rather than window id/title/kind triples because three of these jumps
+ * are not "open this record": the Docker manager has to ask the store for a container tab before
+ * it has a window to open, and the tail's jump is "raise the window that is already there, or open
+ * one" — reopening the tail door would throw away a follow somebody is watching. A triple could
+ * express the first three jumps and not the last two, so all five are said the same way.
+ *
+ * **Which sources have no target, and why** (the judgement this table is):
+ *
+ * - `power` — the notice is the receipt for a command that has already left, and the sentence is
+ *   the whole of what it has to say. There is no window onto a machine's power state; the closest
+ *   thing is the status bar's connection chip, which is chrome rather than something that can be
+ *   opened. A jump would have to invent a destination.
+ * - `browser` — this source's only notice is a handover link naming a session the library does not
+ *   hold. The thing it is about is the *library*, which lives in the sidebar outside every desktop
+ *   window; a desktop cannot raise what it does not own. The notice keeps the id it was given, and
+ *   that is the useful part.
  */
-const NOTICE_TARGETS: Record<
-  NonNullable<WorkbenchNotice["target"]>,
-  { readonly id: string; readonly titleKey: string; readonly kind: string }
-> = {
-  transfers: { id: "transfers", titleKey: "workbench.desktop.icons.transfers", kind: "transfers" },
-  system: { id: "system", titleKey: "workbench.desktop.icons.system", kind: "system" },
-  forwards: { id: "forwards", titleKey: "workbench.desktop.icons.forwards", kind: "forwards" },
+const NOTICE_TARGETS: Record<NonNullable<WorkbenchNotice["target"]>, () => void> = {
+  transfers: () => openRecord("transfers", t("workbench.desktop.icons.transfers"), "transfers"),
+  system: () => openRecord("system", t("workbench.desktop.icons.system"), "system"),
+  forwards: () => openRecord("forwards", t("workbench.desktop.icons.forwards"), "forwards"),
+  // Containers and images both live in the Docker manager, which is one window. The manager opens
+  // on its overview rather than on the page the notice names — its pages are its own state, and the
+  // desktop has no way to ask one of them to start somewhere else — so this is "the window that
+  // owns the object", one click short of the exact row. Saying so here is the honest version; a
+  // second desktop window onto the images page would be a second container connection.
+  docker: () => void openDockerWindow(),
+  // The tail window is a single door, so a live one is raised rather than reopened: reopening it
+  // would drop the follow somebody is reading, which is the one thing the notice is telling them
+  // to go and look at.
+  tail: () => {
+    if (windows.value.some((window) => window.kind === "tail")) {
+      raise("tail");
+      return;
+    }
+    openRecord("tail", t("workbench.desktop.icons.tail"), "tail");
+  },
 };
 
 function activateNotice(id: string): void {
   notifications.markRead(session.value.id, id);
   const notice = notifications.notices.find((entry: WorkbenchNotice) => entry.id === id);
-  const target = notice?.target === undefined ? undefined : NOTICE_TARGETS[notice.target];
-  if (target !== undefined) {
+  const jump = notice?.target === undefined ? undefined : NOTICE_TARGETS[notice.target];
+  if (jump !== undefined) {
     // The jump the notice promises: the window where what it names can be looked at, opened the
     // way its desktop icon opens it.
     noticesOpen.value = false;
-    openRecord(target.id, t(target.titleKey), target.kind);
+    jump();
   }
 }
 

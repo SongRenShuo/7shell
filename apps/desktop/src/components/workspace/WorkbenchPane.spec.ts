@@ -41,6 +41,11 @@ vi.mock("@/lib/backend/tauri", () => ({
   onDesktopClosed: vi.fn(async () => () => {}),
   onDesktopFailed: vi.fn(async () => () => {}),
   onContainerStreamEnd: vi.fn(async () => () => {}),
+  // The Docker manager asks for its engine when a window draws it. The jump's whole claim is that
+  // the window opens; the engine's answer is another suite's subject, so this one refuses.
+  desktopEngineOpen: vi.fn(async () => {
+    throw new Error("engine unavailable in this suite");
+  }),
 }));
 
 import WorkbenchPane from "@/components/workspace/WorkbenchPane.vue";
@@ -2191,17 +2196,79 @@ describe("the notification centre", () => {
     ).toBe(true);
   });
 
-  it("leaves the panel up for a notice that names no window", async () => {
+  /*
+   * The two targets phase six's second half added: the Docker manager for containers and images,
+   * and the log window for a follow that ended. Each is checked the way the older jumps are — the
+   * panel goes, the window is open — plus the one thing that makes these two different: the tail
+   * jump raises a window that is already there instead of opening a second one.
+   */
+  const PHASE_SIX_JUMPS = [
+    { source: "container" as const, titleKey: "workbench.notices.container.ended", target: "docker" as const },
+    { source: "image" as const, titleKey: "workbench.notices.image.update", target: "docker" as const },
+    { source: "tail" as const, titleKey: "workbench.notices.tail.ended", target: "tail" as const },
+  ];
+
+  it.each(PHASE_SIX_JUMPS)("jumps a $source notice to its window", async ({ source, titleKey, target }) => {
     await render();
     const centre = useNotificationsStore();
-    centre.push({ source: "image", titleKey: "workbench.notices.image.update" });
+    centre.push({ source, titleKey, target });
     await nextTick();
 
     fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
     await nextTick();
-    const row = host.querySelector<HTMLElement>('[data-notice-source="image"]');
+    const row = host.querySelector<HTMLElement>(`[data-notice-source="${source}"]`);
     if (!row) {
-      throw new Error("the panel has no image row");
+      throw new Error(`the panel has no ${source} row`);
+    }
+    fire(row, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(host.querySelector("[data-workbench-notices-layer]"), "the panel went with the jump").toBeNull();
+    // Every window id starts with its kind (`docker:<tab>`, `tail`, `transfers`); a kind that names
+    // a single window is the whole id, which is why the prefix match answers both shapes.
+    const opened = [...host.querySelectorAll<HTMLElement>("[data-workbench-window]")].map(
+      (window) => window.dataset.windowId ?? "",
+    );
+    expect(
+      opened.some((id) => id === target || id.startsWith(`${target}:`)),
+      `the ${target} window is open`,
+    ).toBe(true);
+  });
+
+  it("raises the log window the notice names instead of opening a second one", async () => {
+    await render();
+    // The follow is already on the desk, which is what a notice about it implies.
+    fire(iconByLabel("Logs"), "dblclick");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+    const before = host.querySelectorAll("[data-workbench-window]").length;
+
+    const centre = useNotificationsStore();
+    centre.push({ source: "tail", titleKey: "workbench.notices.tail.ended", target: "tail" });
+    await nextTick();
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    fire(host.querySelector<HTMLElement>('[data-notice-source="tail"]') as HTMLElement, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(host.querySelectorAll("[data-workbench-window]").length, "one log window, raised").toBe(before);
+  });
+
+  it("leaves the panel up for a notice that names no window", async () => {
+    await render();
+    const centre = useNotificationsStore();
+    // The power receipt is the source that has no window to name: the sentence is the whole of what
+    // it can say about a command that has already left.
+    centre.push({ source: "power", titleKey: "workbench.notices.power.issuedShutdown", params: { name: desk.name } });
+    await nextTick();
+
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    const row = host.querySelector<HTMLElement>('[data-notice-source="power"]');
+    if (!row) {
+      throw new Error("the panel has no power row");
     }
     fire(row, "click");
     await nextTick();
