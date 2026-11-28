@@ -229,6 +229,30 @@ describe("a remote file's menu", () => {
 
     expect(dangerous.map((item) => item.id)).toEqual(["remove"]);
   });
+
+  /**
+   * The same row, on a browser whose delete lands in the trash.
+   *
+   * Three things change and all three are the same fact said three ways: what it is called, the icon
+   * beside it, and whether it is painted as a mistake. A restorable delete that kept "cannot be
+   * undone" and the warning colour would be the panel overstating what it is about to do.
+   */
+  it("names the trash, and stops calling it destructive, when the delete goes there", () => {
+    const entries = fileEntryMenu([entry()], actions(), { packed: false, toTrash: true });
+    const remove = pick(entries, "remove");
+
+    expect(remove.labelKey).toBe("files.action.trash");
+    expect(remove.danger).toBe(false);
+    expect(remove.icon).not.toBe(pick(fileEntryMenu([entry()], actions(), plain), "remove").icon);
+  });
+
+  it("counts a selection bound for the trash in the trash's own words", () => {
+    const many = [entry({ name: "a.txt" }), entry({ name: "b.txt" })];
+    const remove = pick(fileEntryMenu(many, actions(), { packed: false, toTrash: true }), "remove");
+
+    expect(remove.labelKey).toBe("menu.trashItems");
+    expect(remove.params).toEqual({ count: "2" });
+  });
 });
 
 describe("a menu over several rows", () => {

@@ -54,6 +54,7 @@ async function render(entries: readonly SftpEntry[]): Promise<void> {
     shellPath: "/home/user",
     entries: [...entries],
     loading: false,
+    trash: false,
     failure: null,
   };
 
