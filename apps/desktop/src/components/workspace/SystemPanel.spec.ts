@@ -587,12 +587,38 @@ describe("the journal filters", () => {
     return found;
   }
 
-  function levelField(): HTMLSelectElement {
-    const found = document.querySelector<HTMLSelectElement>("[data-workbench-system-journal-priority]");
+  /** The level control is the interface's own dropdown, not a platform select: it is driven the
+   *  way a person drives one — press the trigger, then press the choice by its name. */
+  function levelTrigger(): HTMLButtonElement {
+    const found = document.querySelector<HTMLButtonElement>("[data-workbench-system-journal-priority]");
     if (!found) {
       throw new Error("the journal level field was not drawn");
     }
     return found;
+  }
+
+  /** Opening and choosing, driven the way the dropdown's own spec drives it: a pointer press to
+   *  open, and a pointer release to take a choice — reka-ui takes it on the release, not the click,
+   *  and it ignores a press that lands in the same turn as the one that opened the list. */
+  async function settle(): Promise<void> {
+    await nextTick();
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  async function chooseLevel(label: string): Promise<void> {
+    const trigger = levelTrigger();
+    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    trigger.click();
+    await settle();
+    const choice = [...document.querySelectorAll<HTMLElement>("[role='option']")].find(
+      (option) => option.textContent?.trim() === label,
+    );
+    if (!choice) {
+      throw new Error(`the level list did not offer ${label}`);
+    }
+    choice.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse" }));
+    await settle();
   }
 
   function applyButton(): HTMLButtonElement {
@@ -649,9 +675,7 @@ describe("the journal filters", () => {
 
     unitField().value = "sshd.service";
     unitField().dispatchEvent(new Event("input", { bubbles: true }));
-    levelField().value = "err";
-    levelField().dispatchEvent(new Event("change", { bubbles: true }));
-    await nextTick();
+    await chooseLevel("Errors and worse");
 
     expect(journalMock, "a change of a closed set is one read, not a read per keystroke").toHaveBeenCalledTimes(1);
     expect(journalMock).toHaveBeenCalledWith("w1", 200, "sshd.service", "err");

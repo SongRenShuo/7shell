@@ -50,6 +50,7 @@ import { describeShellError } from "@/i18n/errors";
 import { useToast } from "@/composables/useToast";
 import RingGauge from "@/components/charts/RingGauge.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import Select, { type SelectOption } from "@/components/ui/Select.vue";
 import { backend } from "@/lib/backend/api";
 import { asShellError, type ShellError } from "@/lib/backend/errors";
 import { formatSize } from "@/lib/files/format";
@@ -121,11 +122,12 @@ const journalUnit = ref("");
 const journalPriority = ref("");
 const journalKeyword = ref("");
 
-/** The levels the panel offers, which is the set the far side accepts. */
+/** The levels the panel offers, which is the set the far side accepts, with "any" first. */
 const JOURNAL_PRIORITIES = ["err", "warn", "info", "debug"] as const;
-const journalLevels = computed(() =>
-  JOURNAL_PRIORITIES.map((level) => ({ value: level, label: t(`workbench.system.journal.levels.${level}`) })),
-);
+const journalLevels = computed<SelectOption[]>(() => [
+  { value: "", label: t("workbench.system.journal.anyLevel") },
+  ...JOURNAL_PRIORITIES.map((level) => ({ value: level, label: t(`workbench.system.journal.levels.${level}`) })),
+]);
 
 /** What the tail draws: the host's narrowing, then the keyword over the lines it returned. */
 const shownJournalLines = computed(() => {
@@ -1045,18 +1047,19 @@ watch(
             data-workbench-system-journal-unit
             @keydown.enter.prevent="rejournal()"
           />
-          <select
-            v-model="journalPriority"
-            class="h-6 rounded-md border border-border bg-background px-1 text-[11px] focus:border-[var(--workbench-accent)] focus:outline-none"
+          <Select
+            :model-value="journalPriority"
+            :options="journalLevels"
+            size="compact"
             :aria-label="t('workbench.system.journal.level')"
             data-workbench-system-journal-priority
-            @change="rejournal()"
-          >
-            <option value="">{{ t("workbench.system.journal.anyLevel") }}</option>
-            <option v-for="level in journalLevels" :key="level.value" :value="level.value">
-              {{ level.label }}
-            </option>
-          </select>
+            @update:model-value="
+              (value: string) => {
+                journalPriority = value;
+                rejournal();
+              }
+            "
+          />
           <button
             type="button"
             class="rounded-md border border-border px-2 py-0.5 text-[11px] transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
