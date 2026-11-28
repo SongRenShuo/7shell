@@ -32,6 +32,9 @@ importers:
       '@codemirror/view':
         specifier: ^6.44.2
         version: 6.44.2
+      '@lezer/highlight':
+        specifier: ^1.2.5
+        version: 1.2.5
       '@lucide/vue':
         specifier: 1.17.0
         version: 1.17.0(vue@3.5.43(typescript@6.0.3))

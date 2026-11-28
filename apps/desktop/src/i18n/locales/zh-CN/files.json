@@ -138,7 +138,7 @@
     "editor": {
       "title": "编辑 {name}",
       "description": "远程文本文件",
-      "note": "纯文本编辑器：暂不支持语法高亮。",
+      "note": "Ctrl+S 保存，Ctrl+F 查找。",
       "loading": "正在读取文件…",
       "binaryNotOpen": "“{name}” 不能用文本编辑器打开。如需查看，请下载后用本地工具打开。",
       "save": "保存",
@@ -146,7 +146,23 @@
       "unsavedMessage": "关闭前保存“{name}”吗？选“放弃改动”会丢掉刚输入的内容。",
       "unsavedKeep": "继续编辑",
       "unsavedDiscard": "放弃改动",
-      "unsavedSave": "保存并关闭"
+      "unsavedSave": "保存并关闭",
+      "conflictTitle": "文件已被改动",
+      "conflictMessage": "“{name}” 在编辑器读取之后被改动过。可以用当前的改动覆盖它、在它旁边另存一份副本，或重新读取并丢掉刚输入的内容。",
+      "conflictOverwrite": "覆盖",
+      "conflictCopy": "另存副本",
+      "conflictReload": "重新读取",
+      "copySaved": "已另存为“{name}”。",
+      "readOnlyLarge": "此文件为 {size}，因此以只读方式打开。如需编辑，请先下载。",
+      "readOnlyUnread": "此文件未能读取，没有可编辑的内容。",
+      "find": "查找",
+      "wrap": "自动换行",
+      "whitespace": "显示空格与制表符",
+      "fontSize": "字号",
+      "fontSizeDecrease": "缩小字号",
+      "fontSizeIncrease": "放大字号",
+      "status": "{lines} 行 · {characters} 字符",
+      "dirty": "未保存"
     },
     "transfer": {
       "title": "传输",

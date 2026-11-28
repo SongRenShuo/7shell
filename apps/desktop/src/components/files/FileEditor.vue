@@ -1,34 +1,33 @@
 <script setup lang="ts">
 /**
- * One remote file, edited as plain text.
+ * One remote file, edited in a dialog.
  *
- * It loads through `files.read_text` and saves through `files.write_text`, and shows whatever the
- * backend refuses with. A file that is not text this build can show, or one too large to open, comes
- * back as an envelope of its own — guessing at those limits on this side would put the same rule in
- * two places and let the two disagree.
+ * The application-domain half of the editor: a file browser inside a workspace tab opens this, and
+ * the desktop's windows open [`WorkbenchEditorWindow.vue`] instead. Both draw [`CodeEditor.vue`] and
+ * share [`useEditorFile`], which is what keeps them from disagreeing about a failed read, a stale
+ * save or a save-as.
  *
- * A plain editor on purpose: no syntax highlighting yet, and the dialog says so rather than letting
- * a monospace textarea suggest more than it does.
+ * What this component owns is the *dialog*: the modal frame, the question about unsaved text, and
+ * the three answers to a conflict. The rules it must never lose:
  *
- * Closing asks when something was typed and not saved. Every way out goes through the same question
- * — the Cancel button, Escape, a click on the overlay — because the way out is not what loses the
- * work; the unsaved buffer is. Escape in particular used to close the editor outright, which made
- * the key that people press to back out of a dialog the one that threw their edits away.
- *
- * Nothing can be written until the read succeeded. A failed read leaves an empty buffer, and an
- * empty buffer saved over the file would be a truncation wearing the name of an edit — the one way
- * this dialog could destroy a file it was only asked to show.
+ * 1. **Nothing can be written until the read succeeded.** A failed read leaves an empty buffer, and
+ *    that buffer saved over the file would be a truncation wearing the name of an edit.
+ * 2. **Every way out asks the same question.** Cancel, Escape and a click on the overlay all lead to
+ *    it, because the way out is not what loses the work — the unsaved buffer is.
+ * 3. **A stale save is a question, not a failure.** The far side moved on; the person chooses between
+ *    overwriting, saving a copy, and re-reading.
  */
 import { LoaderCircle, Save } from "@lucide/vue";
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from "reka-ui";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import CodeEditor from "@/components/files/CodeEditor.vue";
+import EditorTools from "@/components/files/EditorTools.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { describeShellError } from "@/i18n/errors";
-import { backend } from "@/lib/backend/api";
-import { type ShellError, asShellError } from "@/lib/backend/errors";
-import { baseName } from "@/lib/files/format";
+import { useEditorFile } from "@/lib/files/editorFile";
+import { baseName, formatSize } from "@/lib/files/format";
 import { useFilesStore } from "@/stores/files";
 
 const props = defineProps<{
@@ -41,20 +40,46 @@ const emit = defineEmits<{ "update:open": [value: boolean] }>();
 
 const { t } = useI18n();
 const files = useFilesStore();
-const text = ref("");
-/** What was read, or last written: the buffer is "dirty" when it no longer matches this. */
-const original = ref("");
-const loading = ref(false);
-/** Whether the last read succeeded, which is what a save has to have behind it. */
-const loaded = ref(false);
-const saving = ref(false);
-const failure = ref<ShellError | null>(null);
-/** Whether the question about unsaved changes is on screen. */
-const asking = ref(false);
+
+const file = useEditorFile(
+  () => props.handle,
+  () => props.path,
+);
+const {
+  text,
+  dirty,
+  loaded,
+  loading,
+  saving,
+  failure,
+  conflict,
+  readOnly,
+  tooLargeToEdit,
+  size,
+  load,
+  save,
+  overwrite,
+  saveCopy,
+  reload,
+} = file;
+
+/** The editor surface, so the find button and a fresh open can put the keyboard in it. */
+const editor = ref<InstanceType<typeof CodeEditor> | null>(null);
 
 const title = computed(() => t("files.editor.title", { name: baseName(props.path) }));
 const problem = computed(() => (failure.value ? describeShellError(translate, failure.value) : null));
-const dirty = computed(() => !loading.value && text.value !== original.value);
+
+/** The two view switches, and the size the face is drawn at. */
+const wrap = ref(true);
+const showWhitespace = ref(false);
+const fontSize = ref(12);
+
+/** Whether the question about unsaved changes is on screen. */
+const asking = ref(false);
+/** The path a "save a copy" wrote, so the dialog can say where it went. */
+const copiedTo = ref<string | null>(null);
+/** The line and character count, refreshed whenever the buffer changes. */
+const measured = ref({ lines: 0, characters: 0 });
 
 /**
  * What this editor is called in the list of editors holding unsaved text.
@@ -64,7 +89,11 @@ const dirty = computed(() => !loading.value && text.value !== original.value);
  * its own close path can vouch for.
  */
 const unsavedKey = computed(() => `${props.handle}:${props.path}`);
-watch(dirty, (value) => files.setUnsaved(unsavedKey.value, value), { immediate: true });
+watch(
+  () => dirty.value,
+  (value) => files.setUnsaved(unsavedKey.value, value),
+  { immediate: true },
+);
 onBeforeUnmount(() => files.setUnsaved(unsavedKey.value, false));
 
 function translate(key: string, params?: Record<string, string>): string {
@@ -77,42 +106,41 @@ watch(
     if (!open) {
       return;
     }
-    text.value = "";
-    original.value = "";
-    failure.value = null;
     asking.value = false;
-    loading.value = true;
-    loaded.value = false;
-    try {
-      text.value = await backend.files.readText(props.handle, props.path);
-      original.value = text.value;
-      loaded.value = true;
-    } catch (error) {
-      failure.value = asShellError(error, "files_read_text");
-    } finally {
-      loading.value = false;
+    copiedTo.value = null;
+    await load();
+    await nextTick();
+    refreshMeasure();
+    if (loaded.value && !readOnly.value) {
+      editor.value?.focus();
     }
   },
   { immediate: true },
 );
 
-/** True when the file was written, so a close that waited on it knows whether it may go. */
-async function save(): Promise<boolean> {
+/** Re-reads the line and character count, which is a reading of the document rather than of the prop. */
+function refreshMeasure(): void {
   if (!loaded.value) {
-    return false;
+    measured.value = { lines: 0, characters: 0 };
+    return;
   }
-  saving.value = true;
-  failure.value = null;
-  try {
-    await backend.files.writeText(props.handle, props.path, text.value);
-    original.value = text.value;
-    return true;
-  } catch (error) {
-    failure.value = asShellError(error, "files_write_text");
-    return false;
-  } finally {
-    saving.value = false;
+  const counts = editor.value?.measure();
+  if (counts !== undefined) {
+    measured.value = counts;
   }
+}
+
+watch(text, () => refreshMeasure());
+
+/**
+ * Ctrl+S: the one key that saves without closing.
+ *
+ * It goes through the same `save` the footer button uses, so a conflict raised here is the same
+ * question a conflict raised there is.
+ */
+async function saveNow(): Promise<void> {
+  copiedTo.value = null;
+  await save();
 }
 
 /** The one way out: ask if there is something to lose, and leave if there is not. */
@@ -137,8 +165,30 @@ async function saveAndClose(): Promise<void> {
     emit("update:open", false);
     return;
   }
-  // The question stands aside so the failure it caused is the thing on screen.
+  // The question stands aside so whatever the save answered — a failure or a conflict — is what is on
+  // screen. A conflict keeps the editor open on purpose: closing it would throw away the text the
+  // person has just been asked about.
   asking.value = false;
+}
+
+/** "Overwrite": the far side's version is replaced, deliberately, by what is in the buffer. */
+async function overwriteAnyway(): Promise<void> {
+  await overwrite();
+}
+
+/** "Save a copy": the buffer goes beside the file under a name nothing has. */
+async function saveCopyBeside(): Promise<void> {
+  const written = await saveCopy();
+  if (written !== null) {
+    copiedTo.value = written;
+  }
+}
+
+/** "Re-read": the far side's version replaces the buffer. */
+async function reloadFromFar(): Promise<void> {
+  await reload();
+  await nextTick();
+  refreshMeasure();
 }
 </script>
 
@@ -147,50 +197,86 @@ async function saveAndClose(): Promise<void> {
     <DialogPortal>
       <DialogOverlay class="fixed inset-0 z-50 bg-overlay" />
       <DialogContent
-        class="fixed top-1/2 left-1/2 z-50 flex w-[min(52rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-card shadow-xl focus:outline-none"
+        class="fixed top-1/2 left-1/2 z-50 flex h-[min(42rem,calc(100vh-4rem))] w-[min(64rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border bg-card shadow-xl focus:outline-none"
         @escape-key-down.prevent="requestClose"
         @interact-outside.prevent="requestClose"
       >
-        <header class="border-b border-border px-4 py-3">
-          <DialogTitle class="text-sm font-medium">{{ title }}</DialogTitle>
-          <DialogDescription class="mt-0.5 text-[11px] text-muted-foreground">
-            {{ t("files.editor.description") }}
+        <header class="shrink-0 border-b border-border px-4 py-3">
+          <DialogTitle class="flex items-center gap-2 text-sm font-medium">
+            <span class="truncate">{{ title }}</span>
+            <span
+              v-if="dirty"
+              class="size-1.5 shrink-0 rounded-full bg-warning"
+              :aria-label="t('files.editor.dirty')"
+              data-editor-dirty
+            ></span>
+          </DialogTitle>
+          <DialogDescription class="mt-0.5 font-mono text-[11px] break-all text-muted-foreground">
+            {{ props.path }}
           </DialogDescription>
         </header>
 
-        <form class="flex min-h-0 flex-col gap-3 px-4 py-4" @submit.prevent="saveAndClose()">
-          <p class="shrink-0 font-mono text-[10px] break-all text-muted-foreground">{{ props.path }}</p>
+        <!-- The reading wait, before there is anything to read. -->
+        <div v-if="loading" class="grid flex-1 place-items-center text-xs text-muted-foreground">
+          <span class="flex items-center gap-2">
+            <LoaderCircle :size="13" class="animate-spin" />
+            {{ t("files.editor.loading") }}
+          </span>
+        </div>
 
-          <div class="relative">
-            <textarea
-              v-model="text"
-              spellcheck="false"
-              :readonly="!loaded"
-              class="h-[50vh] w-full resize-none rounded-md border border-border bg-background px-3 py-2 font-mono text-xs focus:outline-none"
-              :aria-label="t('files.editor.description')"
-            ></textarea>
-            <p
-              v-if="loading"
-              class="absolute inset-0 grid place-items-center bg-background/70 text-xs text-muted-foreground"
-            >
-              <span class="flex items-center gap-2">
-                <LoaderCircle :size="13" class="animate-spin" />
-                {{ t("files.editor.loading") }}
-              </span>
-            </p>
+        <!-- The editor itself, with its own tools along the top. -->
+        <template v-else>
+          <div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1">
+            <EditorTools
+              v-model:wrap="wrap"
+              v-model:whitespace="showWhitespace"
+              v-model:font-size="fontSize"
+              @find="editor?.openFind()"
+            />
+            <span v-if="readOnly" class="ml-auto truncate text-[10px] text-muted-foreground" data-editor-readonly>
+              {{
+                tooLargeToEdit
+                  ? t("files.editor.readOnlyLarge", { size: formatSize(size) })
+                  : t("files.editor.readOnlyUnread")
+              }}
+            </span>
           </div>
 
-          <p class="shrink-0 text-[11px] text-muted-foreground">{{ t("files.editor.note") }}</p>
+          <CodeEditor
+            ref="editor"
+            v-model="text"
+            :name="props.path"
+            :readonly="readOnly"
+            :wrap="wrap"
+            :show-whitespace="showWhitespace"
+            :font-size="fontSize"
+            class="min-h-0 flex-1"
+            @save="saveNow()"
+          />
 
           <p
-            v-if="problem"
-            class="shrink-0 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs"
+            class="flex shrink-0 items-center gap-2 border-t border-border px-3 py-1 text-[10px] text-muted-foreground"
+            data-editor-status
           >
+            <span class="nums">{{
+              t("files.editor.status", { lines: measured.lines, characters: measured.characters })
+            }}</span>
+            <span class="truncate">{{ t("files.editor.note") }}</span>
+          </p>
+        </template>
+
+        <div class="shrink-0 space-y-2 px-4 py-3">
+          <!-- The place a "save a copy" landed, said once and then left alone. -->
+          <p v-if="copiedTo" class="rounded-md border border-border bg-muted/40 px-3 py-2 text-[11px]">
+            {{ t("files.editor.copySaved", { name: copiedTo }) }}
+          </p>
+
+          <p v-if="problem" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
             <span>{{ problem.message }}</span>
             <span class="mt-1 block font-mono text-[10px] text-muted-foreground">{{ problem.code }}</span>
           </p>
 
-          <div class="flex shrink-0 justify-end gap-2 border-t border-border pt-4">
+          <div class="flex justify-end gap-2 border-t border-border pt-3">
             <button
               type="button"
               class="rounded-md border border-border px-3 py-1.5 text-xs transition-colors hover:bg-accent"
@@ -199,23 +285,25 @@ async function saveAndClose(): Promise<void> {
               {{ t("files.cancel") }}
             </button>
             <button
-              type="submit"
+              type="button"
               class="flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
-              :disabled="saving || loading || !loaded"
+              :disabled="saving || loading || !loaded || readOnly || !dirty"
+              data-editor-save
+              @click="saveNow()"
             >
               <Save :size="12" />
               {{ t("files.editor.save") }}
             </button>
           </div>
-        </form>
+        </div>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
 
   <!--
     The question about what was typed and not saved. It is drawn over the editor rather than in it:
-    the editor is the thing that has to stay put while somebody decides about it, and its own
-    Escape has already been taken over by this.
+    the editor is the thing that has to stay put while somebody decides about it, and its own Escape
+    has already been taken over by this.
   -->
   <ConfirmDialog
     v-if="asking"
@@ -229,5 +317,27 @@ async function saveAndClose(): Promise<void> {
     @discard="discardAndClose()"
     @confirm="saveAndClose()"
     @update:open="asking = false"
+  />
+
+  <!--
+    The conflict: the file changed under the buffer. Three answers rather than two, because "cancel"
+    would leave somebody staring at a save that keeps refusing and no way to say what they meant.
+    Overwriting destroys the far side's version and is washed in red; the copy is the plain action;
+    re-reading is the safe one that still loses the typed text, so it is named for what it does
+    rather than called "cancel".
+  -->
+  <ConfirmDialog
+    v-if="conflict"
+    :open="true"
+    :title="t('files.editor.conflictTitle')"
+    :message="t('files.editor.conflictMessage', { name: baseName(props.path) })"
+    :cancel-label="t('files.editor.conflictReload')"
+    :discard-label="t('files.editor.conflictOverwrite')"
+    :confirm-label="t('files.editor.conflictCopy')"
+    :loading="saving"
+    danger
+    @discard="overwriteAnyway()"
+    @confirm="saveCopyBeside()"
+    @update:open="reloadFromFar()"
   />
 </template>

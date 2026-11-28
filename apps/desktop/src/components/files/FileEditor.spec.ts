@@ -1,20 +1,29 @@
 /**
- * The editor's one exit, and the question that stands in it.
+ * The editor: what it reads, what it writes, and every question it asks on the way.
  *
- * Three ways out used to close the editor outright — Cancel, Escape, a click on the overlay — and
- * each of them threw away whatever had been typed. What is asserted here is that all three now lead
- * to the same question, that the question has three answers rather than two, and that "keep
- * editing" really does keep the buffer: a decision that was made by pressing Escape must not be the
- * one that loses the work.
+ * The surface under all of this is CodeMirror, so the document is a `contenteditable` div rather
+ * than a textarea. Typing goes through the editor's own `dispatch`, the way a person's keystroke
+ * arrives, because the component's contract with CodeMirror is that the document changes and the
+ * emitted value follows.
+ *
+ * Three sets of rules are asserted here, in the order they were paid for:
+ *
+ * 1. **Nothing is written until the read succeeded.** A failed read leaves an empty buffer, and that
+ *    buffer saved over the file would be a truncation wearing the name of an edit.
+ * 2. **Every way out asks the same question**, with three answers rather than two — because the way
+ *    out is not what loses the work; the unsaved buffer is.
+ * 3. **A stale save is a question.** The far side moved on, and the three answers are overwrite,
+ *    save a copy, and re-read.
  */
+import { EditorView } from "@codemirror/view";
 import { createPinia, setActivePinia } from "pinia";
 import { type App, createApp, h, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/runtime", () => ({ isDesktopRuntime: vi.fn(() => true) }));
 vi.mock("@/lib/backend/tauri", () => ({
-  filesReadText: vi.fn(async () => "one line"),
-  filesWriteText: vi.fn(async () => {}),
+  filesReadText: vi.fn(),
+  filesWriteText: vi.fn(),
 }));
 
 import FileEditor from "@/components/files/FileEditor.vue";
@@ -24,6 +33,26 @@ import { useFilesStore } from "@/stores/files";
 
 const readText = vi.mocked(filesReadText);
 const writeText = vi.mocked(filesWriteText);
+
+const PATH = "/etc/nginx/nginx.conf";
+const STAMP = 1_700_000_000;
+
+/** A read answer, with the stamp a real server would send. */
+function answer(content: string, modifiedAt: number | undefined = STAMP) {
+  return { content, modifiedAt, size: content.length };
+}
+
+/** A refusal shaped like the one Rust sends, so the component's own classification is what runs. */
+function refusal(code: string, messageKey: string) {
+  return {
+    version: 1,
+    code,
+    messageKey,
+    messageParams: { path: PATH },
+    origin: { subsystem: "sftp" },
+    outcome: "notSent",
+  };
+}
 
 let app: App | undefined;
 let host: HTMLDivElement;
@@ -36,7 +65,7 @@ async function render(): Promise<void> {
       return h(FileEditor, {
         open: this.open,
         handle: "browser-1",
-        path: "/etc/nginx/nginx.conf",
+        path: PATH,
         "onUpdate:open": (value: boolean) => {
           closed.push(value);
           this.open = value;
@@ -65,12 +94,39 @@ function question(): HTMLElement | null {
   return dialogs.length > 1 ? (dialogs[1] ?? null) : null;
 }
 
-function field(): HTMLTextAreaElement {
-  const element = editor().querySelector<HTMLTextAreaElement>("textarea");
+/** The CodeMirror document, which is where the text actually lives. */
+function content(): HTMLElement {
+  const element = document.querySelector<HTMLElement>(".cm-content");
   if (!element) {
-    throw new Error("the editor has no field");
+    throw new Error("the editor has no document");
   }
   return element;
+}
+
+/** What the editor is showing, read out of CodeMirror's own document. */
+function shown(): string {
+  return document.querySelector(".cm-content")?.textContent ?? "";
+}
+
+/**
+ * The CodeMirror view behind the document element.
+ *
+ * `EditorView.findFromDOM` is the library's own way back from an element to the view that drew it,
+ * which is what makes this a supported lookup rather than a poke at an internal property.
+ */
+function view(): EditorView {
+  const found = EditorView.findFromDOM(content());
+  if (found === null) {
+    throw new Error("the CodeMirror view is not attached");
+  }
+  return found;
+}
+
+/** Typing, which is what makes the buffer dirty. */
+async function type(value: string): Promise<void> {
+  const target = view();
+  target.dispatch({ changes: { from: 0, to: target.state.doc.toString().length, insert: value } });
+  await settle();
 }
 
 function buttonNamed(scope: HTMLElement, text: string): HTMLButtonElement {
@@ -83,12 +139,12 @@ function buttonNamed(scope: HTMLElement, text: string): HTMLButtonElement {
   return element;
 }
 
-/** Typing, which is what makes the buffer dirty. */
-async function type(value: string): Promise<void> {
-  const textarea = field();
-  textarea.value = value;
-  textarea.dispatchEvent(new Event("input"));
-  await settle();
+function saveButton(): HTMLButtonElement {
+  const element = editor().querySelector<HTMLButtonElement>("[data-editor-save]");
+  if (!element) {
+    throw new Error("the editor has no save button");
+  }
+  return element;
 }
 
 async function settle(): Promise<void> {
@@ -100,7 +156,7 @@ async function settle(): Promise<void> {
 beforeEach(() => {
   setActivePinia(createPinia());
   closed = [];
-  readText.mockClear().mockResolvedValue("one line");
+  readText.mockClear().mockResolvedValue(answer("one line\n"));
   writeText.mockClear().mockResolvedValue(undefined);
 });
 
@@ -114,21 +170,35 @@ afterEach(() => {
 });
 
 describe("opening and saving", () => {
-  it("reads the file through the backend", async () => {
+  it("reads the file through the backend and shows it", async () => {
     await render();
-    expect(readText).toHaveBeenCalledWith("browser-1", "/etc/nginx/nginx.conf");
-    expect(field().value).toBe("one line");
+
+    expect(readText).toHaveBeenCalledWith("browser-1", PATH);
+    expect(shown()).toContain("one line");
   });
 
-  it("writes what was typed and closes", async () => {
+  it("writes what was typed, naming the version it read", async () => {
     await render();
     await type("two lines");
 
-    buttonNamed(editor(), "Save").click();
+    saveButton().click();
     await settle();
 
-    expect(writeText).toHaveBeenCalledWith("browser-1", "/etc/nginx/nginx.conf", "two lines");
-    expect(closed).toEqual([false]);
+    expect(writeText).toHaveBeenCalledWith("browser-1", PATH, "two lines", STAMP);
+  });
+
+  it("says nothing was typed when the buffer matches what was read", async () => {
+    await render();
+
+    expect(editor().querySelector("[data-editor-dirty]"), "a fresh buffer is not dirty").toBeNull();
+    expect(saveButton().disabled, "and there is nothing to save").toBe(true);
+  });
+
+  it("marks the title while something is unsaved", async () => {
+    await render();
+    await type("two lines");
+
+    expect(editor().querySelector("[data-editor-dirty]")).not.toBeNull();
   });
 });
 
@@ -139,16 +209,50 @@ describe("a file that could not be read", () => {
    * had just said it could not show.
    */
   it("offers no way to write the empty buffer back over the file", async () => {
-    readText.mockRejectedValueOnce(new Error("the file is not text"));
+    readText.mockRejectedValueOnce(refusal("FILE-NOT-TEXT", "errors.file.notText"));
     await render();
 
-    expect(editor().textContent).toContain("APP-INTERNAL");
-    expect(field().readOnly, "there is nothing to type into").toBe(true);
-    expect(buttonNamed(editor(), "Save").disabled, "an unread file must not be savable").toBe(true);
+    expect(editor().textContent).toContain("FILE-NOT-TEXT");
+    expect(saveButton().disabled, "an unread file must not be savable").toBe(true);
+    expect(editor().querySelector("[data-editor-readonly]"), "and it is drawn locked").not.toBeNull();
 
-    buttonNamed(editor(), "Save").click();
+    saveButton().click();
     await settle();
     expect(writeText).not.toHaveBeenCalled();
+  });
+});
+
+describe("a file too large to edit", () => {
+  it("opens it read-only and says why", async () => {
+    const big = "x".repeat(2 * 1024 * 1024);
+    readText.mockResolvedValueOnce(answer(big));
+    await render();
+
+    expect(editor().querySelector("[data-editor-readonly]")?.textContent).toContain("read-only");
+    expect(saveButton().disabled, "a read-only preview is not savable").toBe(true);
+    expect(content().getAttribute("contenteditable"), "and there is nothing to type into").not.toBe("true");
+  });
+});
+
+describe("the keys", () => {
+  it("saves on Ctrl+S without closing", async () => {
+    await render();
+    await type("two lines");
+
+    content().dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+
+    expect(writeText).toHaveBeenCalledWith("browser-1", PATH, "two lines", STAMP);
+    expect(closed, "saving is not closing").toEqual([]);
+  });
+
+  it("opens the find panel on Ctrl+F", async () => {
+    await render();
+
+    content().dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+
+    expect(editor().querySelector(".cm-search"), "the search panel is open").not.toBeNull();
   });
 });
 
@@ -191,7 +295,7 @@ describe("closing with unsaved changes", () => {
     await settle();
 
     expect(closed).toEqual([]);
-    expect(field().value).toBe("two lines");
+    expect(shown()).toContain("two lines");
   });
 
   it("loses it only when throwing it away is the answer", async () => {
@@ -216,12 +320,12 @@ describe("closing with unsaved changes", () => {
     buttonNamed(question() as HTMLElement, "Save and close").click();
     await settle();
 
-    expect(writeText).toHaveBeenCalledWith("browser-1", "/etc/nginx/nginx.conf", "two lines");
+    expect(writeText).toHaveBeenCalledWith("browser-1", PATH, "two lines", STAMP);
     expect(closed).toEqual([false]);
   });
 
   it("keeps the editor, with the reason, when the write fails", async () => {
-    writeText.mockRejectedValue(new Error("the disk is full"));
+    writeText.mockRejectedValue(refusal("APP-INTERNAL", "errors.app.internal"));
     await render();
     await type("two lines");
 
@@ -248,6 +352,79 @@ describe("closing with unsaved changes", () => {
 });
 
 /**
+ * The stale save: somebody else wrote the file while this buffer was open. The answer is a question
+ * with three doors, and each one is asserted through the request it actually sends.
+ */
+describe("a file that changed under the buffer", () => {
+  beforeEach(() => {
+    // Only the file itself is stale: a write to another name is a new file and has nothing to be
+    // stale against, which is exactly what "save a copy" relies on.
+    writeText.mockImplementation(async (_handle: string, path: string) => {
+      if (path === PATH) {
+        throw refusal("FILE-MODIFIED-SINCE-READ", "errors.file.modifiedSinceRead");
+      }
+    });
+  });
+
+  it("asks rather than reporting a failure", async () => {
+    await render();
+    await type("two lines");
+
+    saveButton().click();
+    await settle();
+
+    const asked = question();
+    expect(asked, "a conflict is a question").not.toBeNull();
+    expect(asked?.textContent).toContain("changed on the far side");
+    expect(buttonNamed(asked as HTMLElement, "Overwrite")).toBeTruthy();
+    expect(buttonNamed(asked as HTMLElement, "Save a copy")).toBeTruthy();
+    expect(buttonNamed(asked as HTMLElement, "Re-read")).toBeTruthy();
+    expect(editor().textContent, "the failure banner is not what a conflict looks like").not.toContain(
+      "FILE-MODIFIED-SINCE-READ",
+    );
+  });
+
+  it("overwrites with no stamp when that is the answer", async () => {
+    await render();
+    await type("two lines");
+
+    saveButton().click();
+    await settle();
+    buttonNamed(question() as HTMLElement, "Overwrite").click();
+    await settle();
+
+    expect(writeText).toHaveBeenLastCalledWith("browser-1", PATH, "two lines", null);
+  });
+
+  it("saves a copy beside the file when that is the answer", async () => {
+    await render();
+    await type("two lines");
+
+    saveButton().click();
+    await settle();
+    buttonNamed(question() as HTMLElement, "Save a copy").click();
+    await settle();
+
+    expect(writeText).toHaveBeenLastCalledWith("browser-1", "/etc/nginx/nginx (copy).conf", "two lines", null);
+    expect(editor().textContent).toContain("nginx (copy).conf");
+  });
+
+  it("re-reads the far side's version when that is the answer", async () => {
+    readText.mockResolvedValue(answer("their version\n"));
+    await render();
+    await type("two lines");
+
+    saveButton().click();
+    await settle();
+    buttonNamed(question() as HTMLElement, "Re-read").click();
+    await settle();
+
+    expect(readText).toHaveBeenLastCalledWith("browser-1", PATH);
+    expect(shown()).toContain("their version");
+  });
+});
+
+/**
  * The shell has to know that a window would be closed over unsaved text, and a dialog is not
  * something it can look inside — so the editor says so itself, and unsays it the moment there is
  * nothing left to lose.
@@ -259,10 +436,14 @@ describe("telling the shell what is at stake", () => {
     expect(files.unsavedEditors).toEqual([]);
 
     await type("two lines");
-    expect(files.unsavedEditors).toEqual(["browser-1:/etc/nginx/nginx.conf"]);
+    expect(files.unsavedEditors).toEqual([`browser-1:${PATH}`]);
 
-    buttonNamed(editor(), "Save").click();
+    // The save answers "two lines" back, because the buffer is what the file now holds, and the
+    // stamp is asked for again so the next save is checked against what is really there.
+    readText.mockResolvedValue(answer("two lines"));
+    saveButton().click();
     await settle();
+
     expect(files.unsavedEditors).toEqual([]);
   });
 
