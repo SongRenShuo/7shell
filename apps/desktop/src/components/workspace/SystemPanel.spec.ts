@@ -26,9 +26,11 @@ vi.mock("@/lib/backend/tauri", () => ({
 
 import SystemPanel from "@/components/workspace/SystemPanel.vue";
 import { i18n } from "@/i18n";
-import { systemOverview, systemServiceAction } from "@/lib/backend/tauri";
+import { ShellError } from "@/lib/backend/errors";
+import { systemJournal, systemOverview, systemServiceAction } from "@/lib/backend/tauri";
 
 const overviewMock = vi.mocked(systemOverview);
+const journalMock = vi.mocked(systemJournal);
 const actionMock = vi.mocked(systemServiceAction);
 
 let app: App | undefined;
@@ -59,6 +61,8 @@ beforeEach(() => {
   overviewMock.mockResolvedValue(fixture("active", "enabled") as unknown as Awaited<ReturnType<typeof systemOverview>>);
   actionMock.mockReset();
   actionMock.mockResolvedValue(undefined);
+  journalMock.mockReset();
+  journalMock.mockResolvedValue({ available: true, lines: [] });
 });
 
 afterEach(() => {
@@ -492,5 +496,170 @@ describe("the services search and filters", () => {
     await type("nginx");
 
     expect(overviewMock.mock.calls.length, "the overview already carried every unit").toBe(reads);
+  });
+});
+
+/**
+ * The journal's filters: the two the host applies and the one this side does.
+ *
+ * The distinction is the whole point of the section, so it is asserted as a distinction: a unit and
+ * a level travel with the read (the host can filter, and a narrowed tail is worth more than a wide
+ * one), while a keyword never does — it filters the lines already held, because a command per
+ * keystroke on somebody's server is the thing this panel does not do.
+ */
+describe("the journal filters", () => {
+  function journalTab(): HTMLButtonElement {
+    const found = [...document.querySelectorAll<HTMLButtonElement>("[data-workbench-system-tabs] button")].find(
+      (button) => button.textContent?.trim() === "Journal",
+    );
+    if (!found) {
+      throw new Error("no journal tab is drawn");
+    }
+    return found;
+  }
+
+  function unitField(): HTMLInputElement {
+    const found = document.querySelector<HTMLInputElement>("[data-workbench-system-journal-unit]");
+    if (!found) {
+      throw new Error("the journal unit field was not drawn");
+    }
+    return found;
+  }
+
+  function levelField(): HTMLSelectElement {
+    const found = document.querySelector<HTMLSelectElement>("[data-workbench-system-journal-priority]");
+    if (!found) {
+      throw new Error("the journal level field was not drawn");
+    }
+    return found;
+  }
+
+  function applyButton(): HTMLButtonElement {
+    const found = document.querySelector<HTMLButtonElement>("[data-workbench-system-journal-apply]");
+    if (!found) {
+      throw new Error("the journal apply button was not drawn");
+    }
+    return found;
+  }
+
+  function keywordField(): HTMLInputElement {
+    const found = document.querySelector<HTMLInputElement>("[data-workbench-system-journal-search]");
+    if (!found) {
+      throw new Error("the journal search field was not drawn");
+    }
+    return found;
+  }
+
+  function drawnLines(): string[] {
+    return [...document.querySelectorAll<HTMLElement>("[data-workbench-system-journal-line]")].map(
+      (line) => line.textContent ?? "",
+    );
+  }
+
+  const TAIL = {
+    available: true,
+    lines: [
+      { at: "2026-11-18T03:16:46+0800", unit: "systemd[1]", message: "Starting Daily apt upgrade" },
+      { at: "2026-11-18T03:16:47+0800", unit: "sshd[1787]", message: "Accepted publickey for alice" },
+      { at: "2026-11-18T03:16:48+0800", unit: "kernel", message: "UFW BLOCK IN=eth0 SRC=1.2.3.4" },
+    ],
+  };
+
+  /** Opens the journal with the given tail in hand, reading what the panel sent for. */
+  async function openJournal(tail: unknown = TAIL): Promise<void> {
+    journalMock.mockResolvedValue(tail as Awaited<ReturnType<typeof systemJournal>>);
+    await mount();
+    await nextTick();
+    journalTab().click();
+    await nextTick();
+    await vi.waitFor(() => expect(journalMock).toHaveBeenCalled());
+  }
+
+  it("asks for the whole journal first: no unit, no level", async () => {
+    await openJournal();
+
+    expect(journalMock).toHaveBeenCalledWith("w1", 200, undefined, undefined);
+    expect(drawnLines()).toHaveLength(3);
+  });
+
+  it("carries the unit and the level with the read, so the host is what narrows them", async () => {
+    await openJournal();
+    journalMock.mockClear();
+
+    unitField().value = "sshd.service";
+    unitField().dispatchEvent(new Event("input", { bubbles: true }));
+    levelField().value = "err";
+    levelField().dispatchEvent(new Event("change", { bubbles: true }));
+    await nextTick();
+
+    expect(journalMock, "a change of a closed set is one read, not a read per keystroke").toHaveBeenCalledTimes(1);
+    expect(journalMock).toHaveBeenCalledWith("w1", 200, "sshd.service", "err");
+  });
+
+  it("does not narrow on typing alone: the unit field waits for the apply", async () => {
+    await openJournal();
+    journalMock.mockClear();
+
+    unitField().value = "sshd.service";
+    unitField().dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(journalMock, "a half-typed unit name is not a filter").not.toHaveBeenCalled();
+
+    applyButton().click();
+    await nextTick();
+    expect(journalMock).toHaveBeenCalledWith("w1", 200, "sshd.service", undefined);
+  });
+
+  it("filters the messages this side, and issues no read for a keystroke", async () => {
+    await openJournal();
+    journalMock.mockClear();
+
+    const field = keywordField();
+    field.value = "publickey";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(journalMock, "the keyword filters what is already held").not.toHaveBeenCalled();
+    expect(drawnLines()).toHaveLength(1);
+    expect(drawnLines()[0]).toContain("Accepted publickey for alice");
+  });
+
+  it("says when the keyword matched none of the lines, rather than that the journal is empty", async () => {
+    await openJournal();
+
+    const field = keywordField();
+    field.value = "nothing-says-this";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    await nextTick();
+
+    expect(drawnLines()).toHaveLength(0);
+    const body = document.querySelector("[data-workbench-system-journal-filters]")?.parentElement?.textContent ?? "";
+    expect(body).toContain("None of the lines this read returned match the search.");
+  });
+
+  it("draws a refused unit name where every other read failure is drawn", async () => {
+    journalMock.mockRejectedValue(
+      new ShellError({
+        version: 1,
+        code: "APP-UNSUPPORTED",
+        messageKey: "errors.app.unsupported",
+        messageParams: { what: "that is not a unit name" },
+        origin: { subsystem: "app" },
+        outcome: "notSent",
+      }),
+    );
+    await mount();
+    await nextTick();
+    journalTab().click();
+    await nextTick();
+
+    // The refusal is a read failure like any other: the banner carries the sentence the envelope
+    // resolved to, in the panel's own place for one — not a toast, and not a silently wider read.
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-workbench-system]")?.textContent).toContain("that is not a unit name"),
+    );
+    expect(drawnLines(), "a refused read draws no lines").toHaveLength(0);
   });
 });

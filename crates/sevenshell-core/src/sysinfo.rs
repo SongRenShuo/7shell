@@ -11,9 +11,13 @@
 //! (`docs/security-model.md`, "Commands nobody typed are a constant, not a string"):
 //!
 //! 1. **Every command is a constant.** There is no value from a caller, a settings file or a
-//!    response anywhere in the command text. The one exception is the journal's line count, and it
-//!    arrives as an integer that is clamped and then formatted with `{lines}` — so what reaches the
-//!    shell is still a number this file produced, not text somebody sent.
+//!    response anywhere in the command text. The exceptions are the journal read's three narrowings,
+//!    and each one is judged before it is formatted in: the line count arrives as an integer that is
+//!    clamped and then formatted with `{lines}`; the unit name has to pass the same whitelist a
+//!    service verb's target passes ([`is_unit_name`] — letters, digits and the `@ . : _ -` a real
+//!    unit uses); and the level is one of four constants ([`JOURNAL_PRIORITIES`]) whose tool spelling
+//!    this file formats in. So what reaches the shell is a number, a name and a word this file
+//!    produced, never text somebody sent.
 //! 2. **The commands are read-only.** No redirection that writes, nothing that starts, stops or
 //!    changes a unit. The panel can be left open on a production host without the panel being the
 //!    reason anything happened.
@@ -142,6 +146,31 @@ pub(crate) const JOURNAL_COMMAND: &str = "journalctl --no-pager -o short-iso";
 const JOURNAL_LINES_MIN: usize = 20;
 const JOURNAL_LINES_MAX: usize = 500;
 
+/// The journal levels a read can be narrowed to, and what `journalctl -p` calls each of them.
+///
+/// A closed set rather than a pass-through: `-p` takes a severity name, and a name assembled from
+/// whatever a caller sent is exactly the value-from-outside this module does not have. The second
+/// column is the tool's own spelling — `warn` is what a person types and `warning` is what
+/// `journalctl` answers to — so the mapping lives here once rather than in the caller.
+///
+/// `-p` selects that level *and everything worse*, which is the reading the panel's filter means:
+/// "show me the errors" includes the failures that stopped the machine.
+const JOURNAL_PRIORITIES: [(&str, &str); 4] = [
+    ("err", "err"),
+    ("warn", "warning"),
+    ("info", "info"),
+    ("debug", "debug"),
+];
+
+/// The tool's own name for a level this build accepts, or `None` for one it does not.
+fn journal_priority(asked: &str) -> Option<&'static str> {
+    let asked = asked.trim();
+    JOURNAL_PRIORITIES
+        .iter()
+        .find(|(name, _)| *name == asked)
+        .map(|(_, tool)| *tool)
+}
+
 /// What one overview read runs: every section behind a marker line.
 ///
 /// Assembled from the constants rather than written out again so the panel and the journal read ask
@@ -191,13 +220,32 @@ echo '@@timezone'
     )
 }
 
-/// The journal read, with the count as a number this file produced.
+/// The journal read, with the count as a number this file produced and the narrowings proved.
 ///
 /// The count is clamped first and formatted second, so even a value that reached here from outside
 /// is digits by the time a shell sees it. That is the same rule the process detail's pid lives by:
 /// nothing a person typed is ever assembled into a command.
-fn journal_command(lines: usize) -> String {
-    format!("{JOURNAL_COMMAND} -n {lines} 2>/dev/null")
+///
+/// The two narrowings keep that rule rather than making an exception to it. A unit name is
+/// rendered without quotes because it cannot contain anything quoting would be needed for — but
+/// only after [`is_unit_name`] has said so, so the property is checked here rather than assumed
+/// here. A level is one of the constants in [`JOURNAL_PRIORITIES`] by the time its tool spelling
+/// is formatted in. A value that fails either check is refused before this function is called, so
+/// what a string this function builds can contain is only what a unit name may contain.
+///
+/// The unit filter is the tool's own `-u`, which narrows to that unit's messages and drops the
+/// kernel's. That is the question the filter asks; a caller who wants the whole record asks for no
+/// unit, and the two narrowings are independent so a unit and a level can be asked together.
+fn journal_command(lines: usize, unit: Option<&str>, priority: Option<&str>) -> String {
+    let mut command = format!("{JOURNAL_COMMAND} -n {lines}");
+    if let Some(unit) = unit.filter(|unit| is_unit_name(unit)) {
+        command.push_str(&format!(" -u {unit}"));
+    }
+    if let Some(tool) = priority.and_then(journal_priority) {
+        command.push_str(&format!(" -p {tool}"));
+    }
+    command.push_str(" 2>/dev/null");
+    command
 }
 
 /// The journal window a caller asked for, brought inside what one read may fetch.
@@ -218,14 +266,41 @@ impl Core {
         Ok(parse_overview(&outcome.stdout))
     }
 
-    /// The journal's tail, cut to what was asked for.
+    /// The journal's tail, cut to what was asked for and optionally narrowed by unit and level.
     ///
     /// Its own command rather than part of the overview because the page that shows it is opened on
     /// purpose and the page that does not should not pay for two hundred lines it will not draw.
-    pub async fn journal_tail(&self, handle: &str, lines: usize) -> Result<JournalTail, ShellError> {
+    ///
+    /// The two narrowings are judged here, before anything runs, and a value this build does not
+    /// accept is refused with the same shape as a refused service verb. The order matters: the
+    /// judgement is what makes the command text safe, so it cannot be left to the formatter below
+    /// to skip a bad value silently — a filter that quietly widened to the whole journal would be
+    /// answering a question nobody asked while looking like it honoured theirs.
+    pub async fn journal_tail(
+        &self,
+        handle: &str,
+        lines: usize,
+        unit: Option<&str>,
+        priority: Option<&str>,
+    ) -> Result<JournalTail, ShellError> {
+        let unit = match unit.map(str::trim).filter(|unit| !unit.is_empty()) {
+            Some(unit) if !is_unit_name(unit) => {
+                return Err(ShellError::app_unsupported("that is not a unit name"));
+            }
+            unit => unit,
+        };
+        let priority = match priority.map(str::trim).filter(|priority| !priority.is_empty()) {
+            Some(asked) if journal_priority(asked).is_none() => {
+                return Err(ShellError::app_unsupported("that is not a journal level"));
+            }
+            asked => asked,
+        };
+
         let lines = clamp_journal_lines(lines);
         let session = self.registry.session_of(handle).await?;
-        let outcome = session.exec(&journal_command(lines), SAMPLE_TIMEOUT).await?;
+        let outcome = session
+            .exec(&journal_command(lines, unit, priority), SAMPLE_TIMEOUT)
+            .await?;
 
         Ok(parse_journal(&outcome.stdout))
     }
@@ -1034,6 +1109,11 @@ fn text_field(value: &Value, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use sevenshell_vault::Vault;
+    use tempfile::tempdir;
+
     use super::*;
 
     /// A real `systemctl list-units --type=service --all --no-pager --no-legend --plain` answer,
@@ -1478,6 +1558,124 @@ Etc/UTC
         assert_eq!(clamp_journal_lines(20), 20);
         assert_eq!(clamp_journal_lines(200), 200);
         assert_eq!(clamp_journal_lines(usize::MAX), JOURNAL_LINES_MAX);
+    }
+
+    // -- the journal's two narrowings ------------------------------------------------------
+
+    /// The plain read is unchanged: a count, the constant's flags, and nothing else.
+    #[test]
+    fn a_journal_read_without_narrowings_is_the_count_alone() {
+        assert_eq!(
+            journal_command(200, None, None),
+            "journalctl --no-pager -o short-iso -n 200 2>/dev/null"
+        );
+    }
+
+    #[test]
+    fn a_journal_read_carries_the_unit_and_the_level_it_was_narrowed_to() {
+        assert_eq!(
+            journal_command(500, Some("sshd.service"), Some("err")),
+            "journalctl --no-pager -o short-iso -n 500 -u sshd.service -p err 2>/dev/null"
+        );
+        // The `@` instance units and the `-` in a name both survive, which is what the whitelist is
+        // for: a real unit is spelled with the same punctuation a fabricated one would need.
+        assert_eq!(
+            journal_command(20, Some("getty@tty1.service"), None),
+            "journalctl --no-pager -o short-iso -n 20 -u getty@tty1.service 2>/dev/null"
+        );
+    }
+
+    /// `warn` is what the panel calls the level and `warning` is what the tool answers to. The
+    /// mapping is this file's, so a caller never has to know the second spelling.
+    #[test]
+    fn each_accepted_level_maps_to_the_tool_s_own_word() {
+        assert_eq!(journal_priority("err"), Some("err"));
+        assert_eq!(journal_priority("warn"), Some("warning"));
+        assert_eq!(journal_priority("info"), Some("info"));
+        assert_eq!(journal_priority("debug"), Some("debug"));
+        assert_eq!(
+            journal_priority("  err  "),
+            Some("err"),
+            "surrounding space is not a level"
+        );
+    }
+
+    #[test]
+    fn a_level_outside_the_fixed_set_is_refused() {
+        // Each of these would put a caller's text straight into the command if it were passed
+        // through, and each of them is a way of asking for something this build does not offer.
+        for asked in [
+            "",
+            "emerg",
+            "error",
+            "warning",
+            "err; reboot",
+            "err && reboot",
+            "$(reboot)",
+            "err\nreboot",
+            "err 2>/dev/null; reboot",
+        ] {
+            assert_eq!(journal_priority(asked), None, "{asked:?} must not become a flag");
+        }
+    }
+
+    /// The unit filter reuses the service verb's whitelist rather than growing a second, weaker
+    /// one: everything a service action refuses is refused here too, and the formatter will not
+    /// write a name that failed it.
+    #[test]
+    fn the_journal_refuses_the_same_names_a_service_verb_does() {
+        for unit in [
+            "nginx; rm -rf /",
+            "nginx && reboot",
+            "$(reboot)",
+            "`reboot`",
+            "nginx | tee /etc/passwd",
+            "../etc/passwd",
+            "nginx\nreboot",
+            "nginx reboot",
+            "",
+        ] {
+            assert!(!is_unit_name(unit), "{unit:?} is not a unit name");
+            // Belt and braces on the formatter itself: even handed a name it should refuse, the
+            // command carries no `-u` at all rather than the rejected text.
+            assert_eq!(
+                journal_command(20, Some(unit), None),
+                "journalctl --no-pager -o short-iso -n 20 2>/dev/null",
+                "{unit:?} must not reach the command"
+            );
+        }
+    }
+
+    /// The refusal happens in `journal_tail` itself, before the handle is resolved — which is what
+    /// the code proves: a handle that names no connection would otherwise fail as a connection
+    /// error, so an `APP-UNSUPPORTED` here can only come from the judgement.
+    #[tokio::test]
+    async fn a_journal_read_refuses_a_bad_unit_before_it_looks_for_the_connection() {
+        let directory = tempdir().expect("temp dir");
+        let vault = Arc::new(Vault::open_at(directory.path().join("vault.json")));
+        vault.create("correct horse battery staple").expect("create");
+        let (core, _events): (Arc<Core>, _) = Core::new(vault);
+
+        let error = core
+            .journal_tail("handle-that-never-existed", 200, Some("sshd; reboot"), None)
+            .await
+            .expect_err("a name that could change the command is refused");
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::AppUnsupported);
+
+        let error = core
+            .journal_tail("handle-that-never-existed", 200, None, Some("err; reboot"))
+            .await
+            .expect_err("a level outside the fixed set is refused");
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::AppUnsupported);
+    }
+
+    /// An empty narrowing is no narrowing: the panel sends what it has, and a field somebody
+    /// cleared must not turn into a refusal.
+    #[test]
+    fn a_blank_narrowing_is_the_whole_journal() {
+        let plain = journal_command(200, None, None);
+        assert_eq!(journal_command(200, Some(""), None), plain);
+        assert_eq!(journal_command(200, None, Some("  ")), plain);
     }
 
     // -- the boot state, cron, logins, the firewall and the mounts --------------------------

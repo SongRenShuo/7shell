@@ -399,7 +399,20 @@
         "tail": "The last {count} lines",
         "more": "Read more",
         "empty": "The journal has nothing to show.",
-        "unavailable": "This host has no readable journal — a container without systemd answers nothing here."
+        "unavailable": "This host has no readable journal — a container without systemd answers nothing here.",
+        "unitPlaceholder": "Unit, e.g. sshd.service",
+        "level": "Level",
+        "anyLevel": "Every level",
+        "apply": "Read with these filters",
+        "keyword": "Search the messages",
+        "matched": "{count} of {total} lines",
+        "noMatch": "None of the lines this read returned match the search.",
+        "levels": {
+          "err": "Errors and worse",
+          "warn": "Warnings and worse",
+          "info": "Info and worse",
+          "debug": "Everything"
+        }
       },
       "serviceActions": {
         "start": "Start",

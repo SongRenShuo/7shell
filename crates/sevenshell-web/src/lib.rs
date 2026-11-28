@@ -1092,7 +1092,16 @@ async fn dispatch(state: &WebState, cmd: &str, args: Value) -> Result<Value, She
         "system_journal" => {
             let handle: String = from_args(&args, "handle")?;
             let lines: u32 = from_args(&args, "lines")?;
-            to_value(state.core.journal_tail(&handle, lines as usize).await?)
+            // Absent and null both mean "the whole journal" here as they do through the desktop
+            // bridge, so a caller that sends no filter is the same caller on both hosts.
+            let unit: Option<String> = optional_args(&args, "unit")?;
+            let priority: Option<String> = optional_args(&args, "priority")?;
+            to_value(
+                state
+                    .core
+                    .journal_tail(&handle, lines as usize, unit.as_deref(), priority.as_deref())
+                    .await?,
+            )
         }
         "monitor_sample" => {
             let handle: String = from_args(&args, "handle")?;

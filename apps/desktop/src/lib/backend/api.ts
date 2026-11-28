@@ -1227,8 +1227,13 @@ export const backend = {
   system: {
     overview: (handle: string): Promise<SystemOverview> =>
       forward("system_overview", () => desktop.systemOverview(handle)),
-    journal: (handle: string, lines: number): Promise<JournalTail> =>
-      forward("system_journal", () => desktop.systemJournal(handle, lines)),
+    /**
+     * The journal's tail, narrowed by a unit and/or a level when the panel has chosen one. Both are
+     * judged on the far side — a name outside the whitelist or a level outside the fixed set is
+     * refused rather than widening the read — so a value from a field is never assumed safe here.
+     */
+    journal: (handle: string, lines: number, unit?: string, priority?: string): Promise<JournalTail> =>
+      forward("system_journal", () => desktop.systemJournal(handle, lines, unit, priority)),
     /** One service verb, with the acknowledgement a person's answer to the gate becomes. */
     serviceAction: (
       sessionId: string,
