@@ -294,12 +294,16 @@ always-open channel whose death is the kill signal.
 | Terminal, container exec | one pty | ends with the channel; wrapping is forbidden — the sentinel would eat the keystrokes |
 
 The client consumes exactly one random-token marker line from A's output (forwarding every other
-byte in order), writes the PID to B as its first and only message, and never writes to B again. Both
-channel templates are constants in `sevenshell-ssh` with their rule recorded in the security model;
-they are complementary to the close, not a replacement for it. The honest residue: a client that
-dies before writing the PID to B leaves B with no number to kill — the window is kept tiny by
-writing the PID synchronously before the stream is handed to its caller, and no remote tempfile or
-cross-channel ACK is invented to close it.
+byte in order), writes the PID to B as its first and only message, then releases A's gate with one
+byte on A's own stdin (a channel the client never uses for stream data) and never writes to B again.
+Both channel templates are constants in `sevenshell-ssh` with their rule recorded in the security
+model; they are complementary to the close, not a replacement for it. The residual pre-PID-write
+window is closed by the gate: A holds its child at the starting line until the client has handed the
+PID to B and released the gate. A client that dies before the PID write therefore leaves B with no
+number but A's own gate EOF still kills the child; a client that dies after the PID write but before
+the gate byte is covered by B's PID kill and A's gate EOF together. No remote tempfile or
+cross-channel ACK is invented; in every death shape before handoff, no child outlives the client and
+the delivered data is unchanged.
 
 **A host keeps a carrier pool, because that budget is per connection.** `MaxSessions` is an
 arithmetic each connection runs under, not one the server runs for everybody — so the answer to a

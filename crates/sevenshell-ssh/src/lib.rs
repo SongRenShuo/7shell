@@ -30,6 +30,8 @@ mod route;
 pub mod scp;
 pub mod scp_listing;
 mod socks5;
+#[cfg(feature = "test-window-hook")]
+pub mod test_hooks;
 pub mod watchdog;
 
 use std::time::Duration;

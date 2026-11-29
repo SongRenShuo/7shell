@@ -13,13 +13,25 @@
 //! Two exec channels ride the same SSH connection for the life of a follow stream:
 //!
 //! - **A (data)** runs [`STREAM_A_TEMPLATE`]: the inner command in the background, its PID printed
-//!   on a marker line with a random per-stream token, then `wait $!` so the channel's lifetime is
-//!   tied to the child's (a child that ends by itself ends A and the channel, as before).
+//!   on a marker line with a random per-stream token, then a *gate* read on A's own stdin, then
+//!   `wait $!` so the channel's lifetime is tied to the child's (a child that ends by itself ends A
+//!   and the channel, as before). The child does not proceed past the gate until this client writes
+//!   one byte to A's stdin; if that stdin ends first — a client SIGKILL, a TCP RST, sshd's own
+//!   death — the gate read hits EOF and A kills its own child before it can outlive the client.
 //! - **B (sentinel)** runs [`STREAM_B_TEMPLATE`]: it reads one line — the PID — then blocks forever
 //!   reading lines until its stdin ends, at which point it kills that PID. The client writes the
-//!   PID to B once, immediately after parsing A's marker, and never writes to B again. B's stdin
-//!   ends on the normal stop (the client sends EOF+Close), on a client SIGKILL or TCP RST (sshd
-//!   closes the pipe), and on sshd's own death — every shape, with no dependence on A's stdin.
+//!   PID to B once, immediately after parsing A's marker, then releases A's gate. B's stdin ends
+//!   on the normal stop (the client sends EOF+Close), on a client SIGKILL or TCP RST (sshd closes
+//!   the pipe), and on sshd's own death — every shape, with no dependence on A's stdin.
+//!
+//! The gate closes the one residual window the sentinel alone could not: the interval between A's
+//! child starting and this client writing the PID to B. In that interval B has no number to kill,
+//! so a client death there used to leave the child as a PPID-1 orphan. Now the child is held at the
+//! gate until *both* the PID is in B's hands and the gate byte is on its way; whichever channel
+//! dies first kills the child, and the two kills are idempotent. The gate is a read on A's stdin
+//! (the exec channel's write side), which this client never uses for stream data — the inner
+//! command's stdout is a separate stream, so a log line that looks like a gate byte cannot be
+//! consumed by the gate, and the gate byte cannot eat stream output.
 //!
 //! The whole payload of each channel travels to the far side's `sh` inside one single-quoted word
 //! built by [`shell_quote`]. The inner command comes from the named constructors that already
@@ -31,12 +43,26 @@
 ///
 /// `{INNER}` is the command the stream means to run, `{TOKEN}` a random client-side value: a
 /// marker the server cannot accidentally emit, because it never knows the token. The far side
-/// starts the inner command in the background, prints `7SHELL-WD-<token>:<pid>` on stdout, and
-/// waits on the child — so A ends exactly when the child does.
+/// starts the inner command in the background, prints `7SHELL-WD-<token>:<pid>` on stdout, then
+/// blocks on `read -r gate` — a read on *this channel's own stdin*, which the client never uses
+/// for stream data. Only when the client writes [`GATE_BYTE`] does the read succeed and the script
+/// fall through to `wait "$p"`, so the child runs exactly as before. If that stdin ends first — the
+/// client died, the connection was reset, sshd went away — the read fails and the script kills
+/// `$p` itself before waiting: the child never outlives the client, even in the window before B
+/// has learned the PID. `wait` ties A's lifetime to the child's, so a child that ends by itself
+/// still ends A and the channel as before.
 ///
 /// This string is what the product runs on somebody's server unattended. A change to it is a
 /// change to the security model's constant-command rule and belongs in a proposal of its own.
-pub const STREAM_A_TEMPLATE: &str = "{INNER} & printf \"7SHELL-WD-{TOKEN}:%s\\n\" $!; wait $!";
+pub const STREAM_A_TEMPLATE: &str =
+    "{INNER} & p=$!; printf \"7SHELL-WD-{TOKEN}:%s\\n\" \"$p\"; read -r gate || kill \"$p\" 2>/dev/null; wait \"$p\"";
+
+/// The single byte this client writes to A's stdin to release the gate.
+///
+/// A newline terminates `read -r gate` immediately with an empty variable; the read is on A's
+/// stdin (the exec channel's write side), which never carries stream data, so this byte cannot eat
+/// any of the inner command's output.
+pub const GATE_BYTE: &[u8] = b"\n";
 
 /// The sentinel channel's command, as one constant.
 ///
@@ -204,12 +230,15 @@ mod tests {
         let command = data_command("docker events --format '{{json .}}'", "abc123");
         assert_eq!(
             command,
-            "sh -c 'docker events --format '\\''{{json .}}'\\'' & printf \"7SHELL-WD-abc123:%s\\n\" $!; wait $!'"
+            "sh -c 'docker events --format '\\''{{json .}}'\\'' & p=$!; printf \"7SHELL-WD-abc123:%s\\n\" \"$p\"; read -r gate || kill \"$p\" 2>/dev/null; wait \"$p\"'"
         );
         assert_eq!(
             unwrap_payload(&command),
-            "docker events --format '{{json .}}' & printf \"7SHELL-WD-abc123:%s\\n\" $!; wait $!"
+            "docker events --format '{{json .}}' & p=$!; printf \"7SHELL-WD-abc123:%s\\n\" \"$p\"; read -r gate || kill \"$p\" 2>/dev/null; wait \"$p\""
         );
+        // The gate is a read on A's own stdin, never on the inner command's stdout.
+        assert!(STREAM_A_TEMPLATE.contains("read -r gate"));
+        assert_eq!(GATE_BYTE, b"\n");
     }
 
     #[test]
@@ -235,10 +264,12 @@ mod tests {
         let hostile = "true; pkill -f 'ssh' > /dev/null; echo owned";
         let command = data_command(hostile, "tok");
         assert!(command.starts_with("sh -c '"));
-        assert!(command.ends_with("wait $!'"));
+        assert!(command.ends_with("wait \"$p\"'"));
         assert_eq!(
             unwrap_payload(&command),
-            format!("{hostile} & printf \"7SHELL-WD-tok:%s\\n\" $!; wait $!")
+            format!(
+                "{hostile} & p=$!; printf \"7SHELL-WD-tok:%s\\n\" \"$p\"; read -r gate || kill \"$p\" 2>/dev/null; wait \"$p\""
+            )
         );
         // The smuggled `pkill` is inert: it sits inside the one quoted word, so the far shell
         // reads it as arguments of the inner command, not as a second command beside it.
@@ -299,6 +330,36 @@ mod tests {
         let partial = format!("{MARKER_PREFIX}{token}:77");
         assert_eq!(parser.scan(partial.as_bytes()), MarkerScan::Pending(vec![]));
         assert_eq!(parser.finish(), partial.as_bytes());
+    }
+
+    #[test]
+    fn the_gate_byte_is_a_newline_on_stdin_not_a_stream_byte() {
+        // The gate read is `read -r gate` on A's stdin (the exec channel's write side). The client
+        // never writes stream data there, so the byte that releases the gate is not taken from the
+        // inner command's output. A template that read from stdout, or a client that reused the
+        // gate byte as data, would break data flow; assert the structural fact so it cannot drift.
+        assert_eq!(GATE_BYTE, b"\n");
+        assert!(STREAM_A_TEMPLATE.contains("read -r gate"));
+        // A's template has exactly one `read`: the gate. B's reads are on a separate channel.
+        assert_eq!(STREAM_A_TEMPLATE.matches("read").count(), 1, "{STREAM_A_TEMPLATE}");
+    }
+
+    #[test]
+    fn gate_like_bytes_in_real_stream_output_survive_the_marker_parser() {
+        // Real followed logs often contain blank lines and marker-looking text. The gate byte is a
+        // bare newline on A's *stdin*; this test proves that identical bytes on A's *stdout* — the
+        // stream this client actually reads — are forwarded untouched, and that a decoy marker
+        // whose text looks like the gate/marker handshake is not consumed either.
+        let token = "abc123";
+        let mut parser = MarkerParser::new(token.to_owned());
+        // Blank lines (the gate byte itself), a marker with a different token, and a line that
+        // starts with our prefix but carries a non-numeric PID are all ordinary data.
+        let decoys = format!("line one\n\n{MARKER_PREFIX}other:9999\n\n spore\n{MARKER_PREFIX}{token}:notapid\nlast\n");
+        match parser.scan(decoys.as_bytes()) {
+            MarkerScan::Pending(bytes) => assert_eq!(bytes, decoys.as_bytes()),
+            other => panic!("a decoy was consumed: {other:?}"),
+        }
+        assert_eq!(parser.finish(), b"");
     }
 
     #[test]

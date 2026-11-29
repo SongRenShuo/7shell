@@ -18,7 +18,7 @@ use russh::client::{self, Config, DisconnectReason, Handle, KeyboardInteractiveA
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Preferred, SshId, kex};
 use sevenshell_error::{ErrorCode, ShellError};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::Purpose;
 use crate::budget::{ChannelHolder, ChannelLedger, HeldChannel, HeldChannels, HeldPair, YieldHook};
@@ -496,12 +496,39 @@ impl SshSession {
             }
         };
 
+        // TEST-ONLY delay at the residual-window seam. Compiled only when the `test-window-hook`
+        // Cargo feature is enabled (never in a shipped build), and a no-op unless a test armed it.
+        #[cfg(feature = "test-window-hook")]
+        crate::test_hooks::delay_before_pid_write().await;
+
         // B's one data message, written now and never again.
         if let Err(error) = sentinel_channel
             .data_bytes(watchdog::sentinel_handoff(pid).into_bytes())
             .await
         {
             let error = self.channel_failure("the sentinel could not be given the process id", &error);
+            data_stream.close().await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(sentinel_held);
+            return Err(error);
+        }
+
+        // TEST-ONLY delay at the gate-write seam: off by default, behind a feature never enabled
+        // in a shipped build. Lets the window lab kill the client after the PID write but before
+        // A's gate is released.
+        #[cfg(feature = "test-window-hook")]
+        crate::test_hooks::delay_before_gate_write().await;
+
+        // Release A's gate now that B holds the PID. This is A's first and only data message: the
+        // exec channel's write side is never used for stream data, so the byte cannot eat output.
+        // If it fails the connection is already gone; end A and B so neither outlives the client.
+        if let Err(error) = data_stream
+            .writer
+            .write_all(watchdog::GATE_BYTE)
+            .await
+            .map_err(russh::Error::from)
+        {
+            let error = self.channel_failure("the stream command's gate could not be released", &error);
             data_stream.close().await;
             close_channel_quietly(&mut sentinel_channel).await;
             drop(sentinel_held);

@@ -361,6 +361,25 @@ impl Lab {
             }
         }
     }
+
+    /// Whether the one data process is still alive. Used by the window tests, which must prove the
+    /// child did *not* outlive the client rather than wait for a process that should already be dead.
+    /// Peeks without draining: the registry keeps both channels' pipes alive while the test judges.
+    fn data_is_alive(&self) -> bool {
+        let processes = self.processes.lock().expect("not poisoned");
+        processes
+            .values()
+            .filter(|process| !process.is_sentinel)
+            .any(|process| {
+                let mut child = process.child.lock().expect("not poisoned");
+                child.try_wait().ok().flatten().is_none()
+            })
+    }
+
+    /// Whether the sentinel has been handed a PID at all.
+    fn sentinel_got_pid(&self) -> bool {
+        !self.counts.sentinel_writes.lock().expect("not poisoned").is_empty()
+    }
 }
 
 fn a_provider(session: Arc<SshSession>) -> Provider {
@@ -467,6 +486,161 @@ async fn a_client_that_vanishes_whole_still_leaves_no_process_behind() {
         lab.process_ends(data).await,
         "the client is gone and B's pipe is closed: the far-side process must not outlive it"
     );
+}
+
+/// The residual pre-PID-write window. The opener is parked by the test-only hook after A printed
+/// its marker (so the child has started) but *before* the PID was handed to B. The client dies
+/// there. B has no number to kill, so only A's gate can end the child: its stdin EOF must fire the
+/// `kill "$p"` in A's template. The child must not survive, and both budget slots must be freed.
+#[tokio::test]
+async fn a_client_that_dies_before_the_pid_write_leaves_no_orphan_or_slot() {
+    let follows = tempfile::tempdir().expect("a home for the stub");
+    a_stub_engine(follows.path());
+    let lab = Lab::start(Some(follows.path())).await;
+    let session = lab.carrier().await;
+
+    // Park the opener at the seam just before it writes the PID to B. The guard clears the hook
+    // even if the open panics, so a later test in the same binary never inherits the pause.
+    struct HookGuard;
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            sevenshell_ssh::test_hooks::arm_delay_before_pid_write(0);
+            sevenshell_ssh::test_hooks::arm_delay_before_gate_write(0);
+        }
+    }
+    let _guard = HookGuard;
+    sevenshell_ssh::test_hooks::arm_delay_before_pid_write(1500);
+    sevenshell_ssh::test_hooks::arm_delay_before_gate_write(0);
+
+    // Start the open in a task: it will park at the hook with A's child already gated and B
+    // listening but still holding no PID.
+    let opener_session = Arc::clone(&session);
+    let opener = tokio::spawn(async move {
+        let provider = a_provider(opener_session);
+        provider.logs("web", 50, false).await
+    });
+
+    // Both execs have started, A printed its marker, and the opener is parked. The child is alive
+    // but held at the gate; no PID has reached B.
+    lab.until(2, |counts| counts.execs.load(Ordering::Relaxed), "execs")
+        .await;
+    let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+    while !lab.data_is_alive() {
+        assert!(tokio::time::Instant::now() < deadline, "A's gated child never started");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !lab.sentinel_got_pid(),
+        "the client is parked before the PID write; B must not have a PID yet"
+    );
+
+    // The client dies inside the window: a disconnect ends the whole connection, and the server
+    // drops every channel's stdin pipe at once. The lab itself kills nothing; A's gate EOF and B's
+    // empty read are the only signals.
+    let _ = session.close().await;
+
+    // The child must die from A's gate EOF even though B never learned the PID.
+    let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+    loop {
+        if !lab.data_is_alive() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the child outlived the client in the pre-PID-write window — a PPID-1 orphan"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // The open fails (the marker reader saw the connection end), and both slots come back.
+    let _ = tokio::time::timeout(LAB_BUDGET, opener).await;
+    let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+    loop {
+        if session.channel_budget().held == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both slots must be released after the window death; still {}",
+            session.channel_budget().held
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The second half of the window: the PID is now in B's hands, but the client dies before it
+/// releases A's gate. Both channels can kill the child (B by PID, A by gate EOF); a double kill is
+/// harmless. The invariant — no orphan, no leaked slot — must hold here too.
+#[tokio::test]
+async fn a_client_that_dies_after_the_pid_write_before_the_gate_leaves_no_orphan_or_slot() {
+    let follows = tempfile::tempdir().expect("a home for the stub");
+    a_stub_engine(follows.path());
+    let lab = Lab::start(Some(follows.path())).await;
+    let session = lab.carrier().await;
+
+    struct HookGuard;
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            sevenshell_ssh::test_hooks::arm_delay_before_pid_write(0);
+            sevenshell_ssh::test_hooks::arm_delay_before_gate_write(0);
+        }
+    }
+    let _guard = HookGuard;
+    // No pause at the PID write, but a long pause just before the gate byte: the open hands the PID
+    // to B, then parks. The test kills the client in exactly the after-PID/before-gate window.
+    sevenshell_ssh::test_hooks::arm_delay_before_pid_write(0);
+    sevenshell_ssh::test_hooks::arm_delay_before_gate_write(1500);
+
+    let opener_session = Arc::clone(&session);
+    let opener = tokio::spawn(async move {
+        let provider = a_provider(opener_session);
+        provider.logs("web", 50, false).await
+    });
+
+    lab.until(2, |counts| counts.execs.load(Ordering::Relaxed), "execs")
+        .await;
+    let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+    while !lab.data_is_alive() {
+        assert!(tokio::time::Instant::now() < deadline, "A's child never started");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // Wait until B has the PID — this open has passed the PID-write seam and is on its way to the
+    // gate write. The lab's `data` callback records the handoff synchronously with the client.
+    let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+    while !lab.sentinel_got_pid() {
+        assert!(tokio::time::Instant::now() < deadline, "B was never handed the PID");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Client dies right after the PID write. A's gate may or may not have been released by now;
+    // either way the child must not survive, because B holds the PID and A's gate EOF also fires.
+    let _ = session.close().await;
+
+    let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+    loop {
+        if !lab.data_is_alive() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the child outlived the client after the PID write — a PPID-1 orphan"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let _ = tokio::time::timeout(LAB_BUDGET, opener).await;
+    let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+    loop {
+        if session.channel_budget().held == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both slots must be released; still {}",
+            session.channel_budget().held
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 /// A data channel that ends on its own (a self-ending child) must close both channels and release

@@ -27,3 +27,8 @@ tokio = { workspace = true, features = ["test-util"] }
 # writes its stub engine into a temporary directory that owns its own lifetime.
 russh = { workspace = true }
 tempfile = { workspace = true }
+# The window lab arms a test-only pause inside `open_watchdogged_stream` so it can kill the client
+# deterministically between the child's start and the PID handoff. The hook lives behind a feature
+# that is off in every production build; as a dev-dependency it is enabled only for this crate's
+# tests.
+sevenshell-ssh = { workspace = true, features = ["test-window-hook"] }
