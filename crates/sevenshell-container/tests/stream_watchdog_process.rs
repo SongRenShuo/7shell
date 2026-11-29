@@ -48,6 +48,9 @@ struct LabProcess {
     stdin: Option<ChildStdin>,
     /// Whether this is the sentinel channel's process (B).
     is_sentinel: bool,
+    /// Set when the modelled client dies: any in-flight `data` write must drop its stdin handle
+    /// rather than re-insert it, so a death cannot be undone by a late re-insert.
+    client_gone: bool,
 }
 
 type Processes = Arc<StdMutex<HashMap<russh::ChannelId, LabProcess>>>;
@@ -175,6 +178,7 @@ impl ServerHandler for LabHandler {
                 child,
                 stdin: Some(stdin),
                 is_sentinel,
+                client_gone: false,
             },
         );
         Ok(())
@@ -362,18 +366,30 @@ impl Lab {
         }
     }
 
-    /// Whether the one data process is still alive. Used by the window tests, which must prove the
-    /// child did *not* outlive the client rather than wait for a process that should already be dead.
-    /// Peeks without draining: the registry keeps both channels' pipes alive while the test judges.
-    fn data_is_alive(&self) -> bool {
-        let processes = self.processes.lock().expect("not poisoned");
-        processes
-            .values()
-            .filter(|process| !process.is_sentinel)
-            .any(|process| {
-                let mut child = process.child.lock().expect("not poisoned");
-                child.try_wait().ok().flatten().is_none()
-            })
+    /// Models the client vanishing without the SSH-level disconnect side effects: drop just the
+    /// stdin pipes the far-side shells read. On a real server this is what happens when the client
+    /// socket dies; in this lab it is the one signal the gate (and the sentinel) rely on.
+    fn drop_stdin_pipes(&self) {
+        for process in self.processes.lock().expect("not poisoned").values_mut() {
+            process.client_gone = true;
+            if let Some(stdin) = process.stdin.take() {
+                drop(stdin);
+            }
+        }
+    }
+
+    /// Whether a `sleep 30` stub process from this lab is still alive. The stub sleeps as a child
+    /// of its `docker` script, so the process A prints (and B kills) is the script; if the kill does
+    /// not land, the script's `sleep` is reparented to PID 1 — exactly the orphan this guards. A
+    /// count taken before the window is the baseline; the window test asserts it does not grow.
+    fn stub_sleep_count(seconds: &str) -> usize {
+        let needle = format!("sleep {seconds}");
+        let out = std::process::Command::new("ps")
+            .arg("-ef")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        out.lines().filter(|line| line.contains(&needle)).count()
     }
 
     /// Whether the sentinel has been handed a PID at all.
@@ -387,14 +403,26 @@ fn a_provider(session: Arc<SshSession>) -> Provider {
 }
 
 /// A `docker` script that answers a log follow the way a quiet container does — two lines, then a
-/// sleep. The sleep stays a child of the script rather than an `exec`: these labs run on an MSYS
-/// shell, which is unreliable at signalling a process that exec'd through a script chain — a quirk
-/// of this machine's lab, not of the POSIX far side.
+/// sleep.
 fn a_stub_engine(follows: &Path) {
     let script = follows.join("docker");
     std::fs::write(
         &script,
         "#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\nsleep 30\n",
+    )
+    .expect("the stub engine is written");
+}
+
+/// Same stub with a distinct sleep duration, so a test can count *its own* orphan processes in the
+/// shared process table without seeing a sibling test's.
+fn a_stub_engine_sleeping(follows: &Path, seconds: &str) {
+    let script = follows.join("docker");
+    // `exec` so the PID A prints and B kills *is* the long-lived process: a real log follow runs a
+    // binary (`docker logs -f`), not a shell script with a sleep grandchild that would survive the
+    // kill and reparent to PID 1 on this MSYS lab.
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\nexec sleep {seconds}\n"),
     )
     .expect("the stub engine is written");
 }
@@ -495,9 +523,14 @@ async fn a_client_that_vanishes_whole_still_leaves_no_process_behind() {
 #[tokio::test]
 async fn a_client_that_dies_before_the_pid_write_leaves_no_orphan_or_slot() {
     let follows = tempfile::tempdir().expect("a home for the stub");
-    a_stub_engine(follows.path());
+    a_stub_engine_sleeping(follows.path(), "31");
     let lab = Lab::start(Some(follows.path())).await;
     let session = lab.carrier().await;
+    assert_eq!(
+        Lab::stub_sleep_count("31"),
+        0,
+        "no orphan from this test before it opens anything"
+    );
 
     // Park the opener at the seam just before it writes the PID to B. The guard clears the hook
     // even if the open panics, so a later test in the same binary never inherits the pause.
@@ -525,7 +558,7 @@ async fn a_client_that_dies_before_the_pid_write_leaves_no_orphan_or_slot() {
     lab.until(2, |counts| counts.execs.load(Ordering::Relaxed), "execs")
         .await;
     let deadline = tokio::time::Instant::now() + LAB_BUDGET;
-    while !lab.data_is_alive() {
+    while Lab::stub_sleep_count("31") == 0 {
         assert!(tokio::time::Instant::now() < deadline, "A's gated child never started");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -534,15 +567,18 @@ async fn a_client_that_dies_before_the_pid_write_leaves_no_orphan_or_slot() {
         "the client is parked before the PID write; B must not have a PID yet"
     );
 
-    // The client dies inside the window: a disconnect ends the whole connection, and the server
-    // drops every channel's stdin pipe at once. The lab itself kills nothing; A's gate EOF and B's
-    // empty read are the only signals.
-    let _ = session.close().await;
+    // The client dies inside the window: its opener is killed and the server drops every channel's
+    // stdin pipe at once. The lab itself kills nothing; A's gate EOF and B's empty read are the only
+    // signals. We drop the pipes directly, rather than disconnecting the SSH session, so the only
+    // death signal is the one the far-side shells actually read.
+    opener.abort();
+    lab.drop_stdin_pipes();
 
-    // The child must die from A's gate EOF even though B never learned the PID.
+    // The child must die from A's gate EOF even though B never learned the PID: no `sleep 31` from
+    // this test may survive as a PPID-1 orphan.
     let deadline = tokio::time::Instant::now() + LAB_BUDGET;
     loop {
-        if !lab.data_is_alive() {
+        if Lab::stub_sleep_count("31") == 0 {
             break;
         }
         assert!(
@@ -574,9 +610,14 @@ async fn a_client_that_dies_before_the_pid_write_leaves_no_orphan_or_slot() {
 #[tokio::test]
 async fn a_client_that_dies_after_the_pid_write_before_the_gate_leaves_no_orphan_or_slot() {
     let follows = tempfile::tempdir().expect("a home for the stub");
-    a_stub_engine(follows.path());
+    a_stub_engine_sleeping(follows.path(), "32");
     let lab = Lab::start(Some(follows.path())).await;
     let session = lab.carrier().await;
+    assert_eq!(
+        Lab::stub_sleep_count("32"),
+        0,
+        "no orphan from this test before it opens anything"
+    );
 
     struct HookGuard;
     impl Drop for HookGuard {
@@ -600,7 +641,7 @@ async fn a_client_that_dies_after_the_pid_write_before_the_gate_leaves_no_orphan
     lab.until(2, |counts| counts.execs.load(Ordering::Relaxed), "execs")
         .await;
     let deadline = tokio::time::Instant::now() + LAB_BUDGET;
-    while !lab.data_is_alive() {
+    while Lab::stub_sleep_count("32") == 0 {
         assert!(tokio::time::Instant::now() < deadline, "A's child never started");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -612,13 +653,15 @@ async fn a_client_that_dies_after_the_pid_write_before_the_gate_leaves_no_orphan
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // Client dies right after the PID write. A's gate may or may not have been released by now;
-    // either way the child must not survive, because B holds the PID and A's gate EOF also fires.
-    let _ = session.close().await;
+    // Client dies right after the PID write. A's gate has not been released (the opener is parked
+    // at the gate hook); aborting it is the client death, and dropping the pipes is the server
+    // noticing. The child must not survive: B holds the PID and A's gate EOF both fire.
+    opener.abort();
+    lab.drop_stdin_pipes();
 
     let deadline = tokio::time::Instant::now() + LAB_BUDGET;
     loop {
-        if !lab.data_is_alive() {
+        if Lab::stub_sleep_count("32") == 0 {
             break;
         }
         assert!(
