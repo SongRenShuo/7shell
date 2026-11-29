@@ -173,7 +173,7 @@ Rust 侧 `skip_serializing_if = "Vec::is_empty"` 让空数组不上线，TS 镜�
 把 `inert`/`display:none` 的面板套进一个全屏定位 div 以获得层叠顺序，那个 div 仍是透明的实心矩形：它盖住底下的全部可点区域，把每一次点击都吃掉。面板自己是 inert 的，所以控制台干净、DOM 看着也对，只有用户发现「什么都点不动」。全屏包装一律 `pointer-events-none`，需要点的子层再 `pointer-events:auto`；回归用例查的是**命中测试**（`elementFromPoint` 落在目标上）而不是「元素在不在 DOM」。证据：7shell `5fb0c12`（桌面图标全部点击无效，包装层 212×732 压住桌面）。Seen 1。
 
 **A4 复用底层「丢弃即结束」的假设前，先查它丢弃时到底发不发什么**
-russh 的 `Channel` 丢弃时**不发** SSH_MSG_CLOSE（`ChannelCloseOnDrop` 只包在 `into_stream` 的读半边里），所以「channel 变量出了作用域连接就干净」是假象：超时/截断/请求被拒这类早退分支把通道丢掉后，服务器占着 session 名额直到整条连接断开。共享连接（终端自己的那条）上的采样循环每 2s 撞一次，`MaxSessions 10` 被 10 个泄漏名额占满后，该主机一切要开通道的操作全部报「无法打开或使用 SSH 通道」，且对端 sshd 随后被高频重连撞 MaxStartups。正例：通道的产生点集中封装（`exec_capture`/`open_exec_stream`…），每个「服务端没说 Close 就结束」的分支确定性发 EOF+Close（`3dce0a6`）；反例：在调用方各自记得「用完关一下」。证据：7shell `3dce0a6`，真机 sshd 日志 `error: no more sessions`×5 + `kex_exchange_identification: Connection reset by peer`×N（103.36.220.245，2026-11-21 排障）；同型兄弟审计了 exec/pty/stream/sftp/forward 五条开通道路径。Seen 1。
+russh 的 `Channel` 丢弃时**不发** SSH_MSG_CLOSE（`ChannelCloseOnDrop` 只包在 `into_stream` 的读半边里），所以「channel 变量出了作用域连接就干净」是假象：超时/截断/请求被拒这类早退分支把通道丢掉后，服务器占着 session 名额直到整条连接断开。共享连接（终端自己的那条）上的采样循环每 2s 撞一次，`MaxSessions 10` 被 10 个泄漏名额占满后，该主机一切要开通道的操作全部报「无法打开或使用 SSH 通道」，且对端 sshd 随后被高频重连撞 MaxStartups。正例：通道的产生点集中封装（`exec_capture`/`open_exec_stream`…），每个「服务端没说 Close 就结束」的分支确定性发 EOF+Close（`3dce0a6`）；反例：在调用方各自记得「用完关一下」。证据：7shell `3dce0a6`，真机 sshd 日志 `error: no more sessions`×5 + `kex_exchange_identification: Connection reset by peer`×N（103.36.220.245，2026-11-21 排障）；同型兄弟审计了 exec/pty/stream/sftp/forward 五条开通道路径。**第二例（2026-11-29）**：`docker events` 这类长驻流同样只靠「丢掉 channel 就关远端」，宿主被杀后远端的 `docker events` 变成 PPID 1 的孤儿并活到引擎重启；真机 PID `4073534`（12:02 起）、`4112493`（13:16 起）两只，`crates/sevenshell-*/remote.rs:170` 的 break 只退循环不关流。结论强化：**长驻流必须有显式关闭路径**，不能与「一次性 exec」共用「丢弃即结束」的假设。Seen 2。
 
 **A5 车道自验的「全绿」以 CI 的完整关卡清单为准，缺一项就是一道假绿**
 工作树车道自报「oxlint/typecheck/fmt 全净」，CI 在合并提交上仍红：车道只跑了 `oxlint`（规则检查）没跑 `pnpm fmt:check`（格式关卡），四个文件带着格式偏差合入，红在合并后的第一次 CI 上。关卡清单是**合取**——少跑任何一项，其余全绿证明不了任何事；派活模板里的验收清单就是 CI 的 job 步骤逐条镜像，车道收口按清单逐项打勾，不许凭记忆自报。证据：7shell run 44880513075 `Interface failure`（`pnpm fmt:check` 4 文件不合格）对照车道报告「oxlint 0 警告」；修复 `8dcdc15`。Seen 1。
@@ -183,6 +183,9 @@ Windows junction 在 Git Bash 的 `rm -rf` 下按普通目录递归穿透：清�
 
 **A7 闭包里造的守卫活不过 `FnOnce(X) -> Future`：`async move` 之外的那个局部量在返回 Future 的瞬间就 Drop**
 axum 的 `ws.on_upgrade(|socket| …)` 收的是**返回 Future 的同步闭包**，不是 async 闭包。在闭包体里绑的 `let _guard = sessions.enter();` 是闭包体的局部量，闭包一返回（Future 还没被 poll 一次）就析构。症状是「计数恒为 0」而不是报错：凡是拿这个计数当门的地方全部走另一条分支——本仓 `should_feed_as_browser(count > 0)` 因此永不喂检测器，浏览器里每个终端都空白，而 SSH 通道、pty、SFTP 全都活着。正例：把守卫写进 `async move { let _g = …; body().await }`，守卫与 Future 同生命周期；测试用**真 socket 建连后隔一小会儿再读计数**（立刻读会撞上未 poll 的窗口），并断言计数**保持**而非仅一次非零。同型兄弟：任何 `spawn(|| { let g = …; fut() })`、`tokio::spawn` 之外的回调装配点。证据：7shell `8d5ab0af`，真机 103.36.220.245 上探针 `PROBE-WS entered, count=1` 紧随 `GUARD DROPPED`，同一时刻 `PROBE-PUMP … watching=0`，1338 字节登录横幅产生 0 字节 `terminal:data`；修复后横幅与提示符按 `terminal:data` 到达。Seen 1。
+
+**A8 根因不许靠「看起来最像」的代码阅读定案：先取线上观测，再改代码**
+同一个缺陷（浏览器终端全空）上，主控连续两次把「最像的假设」当成根因并写进台账：先认定前后端 payload 形状不符（`{data}` vs `{base64}`，实测一致），再认定会话池通道耗尽（`maxsessions 10` 确实很紧，但与本症状无因果）。真因是一行作用域——闭包体里的 RAII 守卫在 `FnOnce -> Future` 返回时就 Drop（A7）。两次误判都不是「懒得看代码」，而是**用代码阅读替代了观测**：代码里两处都能讲通，线上只有一个是真的。正例：在宿主里挂探针打印计数与字节数（`PROBE-PUMP data 1338 bytes … watching=0`）、用独立 websocket 客户端抓帧、用 `ps -ef --forest` 看远端进程树——三条观测一摆，假设立刻收敛。反例：读 `zmodem.rs` 与 `web.spec.ts` 的 payload 定义后直接宣布根因，随后花在错误方向上的时间比取一次观测更多。证据：7shell 2026-11-29 web 验收，误判记录在收口台账 §6.4.4→§6.4.5 的两次自我更正；真因与修复 `8d5ab0af`。Seen 1。
 
 ## 升级记录
 
