@@ -178,6 +178,17 @@ export interface TerminalTab {
    */
   readonly windowed?: boolean;
   /**
+   * What kind of channel this tab's handle rides, when it is not the session's own shell.
+   *
+   * A container or cluster exec channel is opened by its own command and arrives as a handle; the
+   * tab for it is an ordinary terminal from that moment on. It is not an SSH session, though — an
+   * exec channel has no channels of its own to open — and a caller that wants to run something on
+   * the session's connection, the way the host monitor samples through the handle, has to know
+   * that this tab is not the one to ask. Absent means the handle is the session's own shell, the
+   * one the ordinary open path produces.
+   */
+  readonly channel?: "exec";
+  /**
    * Where this tab's files are shown. Chosen from the tab's own strip menu, so two terminals on
    * the same host can look different; a tab that has not chosen follows the remembered default.
    */
@@ -363,6 +374,19 @@ export function sessionOf(tab: WorkspaceTab): Session | null {
  */
 export function isWindowedTab(tab: WorkspaceTab): boolean {
   return (tab.kind === "terminal" || tab.kind === "container") && tab.windowed === true;
+}
+
+/**
+ * Whether a terminal tab's handle is an exec channel opened for one command, rather than the
+ * session's own shell.
+ *
+ * `openHandle` is the only door a backend-opened handle arrives through, and it marks what it
+ * hands over; this is the reading side. The host monitor is the caller today: a sample rides the
+ * session's connection, and an exec channel has none to offer — asking it is what used to answer
+ * `APP-UNSUPPORTED` in a red banner beside a container shell.
+ */
+export function isExecChannel(tab: TerminalTab): boolean {
+  return tab.channel === "exec";
 }
 
 /** A host key the backend is waiting on before it will send anything at all. */
@@ -1593,7 +1617,11 @@ export const useTerminalsStore = defineStore("terminals", () => {
    *
    * A container or cluster exec channel is opened by its own command and arrives as a handle; the
    * tab for it is an ordinary terminal tab from that moment on, which is what lets resize, write,
-   * search and close work without a second code path.
+   * search and close work without a second code path. Every handle through this door arrives that
+   * way — opened *for* the application, never the session's own shell — so the tab is marked as
+   * one, and a caller that needs the session's connection knows to look further. The default is
+   * the point: the next kind of handle that arrives here is counted among the ones that cannot
+   * host a session command until somebody says otherwise, at the one place the difference is known.
    */
   function openHandle(session: Session, handle: string): void {
     const showing = tabs.value.find(
@@ -1612,6 +1640,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
       status: "open",
       failure: null,
       panel: null,
+      channel: "exec",
     });
   }
 

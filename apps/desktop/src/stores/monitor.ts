@@ -46,7 +46,7 @@ import {
   memoryUsed,
   share,
 } from "@/lib/monitor/rates";
-import { type TerminalTab, type WorkbenchTab, sessionOf, useTerminalsStore } from "@/stores/terminals";
+import { type TerminalTab, type WorkbenchTab, isExecChannel, sessionOf, useTerminalsStore } from "@/stores/terminals";
 import {
   type ProcessRow,
   type ProcessSortKey,
@@ -234,6 +234,16 @@ export const useMonitorStore = defineStore("monitor", () => {
       return null;
     }
 
+    // A tab whose handle is a container or cluster exec channel is the one case the protocol check
+    // above cannot see: the session may be an SSH one through and through — a Linux desk's
+    // container shell carries the desk's own session — and the tab's handle still has no
+    // connection a sample can ride. The backend refuses such a handle outright, and the panel used
+    // to wear that refusal as a red banner. The honest answer is the one a local shell already
+    // gets: the panel's quiet state, and no command sent at all.
+    if (active?.kind === "terminal" && isExecChannel(active)) {
+      return null;
+    }
+
     const activeWorkbench = active?.kind === "workbench" ? active : null;
     if (activeWorkbench && activeWorkbench.handle !== null && activeWorkbench.failure === null) {
       const { session } = activeWorkbench;
@@ -249,7 +259,13 @@ export const useMonitorStore = defineStore("monitor", () => {
 
     const open = terminals.tabs.find(
       (entry): entry is TerminalTab =>
-        entry.kind === "terminal" && entry.session.id === activeSession.id && entry.status === "open",
+        entry.kind === "terminal" &&
+        // An exec channel beside the shell is not a candidate either: with the container shell
+        // first in the strip, this lookup used to answer its handle for the whole session, and a
+        // sample asked of the session's own tab would have ridden the one channel that refuses.
+        !isExecChannel(entry) &&
+        entry.session.id === activeSession.id &&
+        entry.status === "open",
     );
     const handle = open?.handle;
     if (!open || handle === null || handle === undefined) {
