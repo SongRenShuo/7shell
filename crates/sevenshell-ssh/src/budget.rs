@@ -59,6 +59,13 @@ pub enum ChannelHolder {
     Pty,
     /// One command: a capture, a transfer, a subsystem, a compose watch.
     Exec,
+    /// The sentinel channel of a watchdogged follow — the second, always-open channel whose
+    /// stdin ends on every death shape and whose only job is to kill the data channel's child.
+    ///
+    /// It rides the same connection as its data channel and is charged a slot of its own: the
+    /// host's `MaxSessions` counts channels, not features. Naming it separately lets a refusal
+    /// say that sentinel channels are part of what fills the connection.
+    Sentinel,
 }
 
 impl ChannelHolder {
@@ -69,6 +76,7 @@ impl ChannelHolder {
             Self::Logs => "logs",
             Self::Pty => "pty",
             Self::Exec => "exec",
+            Self::Sentinel => "sentinel",
         }
     }
 }
@@ -98,6 +106,18 @@ struct Slot {
     ledger: Arc<ChannelLedgerInner>,
 }
 
+/// Builds a slot that already has its count taken. Used by the acquire paths, which hold the
+/// count lock while they decide there is room.
+fn new_slot(holder: ChannelHolder, ledger: Arc<ChannelLedgerInner>) -> HeldChannel {
+    HeldChannel {
+        slot: Arc::new(Slot {
+            holder,
+            released: AtomicBool::new(false),
+            ledger,
+        }),
+    }
+}
+
 impl HeldChannel {
     /// Gives the slot back at once. A later drop finds it already given and does nothing.
     pub fn release(&self) {
@@ -114,6 +134,31 @@ impl Drop for HeldChannel {
             return;
         }
         self.slot.ledger.release_slot(self.slot.holder);
+    }
+}
+
+/// The pair of slots a watchdogged stream holds: one for its data channel, one for its sentinel.
+///
+/// The two are acquired atomically and released atomically: there is no state in which only one
+/// slot is held by a stream that did not get both. The data half is named by the feature that
+/// opened the stream (`Events` or `Logs`, and `Exec` for a tail); the sentinel half is always
+/// `Sentinel`. Holding them in one value is what makes the `Events` yield path yield the *pair*,
+/// never a half-open stream — Gate 3 of the feasibility spike showed a host with `maxsessions 10`
+/// starves once four watchdogged follows reach ten channels, so a partial acquisition would leak a
+/// slot on every refusal.
+#[derive(Debug)]
+pub struct HeldPair {
+    /// The data channel's slot, under the feature that opened the stream.
+    pub data: HeldChannel,
+    /// The sentinel channel's slot, under `Sentinel`.
+    pub sentinel: HeldChannel,
+}
+
+impl HeldPair {
+    /// Gives both slots back at once. Either half's drop after this is a no-op.
+    pub fn release(&self) {
+        self.data.release();
+        self.sentinel.release();
     }
 }
 
@@ -243,18 +288,71 @@ impl ChannelLedger {
     /// path runs first when it can — see [`Self::acquire_with_yield`].
     pub fn try_acquire(&self, holder: ChannelHolder) -> Option<HeldChannel> {
         let mut held = self.inner.held.lock().expect("the ledger is never poisoned");
-        let total: usize = held.values().sum();
-        if total >= self.inner.limit {
+        if held.values().sum::<usize>() >= self.inner.limit {
             return None;
         }
         *held.entry(holder).or_insert(0) += 1;
-        Some(HeldChannel {
-            slot: Arc::new(Slot {
-                holder,
-                released: AtomicBool::new(false),
-                ledger: Arc::clone(&self.inner),
-            }),
+        Some(new_slot(holder, Arc::clone(&self.inner)))
+    }
+
+    /// Takes both slots a watchdogged stream needs, under one lock, or neither.
+    ///
+    /// This is the atomic acquire Gate 3 makes mandatory: a refusal here leaves zero slots held,
+    /// so a stream that did not get its pair cannot strand one channel open on the server. The
+    /// data slot is charged to `holder` (the feature), the sentinel slot to `Sentinel`.
+    pub fn try_acquire_pair(&self, holder: ChannelHolder) -> Option<HeldPair> {
+        let mut held = self.inner.held.lock().expect("the ledger is never poisoned");
+        if held.values().sum::<usize>() + 2 > self.inner.limit {
+            return None;
+        }
+        *held.entry(holder).or_insert(0) += 1;
+        *held.entry(ChannelHolder::Sentinel).or_insert(0) += 1;
+        let inner = Arc::clone(&self.inner);
+        Some(HeldPair {
+            data: new_slot(holder, Arc::clone(&inner)),
+            sentinel: new_slot(ChannelHolder::Sentinel, inner),
         })
+    }
+
+    /// Takes a pair, yielding the events stream (with its sentinel) first when the ceiling is
+    /// reached — the same order as [`Self::acquire`], but the yield spends both halves.
+    pub async fn acquire_pair(
+        &self,
+        holder: ChannelHolder,
+        host: &str,
+        port: u16,
+        what: &str,
+    ) -> Result<HeldPair, ShellError> {
+        if let Some(pair) = self.try_acquire_pair(holder) {
+            return Ok(pair);
+        }
+
+        let hook = self
+            .inner
+            .yield_hook
+            .lock()
+            .expect("the ledger is never poisoned")
+            .clone();
+        if holder != ChannelHolder::Events
+            && self.inner.count(ChannelHolder::Events) > 0
+            && let Some(hook) = hook
+        {
+            hook().await;
+            // The stop travels; both slots come back when the task holding the pair drops it.
+            let _released = tokio::time::timeout(YIELD_RELEASE_CEILING, async {
+                while self.inner.count(ChannelHolder::Events) > 0 {
+                    tokio::time::sleep(YIELD_RELEASE_POLL).await;
+                }
+            })
+            .await;
+
+            if let Some(pair) = self.try_acquire_pair(holder) {
+                return Ok(pair);
+            }
+            return Err(self.refusal(host, port, what, Some(ChannelHolder::Events)));
+        }
+
+        Err(self.refusal(host, port, what, None))
     }
 
     /// Takes one slot for `holder`, yielding the events stream first when the ceiling is reached.
@@ -353,6 +451,7 @@ impl ChannelLedger {
 mod tests {
     use super::*;
     use sevenshell_error::ErrorCode;
+    use std::sync::Mutex as StdMutex;
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -361,6 +460,39 @@ mod tests {
         assert_eq!(ChannelHolder::Logs.as_str(), "logs");
         assert_eq!(ChannelHolder::Pty.as_str(), "pty");
         assert_eq!(ChannelHolder::Exec.as_str(), "exec");
+        assert_eq!(ChannelHolder::Sentinel.as_str(), "sentinel");
+    }
+
+    /// Gate 3: the pair is acquired or not at all, and a refusal leaves zero slots held.
+    #[test]
+    fn a_pair_is_taken_and_released_atomically() {
+        let ledger = ChannelLedger::new(4);
+        let pair = ledger.try_acquire_pair(ChannelHolder::Logs).expect("the first pair");
+        assert_eq!(ledger.held(), 2, "a pair costs two slots");
+        assert_eq!(ledger.holdings().get(&ChannelHolder::Logs), Some(&1));
+        assert_eq!(ledger.holdings().get(&ChannelHolder::Sentinel), Some(&1));
+        drop(pair);
+        assert_eq!(ledger.held(), 0);
+        assert!(ledger.holdings().is_empty(), "both rows vanish together");
+    }
+
+    /// With only one free slot, a watchdogged open cannot get its pair: no slot is held.
+    #[test]
+    fn a_pair_that_cannot_fit_holds_no_half_open_slot() {
+        let ledger = ChannelLedger::new(3);
+        let _taken = ledger.try_acquire(ChannelHolder::Pty).expect("one slot taken");
+        assert_eq!(ledger.free(), 2);
+        // Two free slots: the pair just fits.
+        let pair = ledger.try_acquire_pair(ChannelHolder::Events).expect("the pair fits");
+        assert_eq!(ledger.held(), 3);
+        drop(pair);
+        assert_eq!(ledger.held(), 1, "both slots of the pair came back");
+
+        // One free slot now: the pair must be refused whole, leaving the taken slot alone.
+        let _another = ledger.try_acquire(ChannelHolder::Exec).expect("fill to two");
+        assert!(ledger.try_acquire_pair(ChannelHolder::Logs).is_none());
+        assert_eq!(ledger.held(), 2, "a refused pair left no half-open slot behind");
+        assert_eq!(ledger.holdings().get(&ChannelHolder::Sentinel), None);
     }
 
     #[test]
@@ -474,6 +606,37 @@ mod tests {
             "the refusal says the events stream was yielded: {:?}",
             error.diagnostics()
         );
+    }
+
+    #[tokio::test]
+    async fn a_pair_open_yields_the_events_pair_and_takes_the_freed_slots() {
+        // The events stream is watchdogged: it holds an Events slot and a Sentinel slot. A second
+        // pair open that crosses the ceiling must yield the *whole* pair, never leave a lone
+        // sentinel channel standing with no data channel to go with it.
+        let ledger = ChannelLedger::new(4);
+        let events_pair = ledger.try_acquire_pair(ChannelHolder::Events).expect("events pair");
+        let _log = ledger.try_acquire(ChannelHolder::Logs).expect("one log slot");
+        assert_eq!(ledger.held(), 3);
+
+        // The hook is Fn, so the pair it releases on yield lives in a Mutex it can take once.
+        let events_pair = Arc::new(StdMutex::new(Some(events_pair)));
+        ledger.set_yield_hook(Some(Arc::new(move || {
+            // The owner stops the events stream; its pair drops, releasing both slots. The pair
+            // is consumed here, which is exactly what yielding the whole pair means.
+            events_pair.lock().expect("not poisoned").take();
+            Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>
+        })));
+
+        let pair = ledger
+            .acquire_pair(ChannelHolder::Logs, "host.example", 22, "a watchdogged log")
+            .await
+            .expect("the yield made room for both slots");
+        assert_eq!(ledger.held(), 3, "two log slots plus the one lingering log slot");
+        assert_eq!(ledger.holdings().get(&ChannelHolder::Events), None);
+        assert_eq!(ledger.holdings().get(&ChannelHolder::Sentinel), Some(&1));
+        drop(pair);
+        assert_eq!(ledger.held(), 1);
+        ledger.set_yield_hook(None);
     }
 
     #[tokio::test]

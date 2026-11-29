@@ -21,13 +21,14 @@ use sevenshell_error::{ErrorCode, ShellError};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::Purpose;
-use crate::budget::{ChannelHolder, ChannelLedger, HeldChannel, HeldChannels, YieldHook};
+use crate::budget::{ChannelHolder, ChannelLedger, HeldChannel, HeldChannels, HeldPair, YieldHook};
 use crate::pool::PoolInner;
 use crate::route::{BoxedStream, Route, TunnelStream};
 use sevenshell_types::PRODUCT_NAME;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -40,6 +41,11 @@ use crate::{ChannelEvent, Credential, OpenRequest, Target, TerminalSize};
 /// The socket is already gone by then; the grace period is about letting the caller see the
 /// terminal's final bytes, not about the connection.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// How long stream opening waits for A's marker line before it gives up and closes both channels.
+/// The marker is printed as soon as the child starts, so this only fires on a server that did not
+/// run the command as asked.
+const MARKER_WAIT: Duration = Duration::from_secs(10);
 
 /// The longest a server's own words are kept in a `Closed` reason. An error is not a place for
 /// a data dump.
@@ -157,6 +163,15 @@ impl SshSession {
     /// count and the server's view stay one decision apart.
     pub(crate) async fn acquire_channel(&self, holder: ChannelHolder, what: &str) -> Result<HeldChannel, ShellError> {
         self.ledger.acquire(holder, &self.host, self.port, what).await
+    }
+
+    /// Takes both budget slots a watchdogged stream needs, or refuses with the budget envelope.
+    pub(crate) async fn acquire_channel_pair(
+        &self,
+        holder: ChannelHolder,
+        what: &str,
+    ) -> Result<HeldPair, ShellError> {
+        self.ledger.acquire_pair(holder, &self.host, self.port, what).await
     }
 
     /// Verifies the host key, authenticates, and opens a shell channel with a pty.
@@ -377,6 +392,124 @@ impl SshSession {
         Ok(Box::new(GuardedStream::new(channel, held, early)))
     }
 
+    /// Opens a long-lived follow stream with a dual-channel watchdog.
+    ///
+    /// Two exec channels on this connection: A runs the inner command under
+    /// [`watchdog::data_command`] and prints a random-token marker carrying the child PID; B runs
+    /// [`watchdog::sentinel_command`] and lives for the stream's whole life. This method parses
+    /// A's marker (forwarding every other byte) and writes the PID to B *synchronously before*
+    /// handing the stream to the caller — the handoff window in which the client could die before
+    /// B learns the PID is kept as small as the wire allows. From then on B is never written to
+    /// again; its end — a graceful EOF+Close, a client SIGKILL, a TCP RST, or sshd's own death — is
+    /// what kills the child by PID.
+    ///
+    /// Both channels share one atomic pair of budget slots and both get the same EOF+Close
+    /// discipline on every stop path, via [`WatchdoggedStream::close`].
+    pub async fn open_watchdogged_stream(
+        &self,
+        inner: &str,
+        holder: ChannelHolder,
+    ) -> Result<BoxedStream, ShellError> {
+        use crate::watchdog;
+
+        let token = watchdog::random_token();
+        let data_command = watchdog::data_command(inner, &token);
+        let sentinel_command = watchdog::sentinel_command();
+
+        let WatchdoggedChannels {
+            data: mut data_channel,
+            sentinel: mut sentinel_channel,
+            pair,
+        } = self
+            .open_watchdogged_channel_pair("a watchdogged stream", holder)
+            .await?;
+
+        // Open B first and get its acknowledgement: the sentinel must be alive and listening
+        // before A's child could possibly need killing.
+        if let Err(error) = sentinel_channel.exec(true, sentinel_command.clone()).await {
+            let error = self.channel_failure("`the sentinel` could not be started", &error);
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(pair);
+            return Err(error);
+        }
+        let mut sentinel_early = Early::default();
+        if let Err(error) = await_command_reply(&mut sentinel_channel, self, "the sentinel", &mut sentinel_early).await {
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(pair);
+            return Err(error);
+        }
+
+        // Open A with the marker command. Its early output may already contain the marker.
+        if let Err(error) = data_channel.exec(true, data_command.clone()).await {
+            let error = self.channel_failure("`the stream command` could not be started", &error);
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(pair);
+            return Err(error);
+        }
+        let mut data_early = Early::default();
+        if let Err(error) = await_command_reply(&mut data_channel, self, "the stream command", &mut data_early).await {
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(pair);
+            return Err(error);
+        }
+
+        // The PID A printed travels to the waiter through a oneshot, so this method can write it
+        // to B before returning. The reader consumes exactly the marker line and forwards all
+        // other bytes in order.
+        let (pid_sender, pid_receiver) = oneshot::channel::<u32>();
+        let (mut data_stream, reader) = GuardedStream::new_with_marker(
+            data_channel,
+            pair.data.clone(),
+            data_early,
+            token.clone(),
+            pid_sender,
+        );
+
+        // The window: wait for the marker, then write the PID to B as B's first and only data
+        // message. If A's child died before printing a marker, the marker task still reports an
+        // error below and both channels are closed. The wait is bounded so a command that never
+        // prints (a server that mis-exec'd) cannot hang stream opening forever.
+        let pid = match tokio::time::timeout(MARKER_WAIT, pid_receiver).await {
+            Ok(Ok(pid)) => pid,
+            Ok(Err(_)) => {
+                data_stream.close().await;
+                close_channel_quietly(&mut sentinel_channel).await;
+                drop(pair);
+                return Err(ShellError::ssh_channel_failed(
+                    &self.host,
+                    self.port,
+                    "the stream command ended before it reported its process id",
+                ));
+            }
+            Err(_) => {
+                data_stream.close().await;
+                close_channel_quietly(&mut sentinel_channel).await;
+                drop(pair);
+                return Err(ShellError::ssh_channel_failed(
+                    &self.host,
+                    self.port,
+                    "timed out waiting for the stream command's process id",
+                ));
+            }
+        };
+
+        // B's one data message, written now and never again.
+        if let Err(error) = sentinel_channel.data_bytes(watchdog::sentinel_handoff(pid).into_bytes()).await {
+            let error = self.channel_failure("the sentinel could not be given the process id", &error);
+            data_stream.close().await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(pair);
+            return Err(error);
+        }
+
+        let stream = WatchdoggedStream::new(data_stream, sentinel_channel, reader, pair);
+        Ok(Box::new(stream))
+    }
+
     /// Opens a channel to a host as it is seen from the far side of this connection.
     ///
     /// This is the primitive a jump host and a forward are both built from, so it lives here
@@ -427,6 +560,15 @@ enum CarrierChoice {
     Routed(Arc<SshSession>, HeldChannel),
 }
 
+/// Where a watchdogged stream's channel *pair* was placed. Both channels always go to the same
+/// carrier, so the sentinel shares the data channel's connection and sshd session.
+enum CarrierChoicePair {
+    /// This connection holds both slots.
+    Here(HeldPair),
+    /// A pool carrier holds both slots and opens both channels there.
+    Routed(Arc<SshSession>, HeldPair),
+}
+
 /// A session channel that is open, with the budget slot riding on it.
 ///
 /// The carrier the channel was placed on is part of the answer only as the slot is: everything
@@ -444,6 +586,59 @@ async fn open_session_channel_on(carrier: &SshSession, what: &str) -> Result<Cha
         .channel_open_session()
         .await
         .map_err(|error| carrier.channel_failure(&format!("a channel for {what} could not be opened"), &error))
+}
+
+/// Where a watchdogged stream's pair goes. The events stream never leaves its connection; every
+/// other holder is placed by the pool, exactly as a single channel is — but the pair is taken
+/// atomically from one carrier's ledger, never one slot here and one there.
+impl SshSession {
+    async fn choose_carrier_pair(&self, holder: ChannelHolder, what: &str) -> Result<CarrierChoicePair, ShellError> {
+        let Some(pool) = (holder != ChannelHolder::Events).then(|| self.joined_pool()).flatten() else {
+            let pair = self.acquire_channel_pair(holder, what).await?;
+            return Ok(CarrierChoicePair::Here(pair));
+        };
+        let (session, pair) = PoolInner::acquire_pair(&pool, holder, what).await?;
+        Ok(CarrierChoicePair::Routed(session, pair))
+    }
+
+    /// Opens the two session channels of a watchdogged stream on one carrier, under one atomic
+    /// pair of budget slots. If either open fails, both slots are released, so a half-open stream
+    /// is never left holding a session on the server.
+    pub(crate) async fn open_watchdogged_channel_pair(
+        &self,
+        what: &str,
+        holder: ChannelHolder,
+    ) -> Result<WatchdoggedChannels, ShellError> {
+        let what = &format!("a channel for {what}");
+        let (carrier, pair) = match self.choose_carrier_pair(holder, what).await? {
+            CarrierChoicePair::Here(pair) => (None, pair),
+            CarrierChoicePair::Routed(session, pair) => (Some(session), pair),
+        };
+        let target = carrier.as_deref().unwrap_or(self);
+        let data = match open_session_channel_on(target, what).await {
+            Ok(channel) => channel,
+            Err(error) => {
+                drop(pair);
+                return Err(error);
+            }
+        };
+        let sentinel = match open_session_channel_on(target, what).await {
+            Ok(channel) => channel,
+            Err(error) => {
+                drop(data);
+                drop(pair);
+                return Err(error);
+            }
+        };
+        Ok(WatchdoggedChannels { data, sentinel, pair })
+    }
+}
+
+/// The two raw channels of a watchdogged stream, with their atomic pair of budget slots.
+pub(crate) struct WatchdoggedChannels {
+    pub data: Channel<Msg>,
+    pub sentinel: Channel<Msg>,
+    pub pair: HeldPair,
 }
 
 /// Opens the connection and its terminal, in the order the security model requires.
@@ -773,6 +968,33 @@ impl GuardedStream {
             _held: held,
         }
     }
+
+    /// The data channel of a watchdogged stream: its reader consumes the one marker line and
+    /// reports the child PID through `pid_sender` before forwarding every other byte in order.
+    /// The reader task is returned separately so the combined stream can end A and B together.
+    fn new_with_marker(
+        channel: Channel<Msg>,
+        held: HeldChannel,
+        early: Early,
+        token: String,
+        pid_sender: oneshot::Sender<u32>,
+    ) -> (Self, JoinHandle<()>) {
+        let (reading, writing) = channel.split();
+        let writing = Arc::new(writing);
+        let (sender, output) = mpsc::channel(STREAM_LINE_BACKLOG);
+        let writer = Box::new(writing.make_writer());
+        let reader = spawn_watchdog_reader(reading, sender, Arc::clone(&writing), early, token, pid_sender);
+        let stream = Self {
+            output,
+            pending: Vec::new(),
+            reader: None, // owned by WatchdoggedStream so A and B end together
+            writing,
+            writer,
+            closed: Arc::new(AtomicBool::new(false)),
+            _held: held,
+        };
+        (stream, reader)
+    }
 }
 
 /// Tells the far side this channel is over: EOF first, then Close, both awaited.
@@ -824,6 +1046,102 @@ fn spawn_stream_reader(
                 _ => {}
             }
         }
+    })
+}
+
+/// Forwards A's output, consuming exactly the marker line and reporting its PID, then forwarding
+/// every other byte in order. The marker may already be in `early` (a fast command spoke before
+/// its acknowledgement) or arrive later in chunks, possibly split across writes.
+fn spawn_watchdog_reader(
+    mut reading: ChannelReadHalf,
+    sender: mpsc::Sender<Vec<u8>>,
+    writing: Arc<ChannelWriteHalf<Msg>>,
+    early: Early,
+    token: String,
+    pid_sender: oneshot::Sender<u32>,
+) -> JoinHandle<()> {
+    use crate::watchdog::{MarkerParser, MarkerScan};
+
+    tokio::spawn(async move {
+        let mut pid_sender = Some(pid_sender);
+        let mut parser = MarkerParser::new(token);
+        let mut found = false;
+
+        async fn forward(sender: &mpsc::Sender<Vec<u8>>, bytes: Vec<u8>, writing: &ChannelWriteHalf<Msg>) -> bool {
+            if bytes.is_empty() {
+                return true;
+            }
+            if sender.send(bytes).await.is_err() {
+                close_stream_channel(writing).await;
+                return false;
+            }
+            true
+        }
+
+        for (error, chunk) in early.chunks {
+            if error {
+                continue; // the marker is on stdout only
+            }
+            let scan = if found {
+                MarkerScan::Pending(chunk)
+            } else {
+                parser.scan(&chunk)
+            };
+            match scan {
+                MarkerScan::Pending(bytes) => {
+                    if !forward(&sender, bytes, &writing).await {
+                        return;
+                    }
+                }
+                MarkerScan::Found { bytes, pid } => {
+                    if !forward(&sender, bytes, &writing).await {
+                        return;
+                    }
+                    if let Some(sender) = pid_sender.take() {
+                        let _ = sender.send(pid);
+                    }
+                    found = true;
+                }
+            }
+        }
+
+        loop {
+            match reading.wait().await {
+                Some(ChannelMsg::Data { data }) => {
+                    let scan = if found {
+                        MarkerScan::Pending(data.to_vec())
+                    } else {
+                        parser.scan(&data)
+                    };
+                    match scan {
+                        MarkerScan::Pending(bytes) => {
+                            if !forward(&sender, bytes, &writing).await {
+                                return;
+                            }
+                        }
+                        MarkerScan::Found { bytes, pid } => {
+                            if !forward(&sender, bytes, &writing).await {
+                                return;
+                            }
+                            if let Some(sender) = pid_sender.take() {
+                                let _ = sender.send(pid);
+                            }
+                            found = true;
+                        }
+                    }
+                }
+                Some(ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+
+        // A stream that ends before the marker was seen: drop the oneshot so the opener's wait
+        // fails and it closes both channels rather than hanging.
+        drop(pid_sender);
+        // A last line without a newline is never the marker (the marker needs its newline), so it
+        // is ordinary data and must not be lost.
+        let tail = parser.finish();
+        let _ = forward(&sender, tail, &writing).await;
     })
 }
 
@@ -908,6 +1226,127 @@ impl Drop for GuardedStream {
             let writing = Arc::clone(&self.writing);
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
                 runtime.spawn(async move { close_stream_channel(&writing).await });
+            }
+        }
+    }
+}
+
+/// A follow stream with its two channels held together for their whole life.
+///
+/// A is the data channel, wrapped in a [`GuardedStream`] whose reader consumes exactly one marker
+/// line. B is the sentinel channel: this side holds its write half for the stream's whole life and
+/// never writes again after handing off the PID; ending it — EOF then Close — is what tells the
+/// far side to kill the child. Both channels' budget slots ride this value (A's in the
+/// `GuardedStream`, B's in `_sentinel_held`), so they are released together when the stream goes.
+struct WatchdoggedStream {
+    data: GuardedStream,
+    /// The reader task for A, kept so `close` can stop it before ending the channel. (It is not in
+    /// `data.reader` because the marker handoff had to happen before this value was built.)
+    data_reader: Option<JoinHandle<()>>,
+    /// B's channel, ended with EOF+Close on every stop path.
+    sentinel: Option<Channel<Msg>>,
+    /// B's budget slot, released with the stream.
+    _sentinel_held: HeldChannel,
+    closed: Arc<AtomicBool>,
+}
+
+impl WatchdoggedStream {
+    fn new(
+        data: GuardedStream,
+        sentinel: Channel<Msg>,
+        reader: JoinHandle<()>,
+        pair: HeldPair,
+    ) -> Self {
+        Self {
+            data,
+            data_reader: Some(reader),
+            sentinel: Some(sentinel),
+            _sentinel_held: pair.sentinel,
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Ends both channels from this side: A's reader is stopped, then A and B each get EOF and
+    /// Close, all awaited. A second call, or a drop after this, is nothing.
+    async fn end(&mut self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(reader) = self.data_reader.take() {
+            reader.abort();
+        }
+        // A's own close path is idempotent and waits for its write half; use it so the data
+        // channel's discipline stays in one place.
+        self.data.close().await;
+        if let Some(sentinel) = self.sentinel.take() {
+            close_channel_quietly_channel(sentinel).await;
+        }
+    }
+}
+
+/// EOF then Close for an owned channel, dropping errors (a close that cannot be sent means the
+/// connection is already gone).
+async fn close_channel_quietly_channel(channel: Channel<Msg>) {
+    let _ = channel.eof().await;
+    let _ = channel.close().await;
+}
+
+impl AsyncRead for WatchdoggedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.data).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for WatchdoggedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.data).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.data).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.data).poll_shutdown(cx)
+    }
+}
+
+impl TunnelStream for WatchdoggedStream {
+    fn close(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move { self.end().await })
+    }
+}
+
+impl Drop for WatchdoggedStream {
+    fn drop(&mut self) {
+        if let Some(reader) = self.data_reader.take() {
+            reader.abort();
+        }
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            // No `await` here: hand both endings to the runtime, the same best effort the other
+            // stream shapes make on the way out.
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let writing = Arc::clone(&self.data.writing);
+                // Mark A closed here so its own Drop does not send a second ending.
+                self.data.closed.store(true, Ordering::SeqCst);
+                let sentinel = self.sentinel.take();
+                runtime.spawn(async move {
+                    close_stream_channel(&writing).await;
+                    if let Some(sentinel) = sentinel {
+                        close_channel_quietly_channel(sentinel).await;
+                    }
+                });
             }
         }
     }

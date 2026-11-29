@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use sevenshell_error::ShellError;
 
-use crate::budget::{ChannelHolder, HeldChannel};
+use crate::budget::{ChannelHolder, HeldChannel, HeldPair};
 use crate::session::SshSession;
 
 /// How many connections one pool grows to when nobody chose another.
@@ -321,6 +321,46 @@ impl PoolInner {
         };
         match session.acquire_channel(holder, what).await {
             Ok(held) => Ok((session, held)),
+            Err(error) => Err(inner.refusal(&session, what, &error)),
+        }
+    }
+
+    /// Places a watchdogged stream's *pair* of channels: two slots on one carrier, taken
+    /// atomically. The events stream never leaves its connection; a log follow or a tail may be
+    /// routed to the carrier with room, but both of its channels go to the same carrier — the
+    /// sentinel's whole purpose is to share the data channel's connection and sshd session.
+    pub(crate) async fn acquire_pair(
+        inner: &Arc<Self>,
+        holder: ChannelHolder,
+        what: &str,
+    ) -> Result<(Arc<SshSession>, HeldPair), ShellError> {
+        // A pair needs two free slots on one carrier. The freest carrier is the first place to
+        // look; if it cannot take the pair, the pool grows before falling back to its ledger's
+        // own yield path.
+        if let Some((session, free)) = inner.freest()
+            && free >= 2
+            && let Ok(pair) = session.acquire_channel_pair(holder, what).await
+        {
+            return Ok((session, pair));
+        }
+
+        let mut connect_failure = None;
+        if holder != ChannelHolder::Events {
+            match PoolInner::grow(inner).await {
+                Ok(Some(fresh)) => {
+                    let pair = fresh.acquire_channel_pair(holder, what).await?;
+                    return Ok((fresh, pair));
+                }
+                Ok(None) => {}
+                Err(error) => connect_failure = Some(error),
+            }
+        }
+
+        let Some((session, _)) = inner.freest() else {
+            return Err(connect_failure.unwrap_or_else(|| inner.paused_error()));
+        };
+        match session.acquire_channel_pair(holder, what).await {
+            Ok(pair) => Ok((session, pair)),
             Err(error) => Err(inner.refusal(&session, what, &error)),
         }
     }
