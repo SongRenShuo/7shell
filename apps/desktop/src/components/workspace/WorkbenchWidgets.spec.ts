@@ -6,27 +6,99 @@
  * The rates are worth pinning here because they are the part a reader can get silently wrong: CPU
  * and network need two samples a known distance apart, and a rate invented from one sample would
  * always render, and always be about nothing.
+ *
+ * The column is a *viewer* of the monitor store rather than a sampler of its own, and that is the
+ * last describe: the panel beside it and this column used to own a 2000 ms timer each, on one
+ * connection the backend holds to one sample at a time, and the losing timer was refused
+ * `APP-BUSY` every interval for as long as both were mounted. The mock below stands where the real
+ * gate does — a second sample while one is out is refused — so the test fails on that shape rather
+ * than on a count somebody wrote down.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createPinia, setActivePinia } from "pinia";
 import { type App, createApp, defineComponent, h, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import WorkbenchWidgets from "@/components/workspace/WorkbenchWidgets.vue";
-import { backend } from "@/lib/backend/api";
-import type { WorkbenchWidgetId } from "@/lib/workbench/desktopWidgets";
-import { i18n } from "@/i18n";
-import type { HostMetrics } from "@/types/monitor";
-
-vi.mock("@/lib/backend/api", () => ({
-  backend: {
-    monitor: {
-      sample: vi.fn(),
-    },
-  },
+vi.mock("@/lib/runtime", () => ({ isDesktopRuntime: vi.fn(() => true) }));
+vi.mock("@/lib/backend/tauri", () => ({
+  monitorSample: vi.fn(),
+  monitorProcesses: vi.fn(async () => ({ ticksPerSecond: 100, processes: [] })),
+  monitorSockets: vi.fn(async () => []),
+  monitorProcessDetail: vi.fn(),
+  sessionOpen: vi.fn(),
+  terminalClose: vi.fn(async () => null),
+  terminalWrite: vi.fn(async () => {}),
+  terminalResize: vi.fn(async () => {}),
+  knownHostTrust: vi.fn(),
+  knownHostForget: vi.fn(),
+  tunnelsOpen: vi.fn(async () => []),
+  tunnelClose: vi.fn(async () => {}),
+  filesOpen: vi.fn(),
+  filesList: vi.fn(async (_handle: string, path: string) => ({ path, entries: [] })),
+  filesClose: vi.fn(async () => null),
+  transfersOpen: vi.fn(async () => []),
 }));
+vi.mock("@/lib/terminal/bus", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/terminal/bus")>();
+  return {
+    ...actual,
+    startTerminalBus: vi.fn(async () => {}),
+    onTerminalEnded: vi.fn(() => () => {}),
+    endedTerminal: vi.fn(() => undefined),
+  };
+});
 
-const sampleMock = vi.mocked(backend.monitor.sample);
+import MonitorPanel from "@/components/monitor/MonitorPanel.vue";
+import WorkbenchWidgets from "@/components/workspace/WorkbenchWidgets.vue";
+import { i18n } from "@/i18n";
+import { ShellError } from "@/lib/backend/errors";
+import { monitorSample } from "@/lib/backend/tauri";
+import type { WorkbenchWidgetId } from "@/lib/workbench/desktopWidgets";
+import { MONITOR_POLL_MS, useMonitorStore } from "@/stores/monitor";
+import { useTerminalsStore } from "@/stores/terminals";
+import type { HostMetrics } from "@/types/monitor";
+import type { Session } from "@/types/session";
+
+const sampleMock = vi.mocked(monitorSample);
+
+/**
+ * What the backend answers a second claim with while one sample is already out.
+ *
+ * The real refusal, as a `ShellError` rather than a bare object: the store normalizes whatever a
+ * call rejects with, and a plain object would arrive as `APP-INTERNAL` — which would make the
+ * assertion below about the wrong code.
+ */
+function appBusy(host = "lab.example.test"): ShellError {
+  return new ShellError({
+    version: 1,
+    code: "APP-BUSY",
+    messageKey: "errors.app.busy",
+    messageParams: {},
+    origin: { subsystem: "ssh", peer: `${host}:22` },
+    outcome: "rejected",
+  });
+}
+
+/** A Linux desktop session: an SSH session underneath, a workbench on top. */
+const desk: Session = {
+  id: "desk-1",
+  name: "lab desk",
+  protocol: "linuxDesk",
+  host: "lab.example.test",
+  port: 22,
+  user: "root",
+  auth: { method: "password", hasSecret: true },
+  terminal: {
+    terminalType: "xterm-256color",
+    keepaliveSeconds: 30,
+    encoding: "utf-8",
+    backspace: "del",
+    forwardAgent: false,
+    record: false,
+  },
+  updatedAt: 1_700_000_000,
+};
 
 /** A metrics shape with only what the widgets read; everything else stays away, as hosts do. */
 function metrics(overrides: Partial<HostMetrics> = {}): HostMetrics {
@@ -50,12 +122,21 @@ function metrics(overrides: Partial<HostMetrics> = {}): HostMetrics {
   };
 }
 
+/** Puts the workbench on screen, which is the connection the store follows and the desk draws. */
+function openDesk(handle: string | null): void {
+  const terminals = useTerminalsStore();
+  terminals.tabs = [{ kind: "workbench", id: "tab-workbench", session: desk, handle, failure: null }];
+  terminals.openedOrder = ["tab-workbench"];
+  terminals.activeTabId = "tab-workbench";
+}
+
 let app: App | undefined;
 let root: HTMLDivElement | undefined;
 let opened: Array<"monitor" | "system">;
 
 function mount(props: { handle: string | null; active: boolean; enabled?: WorkbenchWidgetId[] }): void {
   opened = [];
+  openDesk(props.handle);
   const Host = defineComponent({
     setup() {
       return () =>
@@ -77,6 +158,7 @@ function mount(props: { handle: string | null; active: boolean; enabled?: Workbe
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia());
   vi.useFakeTimers();
   sampleMock.mockReset();
 });
@@ -186,10 +268,9 @@ describe("the widgets column", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(sampleMock).toHaveBeenCalledTimes(1);
 
-    const host = defineComponent({ template: "<div />" });
-    void host;
-    // The pane flips the prop; the pump stops without a stray tick behind it. The first mount's
-    // one sample is already counted, so the ledger starts clean for the unseen desktop.
+    // The pane flips the prop; the widget leaves the store's poll without a stray tick behind it.
+    // The first mount's one sample is already counted, so the ledger starts clean for the unseen
+    // desktop.
     sampleMock.mockClear();
     app?.unmount();
     root?.remove();
@@ -321,6 +402,90 @@ describe("the cards' trend strips", () => {
     expect(card("storage").querySelector<HTMLElement>(".widget-bar-fill")?.style.background).toBe(
       "var(--workbench-danger)",
     );
+  });
+});
+
+/**
+ * One poll, two viewers.
+ *
+ * The defect this pins was found live: a `linuxDesk` session mounted the panel and the desk's own
+ * column, each on a 2000 ms timer of its own, on one connection the backend holds to one sample at
+ * a time. A second claim while one is out is refused `APP-BUSY`, and the timers were in phase, so
+ * the same one lost every interval — the desk showed real numbers while the panel showed dashes and
+ * a red banner for as long as both were open.
+ *
+ * The mock stands where that gate stands: a sample while one is already out is refused. On the old
+ * shape the widget's tick and the store's tick both fire at each boundary, one of them wins the
+ * slot by milliseconds and the other is refused, forever. On the fixed shape there is one owner,
+ * so the count per interval is one and no viewer is ever refused.
+ */
+describe("one poll for the desk and the panel", () => {
+  /** The panel and the column over one connection, mounted the way the window mounts them. */
+  function mountBoth(): { panel: HTMLElement; desk: HTMLElement } {
+    openDesk("w1");
+    const Host = defineComponent({
+      setup() {
+        return () =>
+          h("div", [
+            h(MonitorPanel),
+            h(WorkbenchWidgets, {
+              handle: "w1",
+              active: true,
+              enabled: ["system", "cpu", "net", "storage"] as WorkbenchWidgetId[],
+            }),
+          ]);
+      },
+    });
+    app = createApp(Host);
+    app.use(i18n);
+    root = document.createElement("div");
+    document.body.append(root);
+    app.mount(root);
+    return {
+      panel: root.querySelector("aside") as HTMLElement,
+      desk: root.querySelector("[data-workbench-widgets]") as HTMLElement,
+    };
+  }
+
+  /**
+   * The backend, with the connection's one-sample-at-a-time rule kept.
+   *
+   * The slot is held across an answer that takes a while — a `df` on a busy NAS is the real case —
+   * so a second claim inside the same interval is refused rather than quietly answered. Nothing
+   * here is a number the application might drift away from: it is the rule `SamplingGate` enforces.
+   */
+  function gatedSampler(): { refusals: number } {
+    const seen = { refusals: 0 };
+    let out = false;
+    sampleMock.mockImplementation(async () => {
+      if (out) {
+        seen.refusals += 1;
+        throw appBusy();
+      }
+      out = true;
+      await new Promise((settle) => setTimeout(settle, 500));
+      out = false;
+      return metrics({ sampledAt: Date.now() });
+    });
+    return seen;
+  }
+
+  it("takes one sample per interval with both mounted, and refuses neither of them", async () => {
+    const gate = gatedSampler();
+    const { panel, desk } = mountBoth();
+
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS * 3);
+    await nextTick();
+
+    // Three intervals plus the one at mount: one poll, not two.
+    expect(sampleMock.mock.calls.length, "one owner on the connection, so one sample per interval").toBe(4);
+    expect(gate.refusals, "nothing was turned away as APP-BUSY").toBe(0);
+    expect(useMonitorStore().failure, "and no viewer has a failure over it").toBeNull();
+
+    // Both surfaces show the same machine at the same time — the whole point of sharing the poll.
+    expect(desk.textContent, "the desk draws the host").toContain("nas-server");
+    expect(panel.textContent, "and the panel beside it does too").toContain("nas-server");
+    expect(panel.textContent, "with no APP-BUSY banner").not.toContain("APP-BUSY");
   });
 });
 

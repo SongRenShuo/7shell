@@ -1,22 +1,28 @@
 /**
  * The host monitor: which connection is being watched, and what the last samples said.
  *
- * The panel draws; this store decides what there is to draw. Four rules shape it:
+ * The panel draws; this store decides what there is to draw. Five rules shape it:
  *
  * 1. **It follows the connection on screen.** Not the newest session, and not one the person
  *    picked in a list inside a 320px column: the machine somebody is working on is the one they
  *    are looking at, and the panel has to agree with the terminal beside it. That also decides
  *    when there is nothing to show — a session whose terminal has not opened, or has ended, has no
  *    connection to sample, so the panel draws its empty state instead of guessing.
- * 2. **It samples nothing while nothing is shown.** The panel is mounted while the setting is on
- *    and a detail page is mounted while it is the tab on screen; both ask this store to start, and
- *    the sampling runs only while something is asking. A background poll nobody can see is
- *    somebody else's machine paying for a feature nobody is looking at.
- * 3. **A rate comes from two samples, and only when they are close enough together.** The first
+ * 2. **It samples nothing while nothing is shown.** The panel is mounted while the setting is on,
+ *    a detail page is mounted while it is the tab on screen, and the Linux desk's widgets column
+ *    asks while its desktop is the tab somebody is looking at; each of them asks this store to
+ *    start, and the sampling runs only while something is asking. A background poll nobody can see
+ *    is somebody else's machine paying for a feature nobody is looking at.
+ * 3. **One connection has one sampler.** Anything on screen that draws a reading is a *caller* of
+ *    this store, never a sampler of its own. The Linux desk used to run a second 2000 ms pump on
+ *    the same handle, and the backend holds a connection to one sample at a time: whichever timer
+ *    claimed the slot first that second won every interval, and the other was refused `APP-BUSY`
+ *    indefinitely. The refcount in `start`/`stop` is what makes two viewers one poll, not two owners.
+ * 4. **A rate comes from two samples, and only when they are close enough together.** The first
  *    sample has nothing to subtract from, and a sample taken after a gap — a tab switched away, a
  *    window minimized, a sample that failed — would average over that gap and be drawn as if it
  *    were the last two seconds. Both are `null` and both are drawn as a dash.
- * 4. **The process page asks its own question.** Two hundred command lines are not a panel's
+ * 5. **The process page asks its own question.** Two hundred command lines are not a panel's
  *    business, so the process list is filled by its own command, on its own slower clock, and only
  *    while that page is the one on screen.
  *
