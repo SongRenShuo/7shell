@@ -1013,3 +1013,148 @@ describe("following the workbench on screen", () => {
     expect(monitor.available).toBe(true);
   });
 });
+
+describe("a container shell on screen", () => {
+  /**
+   * What the backend answers when a command is asked of an exec channel, as the session catalog
+   * refuses it: the red banner the panel used to wear whenever a container shell was the tab on
+   * screen. Every case below keeps it queued, so a road that reaches the backend fails the test
+   * twice over — once for the call it made, once for the failure it drew.
+   */
+  const refused: unknown = {
+    version: 1,
+    code: "APP-UNSUPPORTED",
+    messageKey: "errors.app.unsupported",
+    messageParams: {},
+    origin: { subsystem: "app" },
+    outcome: "unknown",
+  };
+
+  /** A Linux desktop session: an SSH session underneath, a workbench on top. */
+  const desk: Session = { ...session, id: "desk-1", name: "lab desk", protocol: "linuxDesk" };
+
+  /**
+   * The shell the Docker manager opens in one container: an ordinary terminal tab carrying the
+   * desk's own session, whose handle is an exec channel the backend opened for one command —
+   * exactly what `openHandle` produces.
+   */
+  function openContainerShell(): void {
+    useTerminalsStore().tabs.push({
+      kind: "terminal",
+      id: "tab-container-shell",
+      session: desk,
+      handle: "exec-1",
+      status: "open",
+      failure: null,
+      panel: null,
+      channel: "exec",
+    });
+  }
+
+  /** The desk's workbench, a container shell on top of it, and the shell made the tab on screen. */
+  function workspaceWithContainerShell(): void {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({ kind: "workbench", id: "tab-workbench", session: desk, handle: "w1", failure: null });
+    openContainerShell();
+    terminals.activate("tab-container-shell");
+  }
+
+  it("is nothing the monitor can follow: the panel goes quiet and nothing is asked", () => {
+    workspaceWithContainerShell();
+
+    const monitor = useMonitorStore();
+    expect(monitor.target, "a container shell has no connection a sample can ride").toBeNull();
+    expect(monitor.available, "so the panel is not mounted over it").toBe(false);
+  });
+
+  it("asks nothing of the exec channel, and draws no failure", async () => {
+    workspaceWithContainerShell();
+    monitorSampleMock.mockRejectedValue(refused);
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await settle();
+    monitor.stop();
+
+    expect(monitorSampleMock).not.toHaveBeenCalledWith("exec-1");
+    expect(
+      monitorSampleMock,
+      "and nothing else either — the tab on screen cannot host a sample",
+    ).not.toHaveBeenCalled();
+    expect(monitor.failure, "so there is no red banner").toBeNull();
+    expect(monitor.sample).toBeNull();
+  });
+
+  it("samples the desk's own connection again once the workbench is the tab on screen", async () => {
+    workspaceWithContainerShell();
+    monitorSampleMock.mockResolvedValue(metrics());
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await settle();
+    expect(monitorSampleMock).not.toHaveBeenCalled();
+
+    useTerminalsStore().activate("tab-workbench");
+    await settle();
+
+    expect(monitorSampleMock).toHaveBeenCalledTimes(1);
+    expect(monitorSampleMock).toHaveBeenCalledWith("w1");
+    expect(monitor.available, "the panel is back").toBe(true);
+    expect(monitor.sample?.hostname).toBe("web-1");
+    expect(monitor.failure, "and no refusal is left over from the container shell").toBeNull();
+    monitor.stop();
+  });
+
+  it("reads through the session's own shell even while a container shell sits beside it", () => {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({ kind: "workbench", id: "tab-workbench", session: desk, handle: "w1", failure: null });
+    // First in the strip: the container shell was opened before the ordinary terminal, so the
+    // first open terminal of the session used to be the one handle that cannot carry a sample.
+    openContainerShell();
+    terminals.tabs.push({
+      kind: "terminal",
+      id: "tab-ssh",
+      session: desk,
+      handle: "t1",
+      status: "open",
+      failure: null,
+      panel: null,
+    });
+    terminals.activate("tab-ssh");
+
+    const monitor = useMonitorStore();
+    expect(monitor.target?.handle, "the shell that can carry a sample is the one followed").toBe("t1");
+    expect(monitor.available).toBe(true);
+  });
+
+  it("keeps riding the workbench while the manager's window sits over the desktop", () => {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({ kind: "workbench", id: "tab-workbench", session: desk, handle: "w1", failure: null });
+    // The Docker manager: a container tab of the desk's own session, drawn as a window — it never
+    // takes the active tab with it, so the desktop underneath is still what is being looked at.
+    terminals.tabs.push({ kind: "container", id: "tab-docker", session: desk, connectionId: "conn-1", windowed: true });
+    openContainerShell();
+    terminals.activate("tab-workbench");
+
+    const monitor = useMonitorStore();
+    expect(monitor.target?.handle, "the desktop's own connection is on screen").toBe("w1");
+    expect(monitor.available).toBe(true);
+  });
+
+  it("stays quiet when the container shell on screen ends", async () => {
+    workspaceWithContainerShell();
+    monitorSampleMock.mockRejectedValue(refused);
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await settle();
+
+    terminalTabs()[0]!.status = "ended";
+    await settle();
+
+    expect(monitor.target).toBeNull();
+    expect(monitor.available).toBe(false);
+    expect(monitor.failure, "a dead exec channel is not a refusal worth drawing").toBeNull();
+    monitor.stop();
+  });
+});

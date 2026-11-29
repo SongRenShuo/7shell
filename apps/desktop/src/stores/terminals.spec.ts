@@ -354,6 +354,19 @@ describe("terminals store", () => {
     expect(terminalTab(store)?.reason).toBe("the server refused the channel");
   });
 
+  it("marks a handle that arrives through openHandle as an exec channel, not the session's own shell", () => {
+    // The only door a backend-opened handle arrives through: a container or cluster exec channel,
+    // opened for one command. The mark is what tells a caller that needs the session's connection —
+    // the host monitor sampling through the handle — that this tab is not the one to ask.
+    useTerminalsStore().openHandle(session, "exec-1");
+
+    const store = useTerminalsStore();
+    expect(store.tabs).toHaveLength(1);
+    expect(terminalTab(store)?.handle).toBe("exec-1");
+    expect(terminalTab(store)?.status).toBe("open");
+    expect(terminalTab(store)?.channel, "an exec channel, so no session channel can be opened on it").toBe("exec");
+  });
+
   it("keeps a failed open on the row it was made from, and opens nothing", async () => {
     sessionOpenMock.mockRejectedValue({
       version: 1,
