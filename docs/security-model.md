@@ -114,6 +114,30 @@ classifier: that gate exists to catch a command line nobody has read, and these 
 repository. A change to any of those constants is therefore a change to what the product runs on
 somebody's server unattended, and belongs in a pull request on its own.
 
+**The dual-channel stream watchdog is the second place, and it obeys the same rule.** A long-lived
+follow — the engine's events, a log follow, a file tail — is a command nobody typed that runs on a
+server for hours, and its far-side process must die with its client on every death shape, including
+the one where the client machine vanished without sending anything. That guarantee needs a signal
+that reaches the far side when even the socket is gone, so each such stream opens **two** exec
+channels on one SSH connection: A (data) runs the inner command under one constant,
+`STREAM_A_TEMPLATE` (`{INNER} & printf "7SHELL-WD-{TOKEN}:%s\n" $!; wait $!`), which prints the
+child's PID on a line marked with a random per-stream token (so no server output can collide with
+it) and waits on the child so a self-ending command still ends the stream. B (sentinel) runs the
+other constant, `STREAM_B_TEMPLATE` (`read pid; while read x; do :; done; kill "$pid" 2>/dev/null`):
+it reads one line — the PID the client writes to it as its first and only message, synchronously
+before the stream is handed over — then blocks reading until its stdin ends. That end arrives on a
+polite EOF+Close, a client SIGKILL, a TCP RST or sshd's own death, and the kill follows. The kill is
+PID-scoped: the one number A printed and the client handed to B — no kill by name, no process group,
+no `pkill`, no remote tempfile. Nothing is interpolated into either template as shell text: the
+inner command is the one the named constructors already built with every argument quoted, and the
+whole payload travels to the far side's `sh` inside one single-quoted word built by the one tested
+`shell_quote` helper. Both constants live in
+[`crates/sevenshell-ssh/src/watchdog.rs`](../crates/sevenshell-ssh/src/watchdog.rs) and are
+deliberately outside the risk classifier for the same reason the monitor's constants are: they can
+be read in the repository in full. A change to either template — or to the paired-slot budget rule
+that charges one connection slot to each channel — is a change to what the product runs on
+somebody's server unattended, and belongs in a pull request on its own.
+
 **A policy is a set of layers, and the strictest layer wins.** The global rule is the floor; a
 group, a host (or one port on it) and a remote directory can each make it stricter, never looser.
 Taking the maximum rather than letting the most specific layer replace the others is what makes a
