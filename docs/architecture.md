@@ -532,7 +532,19 @@ Everything else on a page comes from the same sample the panel reads, so a numbe
 the same number on a page are one reading rather than two that agree.
 
 Sampling runs while something is asking for it, and stops when the last of them has gone: the panel
-asks while it is mounted, a page asks while it is the tab on screen, and one poll serves them both.
+asks while it is mounted, a page asks while it is the tab on screen, and the Linux desktop's vitals
+column asks while its desktop is the tab on screen and the window is visible. One poll serves them
+all.
+
+**Whatever draws a reading is a caller, never a sampler.** A connection the backend holds carries
+one sample at a time — `SamplingGate` in `crates/sevenshell-core/src/backoff.rs` refuses a second
+claim while one is out, because two overlapping reads are two SSH channels for nothing. So a second
+timer of its own is not a second opinion, it is a permanent refusal: the desk's column and the panel
+both ran a 2000 ms pump on one handle, and whichever won the slot each interval grew real readings
+while the other was answered `APP-BUSY` (the panel drew dashes and a red banner for as long as both
+were open). The column now joins the store's refcounted poll and gates only what it *draws* to its
+own conditions — the desktop on screen, the window visible, the sample about this handle — which is
+what keeps two viewers one poll rather than two owners.
 
 The commands are the only place in this build where something runs on a remote host without somebody
 typing it, so they are held to their own rule — see "Commands nobody typed are a constant, not a
