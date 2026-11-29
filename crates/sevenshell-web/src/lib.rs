@@ -1983,11 +1983,17 @@ async fn events(
     }
     let receiver = state.events.subscribe();
     let sessions = Arc::clone(&state.sessions);
-    ws.on_upgrade(move |socket| {
-        // Counted from inside the upgraded task, so an upgrade that never completes never counts.
-        // The guard lives exactly as long as the socket does, whatever ends it.
+    // The guard has to be made *inside* the `async move` block, not in the closure body around it.
+    // `on_upgrade` takes `FnOnce(WebSocket) -> Future`; a guard bound in the non-async closure body
+    // is a local of that body, so it is dropped the moment the closure returns — before the socket's
+    // future has been polled once. That is what made the count read zero for the whole life of a
+    // real tab, and the zero is what `should_feed_as_browser` reads to decide the terminal belongs
+    // to the desktop: the host then fed no ZMODEM detector, emitted no `terminal:data`, and every
+    // terminal drawn in a browser stayed blank. Counted from inside the upgraded task as well, so an
+    // upgrade that never completes never counts.
+    ws.on_upgrade(move |socket| async move {
         let _session = sessions.enter();
-        stream_events(socket, receiver)
+        stream_events(socket, receiver).await
     })
 }
 
@@ -2446,6 +2452,174 @@ mod tests {
         assert!(
             response.starts_with("HTTP/1.1 401"),
             "the socket a browser session holds is behind the same token as every call; got: {response}"
+        );
+
+        server.stop().await;
+    }
+
+    /// Reads one WebSocket text frame a server sent, and answers its payload.
+    ///
+    /// Server-to-client frames are never masked, so the header is two bytes plus a length whose
+    /// wide forms are the ones a banner can reach. Only text is read: this socket carries nothing
+    /// else the test asks for.
+    async fn read_text_frame(socket: &mut tokio::net::TcpStream) -> Option<String> {
+        use tokio::io::AsyncReadExt as _;
+        let mut head = [0u8; 2];
+        socket.read_exact(&mut head).await.ok()?;
+        let opcode = head[0] & 0x0f;
+        let mut length = u64::from(head[1] & 0x7f);
+        if length == 126 {
+            let mut wide = [0u8; 2];
+            socket.read_exact(&mut wide).await.ok()?;
+            length = u64::from(u16::from_be_bytes(wide));
+        } else if length == 127 {
+            let mut wide = [0u8; 8];
+            socket.read_exact(&mut wide).await.ok()?;
+            length = u64::from_be_bytes(wide);
+        }
+        let mut payload = vec![0u8; usize::try_from(length).ok()?];
+        socket.read_exact(&mut payload).await.ok()?;
+        // A ping is answered by the server itself and is not what this reads for.
+        if opcode != 0x1 {
+            return Some(String::new());
+        }
+        String::from_utf8(payload).ok()
+    }
+
+    /// Ordinary shell bytes reach a browser tab as `terminal:data`, banner and prompt intact.
+    ///
+    /// This is the whole path a blank terminal fails on, and it fails at its first step: the pump
+    /// only feeds a detector while `sessions.count() > 0`, and the count was zero for the life of a
+    /// real tab because the guard that raises it was made in `on_upgrade`'s non-async closure body
+    /// and dropped as soon as that body returned. With no feed there was no `DetectorEvent::Output`,
+    /// so `emit_data` — the only place this host sends `terminal:data` — was never reached.
+    ///
+    /// The events the core produces arrive on one channel the host is handed, so the test hands the
+    /// host a channel of its own and plays the core: a login banner and a prompt, in two chunks the
+    /// way a server sends them. Both must arrive, byte for byte, as `terminal:data`.
+    #[tokio::test]
+    async fn a_login_banner_reaches_a_browser_tab_as_terminal_data() {
+        let temporary = tempfile::tempdir().expect("a temp directory");
+        let _config = TestConfigDir::at(temporary.path());
+
+        let vault = Arc::new(Vault::open_at(temporary.path().join("vault.json")));
+        let (core, _the_cores_own_events) = Core::new(Arc::clone(&vault));
+        // The host is handed this channel instead of the core's, so the test can be the core.
+        let (core_event_sender, core_events) = mpsc::channel::<CoreEvent>(8);
+        let sessions = Arc::new(BrowserSessions::new());
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("an ephemeral port");
+        let server = serve(
+            listener,
+            ServeConfig {
+                core,
+                vault,
+                static_dir: temporary.path().join("dist"),
+                token: "the-token-of-this-run".to_owned(),
+                core_events,
+                sessions: Arc::clone(&sessions),
+                restore_agent_listener: false,
+            },
+        )
+        .await
+        .expect("a server");
+
+        use tokio::io::AsyncWriteExt as _;
+        let mut socket = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, server.port))
+            .await
+            .expect("a connection");
+        let request = format!(
+            "GET /events?token=the-token-of-this-run HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
+             Upgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            server.port
+        );
+        socket
+            .write_all(request.as_bytes())
+            .await
+            .expect("the handshake was sent");
+
+        use tokio::io::AsyncReadExt as _;
+        let mut handshake = Vec::new();
+        let mut byte = [0u8; 1];
+        while !handshake.ends_with(b"\r\n\r\n") {
+            let read = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut byte))
+                .await
+                .expect("the handshake was answered")
+                .expect("a read");
+            assert_eq!(read, 1, "the handshake ended early");
+            handshake.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&handshake);
+        assert!(
+            head.starts_with("HTTP/1.1 101"),
+            "the event socket must upgrade for a presented token; got: {head}"
+        );
+
+        // The count is what the pump reads, and it has to be one while the socket is open. The bug's
+        // signature is a count that fell to zero the moment the closure body returned.
+        let watching = tokio::time::timeout(Duration::from_secs(5), async {
+            while sessions.count() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            watching.is_ok(),
+            "an open event socket is a browser watching, and the count stayed {}",
+            sessions.count()
+        );
+
+        // The core's words, as a server sends them: a banner with a line ending, then a prompt.
+        const BANNER: &str =
+            "Welcome to Ubuntu 24.04.1 LTS\r\nLast login: Sat Nov 29 11:41:33 2026 from 122.239.105.16\r\n";
+        const PROMPT: &str = "root@srv:~# ";
+        for chunk in [BANNER.as_bytes(), PROMPT.as_bytes()] {
+            core_event_sender
+                .send(sevenshell_session::SessionEvent {
+                    handle: "t1".to_owned(),
+                    event: TerminalEvent::Data(chunk.to_vec()),
+                })
+                .await
+                .expect("the host is still reading the core's events");
+        }
+
+        // Everything the socket delivers, until the two chunks have both been accounted for. The
+        // detector may split one chunk into more than one `Output`, so this collects across frames
+        // rather than expecting one frame per chunk.
+        let mut delivered = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while delivered.len() < BANNER.len() + PROMPT.len() {
+            let frame = tokio::time::timeout_at(deadline, read_text_frame(&mut socket)).await;
+            let Ok(Some(text)) = frame else {
+                break;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let event: Value = serde_json::from_str(&text).expect("the socket carries JSON");
+            if event["event"] != "terminal:data" {
+                continue;
+            }
+            let encoded = event["payload"]["base64"]
+                .as_str()
+                .expect("terminal:data carries the bytes base64-encoded");
+            assert_eq!(
+                event["payload"]["handle"], "t1",
+                "the bytes are attributed to the terminal they came from"
+            );
+            delivered.extend_from_slice(&BASE64.decode(encoded).expect("valid base64"));
+        }
+
+        let shown = String::from_utf8_lossy(&delivered).into_owned();
+        assert!(
+            shown.contains("Welcome to Ubuntu"),
+            "the login banner must reach the tab as terminal:data; got {shown:?}"
+        );
+        assert!(
+            shown.contains("root@srv:~# "),
+            "the prompt must reach the tab as terminal:data; got {shown:?}"
         );
 
         server.stop().await;
