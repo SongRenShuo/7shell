@@ -161,9 +161,7 @@ pub(crate) async fn stream(
     // marker, and a sentinel channel whose end kills that PID on every death shape. Everything
     // else (a transfer, an attached compose up) ends when its work ends and stays bare.
     let mut source = match holder {
-        ChannelHolder::Events | ChannelHolder::Logs => {
-            session.open_watchdogged_stream(&command, holder).await?
-        }
+        ChannelHolder::Events | ChannelHolder::Logs => session.open_watchdogged_stream(&command, holder).await?,
         ChannelHolder::Exec | ChannelHolder::Pty | ChannelHolder::Sentinel => {
             session.open_exec_stream(&command, holder).await?
         }

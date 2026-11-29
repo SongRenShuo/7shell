@@ -194,7 +194,11 @@ impl ServerHandler for LabHandler {
             match processes.get_mut(&channel) {
                 Some(process) => {
                     if process.is_sentinel {
-                        self.counts.sentinel_writes.lock().expect("not poisoned").push(text.clone());
+                        self.counts
+                            .sentinel_writes
+                            .lock()
+                            .expect("not poisoned")
+                            .push(text.clone());
                     }
                     process.stdin.take()
                 }
@@ -273,7 +277,12 @@ impl Lab {
             let _ = server.run_on_socket(config, &listener).await;
         });
 
-        Lab { port, public_key_blob, counts, processes }
+        Lab {
+            port,
+            public_key_blob,
+            counts,
+            processes,
+        }
     }
 
     async fn carrier(&self) -> Arc<SshSession> {
@@ -285,7 +294,11 @@ impl Lab {
             fingerprint: "SHA256:lab".to_owned(),
         };
         let request = OpenRequest {
-            target: Target { host: "127.0.0.1".to_owned(), port: self.port, user: "person".to_owned() },
+            target: Target {
+                host: "127.0.0.1".to_owned(),
+                port: self.port,
+                user: "person".to_owned(),
+            },
             credential: Credential::Password("not checked".to_owned()),
             terminal_type: String::new(),
             keepalive_seconds: 0,
@@ -385,18 +398,31 @@ async fn a_stopped_log_follow_delivers_its_lines_and_leaves_no_process_behind() 
         .await
         .expect("the second line arrives")
         .expect("the stream is open");
-    assert_eq!(first, "one-log-line", "the marker line was consumed; real bytes survive");
+    assert_eq!(
+        first, "one-log-line",
+        "the marker line was consumed; real bytes survive"
+    );
     assert_eq!(second, "two-log-line");
 
     // The PID the client wrote to B is the one A printed — the no-tempfile handoff.
-    lab.until(1, |counts| counts.sentinel_writes.lock().expect("not poisoned").len() as u32, "PID handoff").await;
+    lab.until(
+        1,
+        |counts| counts.sentinel_writes.lock().expect("not poisoned").len() as u32,
+        "PID handoff",
+    )
+    .await;
     let writes = lab.counts.sentinel_writes.lock().expect("not poisoned").clone();
     assert_eq!(writes.len(), 1, "B is written exactly once");
-    assert!(writes[0].trim().parse::<u32>().is_ok(), "B's first message is the decimal PID: {:?}", writes);
+    assert!(
+        writes[0].trim().parse::<u32>().is_ok(),
+        "B's first message is the decimal PID: {:?}",
+        writes
+    );
 
     stream.stop();
     lab.until(2, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
-    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes")
+        .await;
 
     let (data, sentinel) = lab.processes_by_role();
     let data = data.expect("the lab is running A");
@@ -423,7 +449,12 @@ async fn a_client_that_vanishes_whole_still_leaves_no_process_behind() {
         .expect("the first line arrives")
         .expect("the stream is open");
     assert_eq!(first, "one-log-line");
-    lab.until(1, |counts| counts.sentinel_writes.lock().expect("not poisoned").len() as u32, "PID handoff").await;
+    lab.until(
+        1,
+        |counts| counts.sentinel_writes.lock().expect("not poisoned").len() as u32,
+        "PID handoff",
+    )
+    .await;
 
     // The hard kill: everything the client held, dropped at once.
     drop(stream);
@@ -443,8 +474,11 @@ async fn a_client_that_vanishes_whole_still_leaves_no_process_behind() {
 #[tokio::test]
 async fn a_self_ending_child_closes_both_channels_and_releases_both_slots() {
     let follows = tempfile::tempdir().expect("a home for the stub");
-    std::fs::write(follows.path().join("docker"), "#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\n")
-        .expect("the stub engine is written");
+    std::fs::write(
+        follows.path().join("docker"),
+        "#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\n",
+    )
+    .expect("the stub engine is written");
     let lab = Lab::start(Some(follows.path())).await;
     let session = lab.carrier().await;
     let provider = a_provider(Arc::clone(&session));
@@ -463,14 +497,21 @@ async fn a_self_ending_child_closes_both_channels_and_releases_both_slots() {
 
     // The child has nothing left to say and exits; the stream ends with it.
     let ended = tokio::time::timeout(LAB_BUDGET, stream.next()).await;
-    assert!(matches!(ended, Ok(None)), "the stream must end when its child does: {ended:?}");
+    assert!(
+        matches!(ended, Ok(None)),
+        "the stream must end when its child does: {ended:?}"
+    );
     drop(stream);
 
     // A ended on its own, so the server closed A; the client only has to close the still-open
     // sentinel B. One client Close plus A's self-end is both channels closed.
-    lab.until(1, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    lab.until(1, |counts| counts.closes.load(Ordering::Relaxed), "closes")
+        .await;
     let (data, _) = lab.processes_by_role();
-    assert!(lab.process_ends(data.expect("the lab ran A")).await, "A's own child must have exited");
+    assert!(
+        lab.process_ends(data.expect("the lab ran A")).await,
+        "A's own child must have exited"
+    );
     let deadline = tokio::time::Instant::now() + LAB_BUDGET;
     loop {
         if session.channel_budget().held == 0 {

@@ -166,11 +166,7 @@ impl SshSession {
     }
 
     /// Takes both budget slots a watchdogged stream needs, or refuses with the budget envelope.
-    pub(crate) async fn acquire_channel_pair(
-        &self,
-        holder: ChannelHolder,
-        what: &str,
-    ) -> Result<HeldPair, ShellError> {
+    pub(crate) async fn acquire_channel_pair(&self, holder: ChannelHolder, what: &str) -> Result<HeldPair, ShellError> {
         self.ledger.acquire_pair(holder, &self.host, self.port, what).await
     }
 
@@ -405,11 +401,7 @@ impl SshSession {
     ///
     /// Both channels share one atomic pair of budget slots and both get the same EOF+Close
     /// discipline on every stop path, via [`WatchdoggedStream::close`].
-    pub async fn open_watchdogged_stream(
-        &self,
-        inner: &str,
-        holder: ChannelHolder,
-    ) -> Result<BoxedStream, ShellError> {
+    pub async fn open_watchdogged_stream(&self, inner: &str, holder: ChannelHolder) -> Result<BoxedStream, ShellError> {
         use crate::watchdog;
 
         let token = watchdog::random_token();
@@ -426,7 +418,10 @@ impl SshSession {
         // The pair's two slots are moved (never cloned) into the two halves that own them: the
         // budget releases a slot on first drop, so a clone dropped early would release it while
         // the stream still held the channel.
-        let HeldPair { data: data_held, sentinel: sentinel_held } = pair;
+        let HeldPair {
+            data: data_held,
+            sentinel: sentinel_held,
+        } = pair;
 
         // Open B first and get its acknowledgement: the sentinel must be alive and listening
         // before A's child could possibly need killing.
@@ -439,7 +434,8 @@ impl SshSession {
             return Err(error);
         }
         let mut sentinel_early = Early::default();
-        if let Err(error) = await_command_reply(&mut sentinel_channel, self, "the sentinel", &mut sentinel_early).await {
+        if let Err(error) = await_command_reply(&mut sentinel_channel, self, "the sentinel", &mut sentinel_early).await
+        {
             close_channel_quietly(&mut data_channel).await;
             close_channel_quietly(&mut sentinel_channel).await;
             drop(data_held);
@@ -469,13 +465,8 @@ impl SshSession {
         // to B before returning. The reader consumes exactly the marker line and forwards all
         // other bytes in order.
         let (pid_sender, pid_receiver) = oneshot::channel::<u32>();
-        let (mut data_stream, reader) = GuardedStream::new_with_marker(
-            data_channel,
-            data_held,
-            data_early,
-            token.clone(),
-            pid_sender,
-        );
+        let (mut data_stream, reader) =
+            GuardedStream::new_with_marker(data_channel, data_held, data_early, token.clone(), pid_sender);
 
         // The window: wait for the marker, then write the PID to B as B's first and only data
         // message. If A's child died before printing a marker, the marker task still reports an
@@ -506,7 +497,10 @@ impl SshSession {
         };
 
         // B's one data message, written now and never again.
-        if let Err(error) = sentinel_channel.data_bytes(watchdog::sentinel_handoff(pid).into_bytes()).await {
+        if let Err(error) = sentinel_channel
+            .data_bytes(watchdog::sentinel_handoff(pid).into_bytes())
+            .await
+        {
             let error = self.channel_failure("the sentinel could not be given the process id", &error);
             data_stream.close().await;
             close_channel_quietly(&mut sentinel_channel).await;
@@ -1259,12 +1253,7 @@ struct WatchdoggedStream {
 }
 
 impl WatchdoggedStream {
-    fn new(
-        data: GuardedStream,
-        sentinel: Channel<Msg>,
-        reader: JoinHandle<()>,
-        sentinel_held: HeldChannel,
-    ) -> Self {
+    fn new(data: GuardedStream, sentinel: Channel<Msg>, reader: JoinHandle<()>, sentinel_held: HeldChannel) -> Self {
         Self {
             data,
             data_reader: Some(reader),

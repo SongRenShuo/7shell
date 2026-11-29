@@ -16,7 +16,9 @@ use std::time::Duration;
 use russh::keys;
 use russh::server::{Auth, Config as ServerConfig, Handler as ServerHandler, Server as _, Session};
 use sevenshell_container::{LineStream, Provider, Runner};
-use sevenshell_ssh::{ChannelHolder, Credential, OpenRequest, Purpose, Route, SshSession, Target, TerminalSize, generate};
+use sevenshell_ssh::{
+    ChannelHolder, Credential, OpenRequest, Purpose, Route, SshSession, Target, TerminalSize, generate,
+};
 use sevenshell_types::{ContainerRuntime, KeyAlgorithm, PresentedHostKey};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -93,7 +95,11 @@ impl ServerHandler for LabHandler {
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
         self.counts.execs.fetch_add(1, Ordering::Relaxed);
-        self.counts.exec_lines.lock().expect("not poisoned").push(command.clone());
+        self.counts
+            .exec_lines
+            .lock()
+            .expect("not poisoned")
+            .push(command.clone());
         session.channel_success(channel)?;
         if command.contains("read pid; while read x") {
             // B: the sentinel. It never speaks and stays open until the client ends it.
@@ -144,7 +150,11 @@ impl Lab {
             let _ = server.run_on_socket(config, &listener).await;
         });
 
-        Lab { port, public_key_blob, counts }
+        Lab {
+            port,
+            public_key_blob,
+            counts,
+        }
     }
 
     async fn carrier(&self) -> Arc<SshSession> {
@@ -156,7 +166,11 @@ impl Lab {
             fingerprint: "SHA256:lab".to_owned(),
         };
         let request = OpenRequest {
-            target: Target { host: "127.0.0.1".to_owned(), port: self.port, user: "person".to_owned() },
+            target: Target {
+                host: "127.0.0.1".to_owned(),
+                port: self.port,
+                user: "person".to_owned(),
+            },
             credential: Credential::Password("not checked".to_owned()),
             terminal_type: String::new(),
             keepalive_seconds: 0,
@@ -209,7 +223,10 @@ impl Lab {
             if lines.len() >= 2 {
                 return lines;
             }
-            assert!(tokio::time::Instant::now() < deadline, "the lab never saw two exec requests");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the lab never saw two exec requests"
+            );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
@@ -237,14 +254,27 @@ async fn a_stopped_events_stream_closes_both_channels_on_the_far_side() {
     let stream: LineStream = provider.events().await.expect("the events stream opens");
     let lines = lab.exec_lines().await;
     assert_eq!(lines.len(), 2, "a follow opens a data channel and a sentinel channel");
-    assert!(lines.iter().any(|line| line.contains("printf \"7SHELL-WD-")), "A carries the marker: {lines:?}");
-    assert!(lines.iter().any(|line| line.contains("read pid; while read x")), "B is the sentinel: {lines:?}");
-    assert_eq!(session.channel_budget().held, 2, "both slots are held while the stream lives: {:?}", session.channel_budget().holders);
+    assert!(
+        lines.iter().any(|line| line.contains("printf \"7SHELL-WD-")),
+        "A carries the marker: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("read pid; while read x")),
+        "B is the sentinel: {lines:?}"
+    );
+    assert_eq!(
+        session.channel_budget().held,
+        2,
+        "both slots are held while the stream lives: {:?}",
+        session.channel_budget().holders
+    );
 
     stream.stop();
 
     lab.until(2, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
-    let closes = lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    let closes = lab
+        .until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes")
+        .await;
     assert_eq!(closes, 2, "both channels owe exactly one Close");
     lab.until_budget_free(&session).await;
 }
@@ -262,13 +292,22 @@ async fn a_log_follow_delivers_its_bytes_and_closes_both_channels() {
         .await
         .expect("the first line arrives")
         .expect("the stream is open");
-    assert_eq!(first, "lab", "the marker line was consumed; the real line passed through");
+    assert_eq!(
+        first, "lab",
+        "the marker line was consumed; the real line passed through"
+    );
     assert_eq!(lab.exec_lines().await.len(), 2);
-    assert_eq!(session.channel_budget().held, 2, "log follow holds both slots: {:?}", session.channel_budget().holders);
+    assert_eq!(
+        session.channel_budget().held,
+        2,
+        "log follow holds both slots: {:?}",
+        session.channel_budget().holders
+    );
 
     stream.stop();
     lab.until(2, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
-    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes")
+        .await;
     lab.until_budget_free(&session).await;
 }
 
@@ -284,7 +323,8 @@ async fn a_dropped_events_stream_closes_both_channels_on_the_far_side() {
     drop(stream);
 
     lab.until(2, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
-    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes")
+        .await;
     lab.until_budget_free(&session).await;
 }
 
@@ -302,7 +342,8 @@ async fn an_image_transfer_stays_a_single_bare_channel() {
         insecure: false,
     };
     let stream: LineStream = provider.image_pull(&transfer).await.expect("the pull stream opens");
-    lab.until(1, |counts| counts.execs.load(Ordering::Relaxed), "execs").await;
+    lab.until(1, |counts| counts.execs.load(Ordering::Relaxed), "execs")
+        .await;
     let lines = lab.counts.exec_lines.lock().expect("not poisoned").clone();
     assert!(
         lines.iter().any(|line| line.contains("docker pull")),
@@ -322,11 +363,28 @@ async fn a_pty_exec_stays_a_single_bare_channel() {
     let session = lab.carrier().await;
     let provider = a_provider(Arc::clone(&session));
 
-    let terminal = provider.open_exec("web", "sh", 100, 40).await.expect("the pty exec opens");
-    lab.until(1, |counts| counts.execs.load(Ordering::Relaxed), "execs").await;
-    let line = lab.counts.exec_lines.lock().expect("not poisoned").first().cloned().expect("one exec");
-    assert!(line.contains("docker exec"), "the exec command crosses as it always has: {line}");
-    assert!(!line.contains("read pid; while read x"), "a pty exec has no sentinel: {line}");
+    let terminal = provider
+        .open_exec("web", "sh", 100, 40)
+        .await
+        .expect("the pty exec opens");
+    lab.until(1, |counts| counts.execs.load(Ordering::Relaxed), "execs")
+        .await;
+    let line = lab
+        .counts
+        .exec_lines
+        .lock()
+        .expect("not poisoned")
+        .first()
+        .cloned()
+        .expect("one exec");
+    assert!(
+        line.contains("docker exec"),
+        "the exec command crosses as it always has: {line}"
+    );
+    assert!(
+        !line.contains("read pid; while read x"),
+        "a pty exec has no sentinel: {line}"
+    );
     drop(terminal);
 }
 
@@ -342,7 +400,7 @@ async fn a_follow_that_cannot_get_its_pair_holds_no_half_open_slot() {
     let budget = session.channel_budget();
     assert_eq!(budget.held, 0, "a fresh carrier holds no channels");
     assert!(
-        budget.holders.get(&ChannelHolder::Sentinel).is_none(),
+        !budget.holders.contains_key(&ChannelHolder::Sentinel),
         "no sentinel slot before any follow"
     );
 }

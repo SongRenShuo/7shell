@@ -269,7 +269,10 @@ mod tests {
         match parser.scan(format!("{tail}after\n").as_bytes()) {
             MarkerScan::Found { bytes, pid } => {
                 assert_eq!(pid, 4242);
-                assert_eq!(bytes, b"after\n", "the marker line is consumed, every other byte survives");
+                assert_eq!(
+                    bytes, b"after\n",
+                    "the marker line is consumed, every other byte survives"
+                );
             }
             other => panic!("the split marker was not found: {other:?}"),
         }
@@ -281,9 +284,7 @@ mod tests {
         let mut parser = MarkerParser::new(token.to_owned());
         // The stream's own output contains a marker with a *different* token and even one with
         // the same prefix but a non-numeric PID. Neither may be swallowed.
-        let output = format!(
-            "log line\n{MARKER_PREFIX}other:9999\n{MARKER_PREFIX}{token}:notapid\nlast\n"
-        );
+        let output = format!("log line\n{MARKER_PREFIX}other:9999\n{MARKER_PREFIX}{token}:notapid\nlast\n");
         match parser.scan(output.as_bytes()) {
             MarkerScan::Pending(bytes) => assert_eq!(bytes, output.as_bytes()),
             other => panic!("a decoy marker was mistaken for ours: {other:?}"),
