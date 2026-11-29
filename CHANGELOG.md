@@ -89,6 +89,14 @@ swatch on the dark card.
 
 #### Fixed
 
+- The monitor panel no longer wears a red banner while a container shell is the tab on screen.
+  Opening a shell in a container lays an ordinary terminal tab over the desk's own session, and
+  the monitor followed it: its handle is a container exec channel, the backend refuses a sample
+  on it with `APP-UNSUPPORTED`, and the panel drew the refusal as if something were broken. The
+  handle now says what it is — `openHandle` marks every tab it creates as riding an exec channel —
+  so the monitor's target neither follows that tab nor picks the channel up as the session's
+  terminal: the panel goes to the same quiet state a local shell gets, and no command is sent to
+  a handle that will only refuse (32d4cc2a).
 - Clicking the notification centre's container-task notice opens the Docker manager on its images
   page instead of its overview: the task a stream end reports is a pull or push, and that is the
   page the manager draws it on — the manager's start page was one missing prop away from being
@@ -165,6 +173,7 @@ swatch on the dark card.
 
 #### 修复
 
+- 容器 shell 成为当前标签时，主机监控面板不再披着红色错误横幅。在容器里打开 shell 会盖下一张普通终端标签、骑在桌面自己的会话上，而监控跟了上去：它的句柄是容器 exec 通道，后端对它的采样请求以 `APP-UNSUPPORTED` 拒答，面板就把这声拒绝画得像坏了什么。句柄现在说明自己是什么——`openHandle` 把它创建的每个标签都标为骑在 exec 通道上——于是监控的 target 既不跟随这张标签，也不会把这条通道当成会话的终端拣走：面板落进与本地 shell 相同的安静状态，也不再向注定拒答的句柄发送命令（32d4cc2a）。
 - 点击通知中心里容器任务的提示，现在直接落在 Docker 管理器的镜像页而不是概览：流结束所报告的任务是一次拉取或推送，管理器画它的地方正是这一页——管理器的起始页离「可以被指定」本就只差一个 prop。让出通道的流结束（事件流为别的流腾出通道而让位）不再被播报成「任务已结束」：它只说明发生了什么，不许诺任何跳转，正如电源与浏览器交接的提示从不指窗口（d9b2663e）。
 - Linux 桌面的部件栏与监测面板不再各持一个定时器打同一条连接。两者都在 2000 ms 上采样，而后端对一条连接只允许一个采样在途，于是慢半拍的那个每个周期都被拒绝为 `APP-BUSY`——桌面显示着真实数字，右边的面板却一直是破折号和一条红条，两者同开多久就持续多久。部件栏现在是监测 store 那份引用计数的轮询的**观看者**：一个所有者、每周期一个采样，两块界面同时显示实时数字（c861de93）。
 - 浏览器里打开的终端重新能画出内容。宿主靠「有几个事件 socket 打开着」判断有没有标签在看，而这个计数在升级处理函数返回的瞬间就归零——那时 socket 一个字节都还没送——于是宿主不喂检测器、也不发任何终端输出。现在计数与 socket 同生命周期，登录横幅与提示符都会作为 `terminal:data` 到达（8d5ab0af）。
