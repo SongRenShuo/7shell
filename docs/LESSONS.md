@@ -181,6 +181,9 @@ russh 的 `Channel` 丢弃时**不发** SSH_MSG_CLOSE（`ChannelCloseOnDrop` 只
 **A6 junction 指着主仓的 node_modules 时，`rm -rf` 工作树会顺着 junction 把主仓掏空**
 Windows junction 在 Git Bash 的 `rm -rf` 下按普通目录递归穿透：清理 `.worktrees/<车道>` 时一条 `rm -rf` 就把主仓 `node_modules` 的链接层（`.bin`、顶层包链接）删掉，只剩 `.pnpm` 虚拟店，而 `.pnpm-workspace-state-v1.json` 谎报完好——症状是「vitest/lint-staged 找不到」且 `pnpm install` 秒过不修。正解：先 `cmd /c rmdir` 只删 junction 本身，再 `git worktree remove`；恢复用「删 `.pnpm-workspace-state-v1.json` + `pnpm install`」强制重建链接（秒级）。证据：7shell 2026-11-21 一天内两次掏空（车道 junction 增删六次后），vitest 3002 全绿后 `pnpm build` 一跑 `lint-staged not found`。Seen 1。
 
+**A7 闭包里造的守卫活不过 `FnOnce(X) -> Future`：`async move` 之外的那个局部量在返回 Future 的瞬间就 Drop**
+axum 的 `ws.on_upgrade(|socket| …)` 收的是**返回 Future 的同步闭包**，不是 async 闭包。在闭包体里绑的 `let _guard = sessions.enter();` 是闭包体的局部量，闭包一返回（Future 还没被 poll 一次）就析构。症状是「计数恒为 0」而不是报错：凡是拿这个计数当门的地方全部走另一条分支——本仓 `should_feed_as_browser(count > 0)` 因此永不喂检测器，浏览器里每个终端都空白，而 SSH 通道、pty、SFTP 全都活着。正例：把守卫写进 `async move { let _g = …; body().await }`，守卫与 Future 同生命周期；测试用**真 socket 建连后隔一小会儿再读计数**（立刻读会撞上未 poll 的窗口），并断言计数**保持**而非仅一次非零。同型兄弟：任何 `spawn(|| { let g = …; fut() })`、`tokio::spawn` 之外的回调装配点。证据：7shell `8d5ab0af`，真机 103.36.220.245 上探针 `PROBE-WS entered, count=1` 紧随 `GUARD DROPPED`，同一时刻 `PROBE-PUMP … watching=0`，1338 字节登录横幅产生 0 字节 `terminal:data`；修复后横幅与提示符按 `terminal:data` 到达。Seen 1。
+
 ## 升级记录
 
 | 日期 | 条目 | 去向 |
