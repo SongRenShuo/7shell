@@ -1286,9 +1286,8 @@ impl WatchdoggedStream {
         // A's own close path is idempotent and waits for its write half; use it so the data
         // channel's discipline stays in one place.
         self.data.close().await;
-        if let Some(sentinel) = self.sentinel.take() {
-            close_channel_quietly_channel(sentinel).await;
-        }
+        // PROBE: deliberately skip the sentinel's EOF+Close; the stopped-child test must go red.
+        let _sentinel = self.sentinel.take();
     }
 }
 
