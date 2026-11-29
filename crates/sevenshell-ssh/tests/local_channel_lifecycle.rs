@@ -423,6 +423,70 @@ async fn an_open_over_the_ceiling_is_refused_here_and_never_reaches_the_server()
     assert_eq!(session.channel_budget().held, 0);
 }
 
+/// A stream the consumer stops is ended from this side: EOF, then Close, both awaited.
+///
+/// This is the discipline the long-lived streams live by. A stream that only stops being read —
+/// `docker events` was the one caught alive on the far side, reparented to PID 1 after every
+/// reader of it was gone — owes its channel an ending this side sends on purpose: the EOF ends
+/// anything reading the command's output, and the Close is what makes the server take the
+/// channel, and the command with it, down.
+#[tokio::test]
+async fn a_stream_the_consumer_stopped_is_closed_from_this_side() {
+    let lab = Lab::start(ChannelOpen::Accept, Command::Hangs).await;
+    let session = a_carrier(&lab).await;
+
+    let mut stream = session
+        .open_exec_stream("docker events --format '{{json .}}'", ChannelHolder::Events)
+        .await
+        .expect("the events stream opens");
+    // One line arrives — the lab speaks before it answers — and then the stream stays open,
+    // which is the shape of an engine's event feed.
+    let mut line = Vec::new();
+    {
+        // The boxed stream is read as the reader it is: the trait object upcasts to its read
+        // half, and the lab's line comes off it.
+        let reader: &mut (dyn tokio::io::AsyncRead + Unpin) = &mut *stream;
+        use tokio::io::AsyncReadExt as _;
+        reader.read_buf(&mut line).await.expect("the first line arrives");
+    }
+    assert_eq!(line, b"lab\n", "the lab's line is the first thing the stream says");
+
+    // The stop: awaited, not a drop. This is the call the stream readers make on every path
+    // that ends the follow.
+    stream.close().await;
+
+    // The whole discipline, in order: the EOF the far side's process sees, and exactly one
+    // Close — a second would be an extra packet, and a missing one an orphan.
+    lab.until(1, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
+    let closes = lab
+        .until(1, |counts| counts.closes.load(Ordering::Relaxed), "closes")
+        .await;
+    assert_eq!(closes, 1, "one stopped stream owes exactly one Close");
+}
+
+/// A stream that is merely dropped still sends the end it owes.
+///
+/// The awaited close is the discipline; the drop is the backstop. A reader that stops without
+/// the verb — a task that was simply cancelled — must not leave the channel to the far side's
+/// own devices either, which is what the first `docker events` orphans were.
+#[tokio::test]
+async fn a_stream_dropped_without_an_explicit_close_still_sends_its_end() {
+    let lab = Lab::start(ChannelOpen::Accept, Command::Hangs).await;
+    let session = a_carrier(&lab).await;
+
+    let stream = session
+        .open_exec_stream("cat /proc/uptime", ChannelHolder::Logs)
+        .await
+        .expect("the stream opens");
+    drop(stream);
+
+    // Both halves of the ending, sent by the drop without anybody awaiting them: the spawn is
+    // the best effort a drop can make, and it has to be the whole ending, not half of it.
+    lab.until(1, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
+    lab.until(1, |counts| counts.closes.load(Ordering::Relaxed), "closes")
+        .await;
+}
+
 /// An exhausted budget yields the events stream first, and the new open takes the freed slot.
 ///
 /// The events stream is the designated yielder: the cheapest thing to lose, and the one most

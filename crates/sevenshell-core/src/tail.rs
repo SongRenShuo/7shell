@@ -113,8 +113,9 @@ impl Core {
                     biased;
                     stopped = stop.recv() => {
                         // `None` means the handle that could stop this was dropped, which is the
-                        // same wish expressed by going away. Breaking drops the channel, and
-                        // dropping the channel is what ends `tail` on the far side.
+                        // same wish expressed by going away. Either way the wish is acted on
+                        // below: the loop ends and the channel is closed, and closing the
+                        // channel is what ends `tail` on the far side.
                         let _ = stopped;
                         break;
                     }
@@ -131,6 +132,11 @@ impl Core {
                     },
                 }
             }
+            // The stop is this side's to complete: the channel is closed with an awaited EOF and
+            // Close, because a `tail -f` left running on a channel nobody holds is an orphan
+            // nobody would think to look for. A tail whose file already ended owes nothing here,
+            // and a close for a channel the server ended is a silence on both ends.
+            source.close().await;
             // A last line without a newline is still a line. Dropping it would hide the last word
             // of everything the file said after its final newline.
             if !pending.is_empty() {

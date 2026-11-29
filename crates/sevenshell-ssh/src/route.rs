@@ -21,9 +21,32 @@ use tokio::task::JoinHandle;
 use crate::SshSession;
 
 /// A stream to somewhere: a socket, or a channel inside a connection.
-pub trait TunnelStream: AsyncRead + AsyncWrite + Unpin + Send {}
+///
+/// The trait carries one verb besides the byte plumbing, because a stream that stops being read
+/// still owes the far side an ending: [`close`](TunnelStream::close) is the deterministic one,
+/// the close this side sends when the consumer stops. The default is for streams whose channel
+/// this crate does not own — a tunnel's `direct-tcpip` channel and a plain socket end with their
+/// bytes — and it does nothing, exactly what those ends did before the verb existed.
+pub trait TunnelStream: AsyncRead + AsyncWrite + Unpin + Send {
+    /// Ends the channel behind this stream from this side: EOF, then Close, both awaited.
+    ///
+    /// Dropping a stream sends nothing on its own — which is how a long-lived command on the far
+    /// side outlives the reader that started it — so a consumer that stops reading calls this
+    /// and waits for it. Calling it twice is allowed; the second is nothing.
+    fn close(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
+}
 
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> TunnelStream for T {}
+impl TunnelStream for russh::ChannelStream<russh::client::Msg> {}
+
+impl TunnelStream for tokio::net::TcpStream {}
+
+#[cfg(windows)]
+impl TunnelStream for tokio::net::windows::named_pipe::NamedPipeClient {}
+
+#[cfg(unix)]
+impl TunnelStream for tokio::net::UnixStream {}
 
 /// A stream whose concrete type a chain of hops makes unknowable at the call site.
 pub type BoxedStream = Box<dyn TunnelStream>;
