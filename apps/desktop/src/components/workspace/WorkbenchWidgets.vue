@@ -7,21 +7,25 @@
  * dead end: the readings point at the windows that can explain them, so pressing one opens the
  * monitor (or, for storage, the system panel's disk tree) rather than doing nothing.
  *
- * The readings come from the same sampler the monitor page uses, over the connection the desktop
- * already holds. The discipline is the one the monitor taught: nobody watching, no sampling. The
- * pump runs only while this desktop is the tab on screen *and* the application window is visible
- * — a desktop that went to another tab, or an application somebody minimised, costs nothing but a
- * stopped timer. Rates (CPU, network) need two samples a known distance apart; the first frame
- * after a pause shows the level readings and waits for the next tick to say a rate, which is
- * honest — a rate made from a stale previous sample would be a number about nothing.
+ * The readings come from the monitor store — the same sample the panel on the right draws, over the
+ * connection the desktop already holds. This column used to carry a pump of its own, and that was
+ * the bug live acceptance found: two timers, both 2000 ms, both claiming the one sampling slot the
+ * connection is held to. One won every interval and the other was refused with `APP-BUSY`, so the
+ * desk read real numbers while the panel beside it drew dashes and a red banner, permanently rather
+ * than once. Now the widget is a *viewer*: it asks the store for samples while it is being watched
+ * and stops asking when it is not, exactly as the panel and the host pages do, and the store's own
+ * refcount makes "both of them mounted" still one poll. The discipline the monitor taught is kept —
+ * nobody watching, no sampling: the widget's share of the count is held only while this desktop is
+ * the tab on screen *and* the application window is visible, and it is dropped when either is not.
  *
  * The CPU and network cards carry a trend strip each — the chart layer's SparklineStrip, sixty
- * samples the pump gathers as it goes — and the storage card a capacity bar. The strips grow only
- * when a sample lands, so a paused pump leaves them standing where they are: a strip that kept
- * growing behind a hidden window would be the sampling discipline's first breach. The tier colours
- * (the storage bar's fill, a hot CPU's number) come from `usageTone` resolved in the workbench
- * family, because the theme's tokens do not follow onto the wallpaper. A different machine resets
- * every reading and every strip — the desk of one host is not the desk of another.
+ * samples the store gathers as it goes — and the storage card a capacity bar. The strips grow only
+ * when a sample lands *and this desk is the one being watched*, so a desk in a background tab, or
+ * a minimised window, leaves them standing where they are rather than showing history gathered for
+ * somebody else's view. The tier colours (the storage bar's fill, a hot CPU's number) come from
+ * `usageTone` resolved in the workbench family, because the theme's tokens do not follow onto the
+ * wallpaper. A different machine resets every strip — the desk of one host is not the desk of
+ * another — and the store forgets its own readings at the same moment.
  *
  * The enabled set is handed in; what it means and where it lives is the pane's business.
  */
@@ -32,12 +36,12 @@ import { useI18n } from "vue-i18n";
 
 import SparklineStrip from "@/components/charts/SparklineStrip.vue";
 import { TONE_WORKBENCH } from "@/components/charts/tone";
-import { backend } from "@/lib/backend/api";
+import { isLoopback } from "@/lib/monitor/rates";
 import { usageTone, type WorkbenchWidgetId } from "@/lib/workbench/desktopWidgets";
-import type { HostMetrics } from "@/types/monitor";
+import { useMonitorStore } from "@/stores/monitor";
 
 const props = defineProps<{
-  /** The connection handle the readings ride on; null means nothing to sample. */
+  /** The connection handle the readings are about; null means nothing to sample. */
   handle: string | null;
   /** Whether this desktop is the tab on screen. A hidden desktop reads nothing. */
   active: boolean;
@@ -51,37 +55,33 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-
-/** How often the machine is asked, while somebody is watching. */
-const SAMPLE_INTERVAL_MS = 2_000;
+const monitor = useMonitorStore();
 
 /**
  * How many samples the trend strips keep. Sixty twos are two minutes of history — the shape the
- * plan asked the desk to hold, gathered by the pump itself, with no buffer of its own to sample.
+ * plan asked the desk to hold, gathered by the store's poll rather than by a buffer of its own to
+ * sample.
  */
 const TREND_POINTS = 60;
 
-const latest = ref<HostMetrics | null>(null);
-const previous = ref<HostMetrics | null>(null);
-/** The busy share and the throughput, as the pump sampled them: the strips' own history. */
+/** The busy share and the throughput, as they were sampled: the strips' own history. */
 const cpuTrend = ref<number[]>([]);
 const netTrend = ref<number[]>([]);
-let ticker: ReturnType<typeof setInterval> | undefined;
-let onVisibility: (() => void) | undefined;
 /**
- * Whether one sample is still on its way.
+ * Whether this desk is one of the store's callers right now.
  *
- * The tick skips rather than overlaps: two samples in flight at once are two commands on the
- * connection the terminal is typing into, and a sample slower than the interval — a `df` on a
- * busy NAS is the usual one — would otherwise stack a channel for every tick that passed it.
+ * Held rather than inferred from `shouldPump()`, because the store counts callers: a `start()` that
+ * ran twice for one widget would keep the poll alive after the widget had stopped caring, and a
+ * `stop()` for a caller that never joined would end somebody else's poll.
  */
-let inFlight = false;
+let pumping = false;
+let onVisibility: (() => void) | undefined;
 
 function visible(): boolean {
   return typeof document === "undefined" || document.visibilityState === "visible";
 }
 
-/** Whether the pump should be running: a watching desktop, a live handle, a visible application. */
+/** Whether the readings should be running: a watching desktop, a live handle, a visible application. */
 function shouldPump(): boolean {
   return props.active && props.handle !== null && visible();
 }
@@ -94,27 +94,53 @@ function pushTrend(series: number[], value: number): void {
   }
 }
 
-/** A different machine is a different desk: every reading and strip starts over with it. */
+/** A different machine is a different desk: every strip starts over with it. */
 function resetReadings(): void {
-  latest.value = null;
-  previous.value = null;
   cpuTrend.value = [];
   netTrend.value = [];
 }
 
-async function sample(): Promise<void> {
-  const handle = props.handle;
-  if (handle === null || inFlight) {
+/**
+ * The sample this desk may draw: the store's, and only while it is about this desk's connection.
+ *
+ * The store holds one sample for whichever connection is on screen, and the panel follows that
+ * same one — so the guard is not defensive noise but the thing that keeps a background desk from
+ * drawing the machine somebody switched to. The handle is the identity that matters; the store's
+ * sample carries no handle of its own for the same reason it carries no session id.
+ */
+const latest = computed(() => (monitor.target?.handle === props.handle ? monitor.sample : null));
+
+/** Joins the store's poll while this desk is watched, and leaves it when it is not. */
+function startPump(): void {
+  if (pumping || !shouldPump()) {
     return;
   }
+  pumping = true;
+  monitor.start();
+}
 
-  inFlight = true;
-  try {
-    const next = await backend.monitor.sample(handle);
-    previous.value = latest.value;
-    latest.value = next;
-    // The strips grow only here — a sample that landed. A paused pump freezes them where they
-    // stand, which is the discipline the readings already keep: nothing about nothing.
+function stopPump(): void {
+  if (!pumping) {
+    return;
+  }
+  pumping = false;
+  monitor.stop();
+}
+
+/**
+ * The strips grow when a sample lands under this desk's own eyes.
+ *
+ * Both halves are the rule: a sample is a sample for whichever desk the store was reading, and a
+ * desk in a background tab has no business showing history gathered while somebody worked
+ * elsewhere. Nothing is pushed while the pump is stopped, so a strip stands still across a pause
+ * instead of jumping to a shape nobody watched.
+ */
+watch(
+  () => monitor.sample,
+  (next, was) => {
+    if (next === null || next === was || !shouldPump() || monitor.target?.handle !== props.handle) {
+      return;
+    }
     const busy = cpuPercent.value;
     if (busy !== null) {
       pushTrend(cpuTrend.value, busy);
@@ -123,30 +149,8 @@ async function sample(): Promise<void> {
     if (rates !== null) {
       pushTrend(netTrend.value, rates.received + rates.sent);
     }
-  } catch {
-    // A sample that failed leaves the last readings on the desk: a widget that blinked away on a
-    // hiccup would be a widget less useful than no widget.
-  } finally {
-    inFlight = false;
-  }
-}
-
-function startPump(): void {
-  if (ticker !== undefined || !shouldPump()) {
-    return;
-  }
-  void sample();
-  ticker = setInterval(() => {
-    void sample();
-  }, SAMPLE_INTERVAL_MS);
-}
-
-function stopPump(): void {
-  if (ticker !== undefined) {
-    clearInterval(ticker);
-    ticker = undefined;
-  }
-}
+  },
+);
 
 watch(
   () => [props.active, props.handle] as const,
@@ -206,63 +210,43 @@ const load = computed(() => {
 });
 
 /**
- * The CPU's busy share, from the tick counters two samples apart.
+ * The CPU's busy share, from the tick counters the store compared across two samples.
  *
- * A rate needs a known distance between the counters; with one sample there is no distance yet, and
- * the card waits rather than inventing one.
+ * A rate needs a known distance between the counters, and the store already refused to make one
+ * across a gap it did not see — the widget asks the store and says a dash when there is no
+ * interval, rather than inventing one from a pair it happens to hold.
  */
 const cpuPercent = computed(() => {
-  const now = latest.value?.cpu;
-  const before = previous.value?.cpu;
-  if (now === null || now === undefined || before === null || before === undefined) {
+  if (latest.value === null || monitor.cpuPercent === null) {
     return null;
   }
-  const totalDelta = now.totalTicks - before.totalTicks;
-  const idleDelta = now.idleTicks - before.idleTicks;
-  if (totalDelta <= 0) {
-    return null;
-  }
-  const busy = totalDelta - idleDelta;
-  return Math.min(100, Math.max(0, Math.round((busy / totalDelta) * 100)));
+  return Math.round(monitor.cpuPercent);
 });
 
 /**
- * Bytes per second across the machine's real interfaces, from the counters two samples apart.
+ * Bytes per second across the machine's real interfaces, from the rates the store measured.
  *
  * Loopback is traffic talking to itself — a widget that counted it would show a busy machine
  * whenever something used the Docker bridge — so it is left out, the way the monitor page leaves
- * it out of its per-interface list.
+ * it out of its own per-interface list. No interface moved this interval: the reading is a dash,
+ * not a zero.
  */
-function ratesOf(now: HostMetrics, before: HostMetrics): { received: number; sent: number } | null {
-  const seconds = (now.sampledAt - before.sampledAt) / 1000;
-  if (seconds <= 0) {
+const netRates = computed(() => {
+  if (latest.value === null) {
     return null;
   }
-  // The baseline is the *previous* sample's counters: the delta is now minus was, per interface,
-  // and an interface the previous sample never saw contributes its whole count — arriving mid-walk.
-  const was = new Map(before.network.map((entry) => [entry.name, entry]));
   let received = 0;
   let sent = 0;
-  for (const entry of now.network) {
-    if (entry.name === "lo") {
+  let measured = false;
+  for (const rate of monitor.rates) {
+    if (isLoopback(rate.name)) {
       continue;
     }
-    const baseline = was.get(entry.name);
-    const baselineReceived = baseline?.receivedBytes ?? 0;
-    const baselineSent = baseline?.transmittedBytes ?? 0;
-    received += Math.max(0, entry.receivedBytes - baselineReceived);
-    sent += Math.max(0, entry.transmittedBytes - baselineSent);
+    measured = true;
+    received += rate.received;
+    sent += rate.transmitted;
   }
-  return { received: Math.round(received / seconds), sent: Math.round(sent / seconds) };
-}
-
-const netRates = computed(() => {
-  const now = latest.value;
-  const before = previous.value;
-  if (now === null || before === null) {
-    return null;
-  }
-  return ratesOf(now, before);
+  return measured ? { received: Math.round(received), sent: Math.round(sent) } : null;
 });
 
 /** The fullest real filesystem's usage, which is what a storage widget means on a server. */
