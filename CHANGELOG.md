@@ -90,6 +90,11 @@ swatch on the dark card.
   read real numbers while the panel beside it drew dashes and a red banner for as long as both
   were open. The column is now a viewer of the monitor store's refcounted poll: one owner, one
   sample per interval, and both surfaces showing live numbers at once (c861de93).
+- A terminal opened in a browser draws again. The host counts an open event socket so its pump can
+  tell whether a tab is watching, and that counter fell to zero the moment the socket's upgrade
+  handler returned — before the socket had served a byte — so the host fed no detector and sent no
+  terminal output at all. The count now lives with the socket, and a login banner and prompt arrive
+  as `terminal:data` (8d5ab0af).
 - A desktop handed to a browser no longer feeds one terminal from two ZMODEM detectors. The desktop
   stands down while a tab carries it, the host feeds only while a tab is watching, and the two
   answers are one rule read two ways, so a test can assert that exactly one host feeds in every
@@ -141,6 +146,7 @@ swatch on the dark card.
 #### 修复
 
 - Linux 桌面的部件栏与监测面板不再各持一个定时器打同一条连接。两者都在 2000 ms 上采样，而后端对一条连接只允许一个采样在途，于是慢半拍的那个每个周期都被拒绝为 `APP-BUSY`——桌面显示着真实数字，右边的面板却一直是破折号和一条红条，两者同开多久就持续多久。部件栏现在是监测 store 那份引用计数的轮询的**观看者**：一个所有者、每周期一个采样，两块界面同时显示实时数字（c861de93）。
+- 浏览器里打开的终端重新能画出内容。宿主靠「有几个事件 socket 打开着」判断有没有标签在看，而这个计数在升级处理函数返回的瞬间就归零——那时 socket 一个字节都还没送——于是宿主不喂检测器、也不发任何终端输出。现在计数与 socket 同生命周期，登录横幅与提示符都会作为 `terminal:data` 到达（8d5ab0af）。
 - 交接给浏览器的桌面不再用两个 ZMODEM 检测器喂同一个终端。桌面在标签承载时让位，宿主只在有标签看着时喂，两个答案是从同一条规则读出来的两个方向，因此测试可以断言「任何状态下恰好一个宿主在喂」（222fde80、9f53a2ce）。
 - `pnpm docs:build` 自两份章程引用了一处 `{{…}}` 格式串起就一直失败——Vue 模板编译器把它当插值。两处改用 `v-pre`，站点重新可构建（de4f6aa2）。
 - 计划在两个方向上对回了代码：十几个复选框仍称开放的项目被勾上并附交付提交，两个代码从没做过的没有勾，验收清单许诺的压缩被如实记为未接线（5077ca7b、0afb4705、12245910、0fc84bce）。
