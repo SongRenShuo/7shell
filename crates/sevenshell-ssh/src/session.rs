@@ -423,6 +423,10 @@ impl SshSession {
         } = self
             .open_watchdogged_channel_pair("a watchdogged stream", holder)
             .await?;
+        // The pair's two slots are moved (never cloned) into the two halves that own them: the
+        // budget releases a slot on first drop, so a clone dropped early would release it while
+        // the stream still held the channel.
+        let HeldPair { data: data_held, sentinel: sentinel_held } = pair;
 
         // Open B first and get its acknowledgement: the sentinel must be alive and listening
         // before A's child could possibly need killing.
@@ -430,14 +434,16 @@ impl SshSession {
             let error = self.channel_failure("`the sentinel` could not be started", &error);
             close_channel_quietly(&mut data_channel).await;
             close_channel_quietly(&mut sentinel_channel).await;
-            drop(pair);
+            drop(data_held);
+            drop(sentinel_held);
             return Err(error);
         }
         let mut sentinel_early = Early::default();
         if let Err(error) = await_command_reply(&mut sentinel_channel, self, "the sentinel", &mut sentinel_early).await {
             close_channel_quietly(&mut data_channel).await;
             close_channel_quietly(&mut sentinel_channel).await;
-            drop(pair);
+            drop(data_held);
+            drop(sentinel_held);
             return Err(error);
         }
 
@@ -446,14 +452,16 @@ impl SshSession {
             let error = self.channel_failure("`the stream command` could not be started", &error);
             close_channel_quietly(&mut data_channel).await;
             close_channel_quietly(&mut sentinel_channel).await;
-            drop(pair);
+            drop(data_held);
+            drop(sentinel_held);
             return Err(error);
         }
         let mut data_early = Early::default();
         if let Err(error) = await_command_reply(&mut data_channel, self, "the stream command", &mut data_early).await {
             close_channel_quietly(&mut data_channel).await;
             close_channel_quietly(&mut sentinel_channel).await;
-            drop(pair);
+            drop(data_held);
+            drop(sentinel_held);
             return Err(error);
         }
 
@@ -463,7 +471,7 @@ impl SshSession {
         let (pid_sender, pid_receiver) = oneshot::channel::<u32>();
         let (mut data_stream, reader) = GuardedStream::new_with_marker(
             data_channel,
-            pair.data.clone(),
+            data_held,
             data_early,
             token.clone(),
             pid_sender,
@@ -478,7 +486,7 @@ impl SshSession {
             Ok(Err(_)) => {
                 data_stream.close().await;
                 close_channel_quietly(&mut sentinel_channel).await;
-                drop(pair);
+                drop(sentinel_held);
                 return Err(ShellError::ssh_channel_failed(
                     &self.host,
                     self.port,
@@ -488,7 +496,7 @@ impl SshSession {
             Err(_) => {
                 data_stream.close().await;
                 close_channel_quietly(&mut sentinel_channel).await;
-                drop(pair);
+                drop(sentinel_held);
                 return Err(ShellError::ssh_channel_failed(
                     &self.host,
                     self.port,
@@ -502,11 +510,11 @@ impl SshSession {
             let error = self.channel_failure("the sentinel could not be given the process id", &error);
             data_stream.close().await;
             close_channel_quietly(&mut sentinel_channel).await;
-            drop(pair);
+            drop(sentinel_held);
             return Err(error);
         }
 
-        let stream = WatchdoggedStream::new(data_stream, sentinel_channel, reader, pair);
+        let stream = WatchdoggedStream::new(data_stream, sentinel_channel, reader, sentinel_held);
         Ok(Box::new(stream))
     }
 
@@ -1255,13 +1263,13 @@ impl WatchdoggedStream {
         data: GuardedStream,
         sentinel: Channel<Msg>,
         reader: JoinHandle<()>,
-        pair: HeldPair,
+        sentinel_held: HeldChannel,
     ) -> Self {
         Self {
             data,
             data_reader: Some(reader),
             sentinel: Some(sentinel),
-            _sentinel_held: pair.sentinel,
+            _sentinel_held: sentinel_held,
             closed: Arc::new(AtomicBool::new(false)),
         }
     }

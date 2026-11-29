@@ -5248,6 +5248,7 @@ dependencies = [
  "sevenshell-ssh",
  "sevenshell-term",
  "sevenshell-types",
+ "tempfile",
  "tokio",
  "uuid",
 ]

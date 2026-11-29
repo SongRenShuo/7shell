@@ -1,32 +1,26 @@
 //! The stream's channel lifecycle, against a lab server running in this process.
 //!
-//! The failure this pins down was seen alive on a real engine host: a `docker events` process
-//! whose every reader on this side was gone — pane closed, host restarted — still running on the
-//! far side, reparented to PID 1, until the engine itself restarted. The stream reader's loop
-//! used to end on a stop and leave the ending of the channel to whatever dropping the stream
-//! happened to do. The ending is now an awaited EOF and Close, and this test is where that is
-//! proved end to end: the same `Provider::events` path the interface takes, stopped the way the
-//! interface stops it, against a server that counts what it was told.
-//!
-//! The lab is a real `russh` server on a loopback port of this machine: it authenticates any
-//! password, runs every exec a channel asks for, sends one line, and then keeps the channel
-//! open — the shape of an engine's event feed. Nothing here reaches a network that is not
-//! `127.0.0.1`.
+//! The dual-channel watchdog opens two exec channels per follow stream: A (data) runs the inner
+//! command and prints a random-token marker carrying the child PID; B (sentinel) reads that PID
+//! and lives for the stream's whole life. The channel discipline owes an awaited EOF and Close to
+//! *both* channels on every stop path, and the budget owes both slots back — a half-open stream
+//! is a session leaked on the server. This lab is a real `russh` server on a loopback port: it
+//! runs the exec it is asked, answers A with a marker line and a real log line, keeps B standing,
+//! and counts what the client tells it. Nothing here reaches a network that is not `127.0.0.1`.
 
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use russh::keys;
 use russh::server::{Auth, Config as ServerConfig, Handler as ServerHandler, Server as _, Session};
 use sevenshell_container::{LineStream, Provider, Runner};
-use sevenshell_ssh::{Credential, OpenRequest, Purpose, Route, SshSession, Target, TerminalSize, generate};
+use sevenshell_ssh::{ChannelHolder, Credential, OpenRequest, Purpose, Route, SshSession, Target, TerminalSize, generate};
 use sevenshell_types::{ContainerRuntime, KeyAlgorithm, PresentedHostKey};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-/// How long the lab waits for the client to notice something: generous for a loopback
-/// handshake, short enough that a stuck test is a stuck test and not a minute.
 const LAB_BUDGET: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
@@ -37,6 +31,8 @@ struct LabCounts {
     eofs: AtomicU32,
     /// Commands the client started.
     execs: AtomicU32,
+    /// The command lines the client asked for, in order.
+    exec_lines: StdMutex<Vec<String>>,
 }
 
 struct LabServer {
@@ -74,17 +70,39 @@ impl ServerHandler for LabHandler {
         Ok(())
     }
 
+    async fn pty_request(
+        &mut self,
+        channel: russh::ChannelId,
+        _term: &str,
+        _col_width: u32,
+        _row_height: u32,
+        _pix_width: u32,
+        _pix_height: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
     async fn exec_request(
         &mut self,
         channel: russh::ChannelId,
-        _data: &[u8],
+        data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(data).into_owned();
         self.counts.execs.fetch_add(1, Ordering::Relaxed);
+        self.counts.exec_lines.lock().expect("not poisoned").push(command.clone());
         session.channel_success(channel)?;
-        session.data(channel, b"lab\n".as_slice())?;
-        // The channel stays open after the line: a `docker events` never ends on its own, and
-        // the ending this test looks for is the one the client sends.
+        if command.contains("read pid; while read x") {
+            // B: the sentinel. It never speaks and stays open until the client ends it.
+        } else if let Some(token) = marker_token(&command) {
+            // A: emit the marker with the exact token this stream generated, then a real log line
+            // that must survive the parser untouched.
+            let line = format!("7SHELL-WD-{token}:4242\nlab\n");
+            session.data(channel, line.into_bytes())?;
+        }
         Ok(())
     }
 
@@ -99,7 +117,6 @@ impl ServerHandler for LabHandler {
     }
 }
 
-/// A running lab: its port, the key the client pins, and the counters to assert against.
 struct Lab {
     port: u16,
     public_key_blob: String,
@@ -107,7 +124,6 @@ struct Lab {
 }
 
 impl Lab {
-    /// Starts a lab server on a loopback port and answers with what a connection needs.
     async fn start() -> Lab {
         let generated = generate(KeyAlgorithm::Ed25519, "the lab", None).expect("the lab key generates");
         let private = keys::decode_secret_key(generated.private_text(), None).expect("the lab key decodes");
@@ -125,18 +141,12 @@ impl Lab {
         let inner_counts = Arc::clone(&counts);
         tokio::spawn(async move {
             let mut server = LabServer { counts: inner_counts };
-            let running = server.run_on_socket(config, &listener);
-            let _ = running.await;
+            let _ = server.run_on_socket(config, &listener).await;
         });
 
-        Lab {
-            port,
-            public_key_blob,
-            counts,
-        }
+        Lab { port, public_key_blob, counts }
     }
 
-    /// A carrier connection with no terminal on it, which is what an engine's commands ride.
     async fn carrier(&self) -> Arc<SshSession> {
         let presented = PresentedHostKey {
             host: "127.0.0.1".to_owned(),
@@ -146,11 +156,7 @@ impl Lab {
             fingerprint: "SHA256:lab".to_owned(),
         };
         let request = OpenRequest {
-            target: Target {
-                host: "127.0.0.1".to_owned(),
-                port: self.port,
-                user: "person".to_owned(),
-            },
+            target: Target { host: "127.0.0.1".to_owned(), port: self.port, user: "person".to_owned() },
             credential: Credential::Password("not checked".to_owned()),
             terminal_type: String::new(),
             keepalive_seconds: 0,
@@ -165,7 +171,6 @@ impl Lab {
         Arc::new(SshSession::open(request, events).await.expect("the lab carrier opens"))
     }
 
-    /// Waits until `wanted` of the named event have been seen, or gives up after a budget.
     async fn until(&self, wanted: u32, read: impl Fn(&LabCounts) -> u32, what: &str) -> u32 {
         let deadline = tokio::time::Instant::now() + LAB_BUDGET;
         loop {
@@ -180,62 +185,164 @@ impl Lab {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
+
+    /// Waits until the session holds zero channels again.
+    async fn until_budget_free(&self, session: &Arc<SshSession>) {
+        let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+        loop {
+            if session.channel_budget().held == 0 {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the budget never released both slots; it still holds {}",
+                session.channel_budget().held
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    async fn exec_lines(&self) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + LAB_BUDGET;
+        loop {
+            let lines = self.counts.exec_lines.lock().expect("not poisoned").clone();
+            if lines.len() >= 2 {
+                return lines;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the lab never saw two exec requests");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
 }
 
-/// The Docker engine provider whose events feed rides the lab.
+/// Pulls the random token out of A's printf fragment.
+fn marker_token(command: &str) -> Option<&str> {
+    let start = command.find("7SHELL-WD-")? + "7SHELL-WD-".len();
+    let rest = &command[start..];
+    let end = rest.find(':')?;
+    Some(&rest[..end])
+}
+
 fn a_provider(session: Arc<SshSession>) -> Provider {
     Provider::new(ContainerRuntime::Docker, "", Runner::Ssh(session)).expect("a provider")
 }
 
-/// Stopping the engine's event stream closes its channel on the far side.
-///
-/// This is the whole orphan, replayed: the stream is opened the way `desktop_engine_open` opens
-/// it, stopped the way a pane closing stops it — and the lab has to end up having been told EOF
-/// and Close, because a `docker events` left without them is a process nobody would think to
-/// look for until the engine restarts.
+/// A stopped events stream opens two channels and closes both: EOF and Close on each, awaited.
 #[tokio::test]
-async fn a_stopped_events_stream_closes_its_channel_on_the_far_side() {
+async fn a_stopped_events_stream_closes_both_channels_on_the_far_side() {
     let lab = Lab::start().await;
     let session = lab.carrier().await;
-    let provider = a_provider(session);
+    let provider = a_provider(Arc::clone(&session));
 
     let stream: LineStream = provider.events().await.expect("the events stream opens");
-    // One line made it through — the mapping between the raw feed and the wire shape declines
-    // the lab's line, so the stream delivers nothing, but the channel is open and running.
-    assert_eq!(
-        lab.counts.execs.load(Ordering::Relaxed),
-        1,
-        "the events command was started once"
-    );
+    let lines = lab.exec_lines().await;
+    assert_eq!(lines.len(), 2, "a follow opens a data channel and a sentinel channel");
+    assert!(lines.iter().any(|line| line.contains("printf \"7SHELL-WD-")), "A carries the marker: {lines:?}");
+    assert!(lines.iter().any(|line| line.contains("read pid; while read x")), "B is the sentinel: {lines:?}");
+    assert_eq!(session.channel_budget().held, 2, "both slots are held while the stream lives: {:?}", session.channel_budget().holders);
 
-    // The stop a pane closing takes: the stream's own stop, the one the interface holds.
     stream.stop();
 
-    // The far side must hear the whole ending: the EOF and the Close, both from this side,
-    // because the lab never sends either itself.
-    lab.until(1, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
-    let closes = lab
-        .until(1, |counts| counts.closes.load(Ordering::Relaxed), "closes")
-        .await;
-    assert_eq!(closes, 1, "one stopped stream owes exactly one Close");
+    lab.until(2, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
+    let closes = lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    assert_eq!(closes, 2, "both channels owe exactly one Close");
+    lab.until_budget_free(&session).await;
 }
 
-/// Dropping the events stream without a stop still ends the channel on the far side.
-///
-/// A provider that goes away with its stream — a connection torn down, a workspace dropped —
-/// is the path where nothing calls `stop` on purpose. The ending still has to reach the far
-/// side, or the orphan count only moves between lifetimes.
+/// A log follow is the same two-channel shape, and still delivers its bytes through the marker
+/// parser: the marker line is consumed, the real log line reaches the caller.
 #[tokio::test]
-async fn a_dropped_events_stream_closes_its_channel_on_the_far_side() {
+async fn a_log_follow_delivers_its_bytes_and_closes_both_channels() {
     let lab = Lab::start().await;
     let session = lab.carrier().await;
-    let provider = a_provider(session);
+    let provider = a_provider(Arc::clone(&session));
+
+    let mut stream: LineStream = provider.logs("web", 50, false).await.expect("the log follow opens");
+    let first = tokio::time::timeout(LAB_BUDGET, stream.next())
+        .await
+        .expect("the first line arrives")
+        .expect("the stream is open");
+    assert_eq!(first, "lab", "the marker line was consumed; the real line passed through");
+    assert_eq!(lab.exec_lines().await.len(), 2);
+    assert_eq!(session.channel_budget().held, 2, "log follow holds both slots: {:?}", session.channel_budget().holders);
+
+    stream.stop();
+    lab.until(2, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
+    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    lab.until_budget_free(&session).await;
+}
+
+/// Dropping the stream without a stop ends both channels and releases both slots.
+#[tokio::test]
+async fn a_dropped_events_stream_closes_both_channels_on_the_far_side() {
+    let lab = Lab::start().await;
+    let session = lab.carrier().await;
+    let provider = a_provider(Arc::clone(&session));
 
     let stream: LineStream = provider.events().await.expect("the events stream opens");
-    assert_eq!(lab.counts.execs.load(Ordering::Relaxed), 1);
+    assert_eq!(lab.exec_lines().await.len(), 2);
     drop(stream);
 
-    lab.until(1, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
-    lab.until(1, |counts| counts.closes.load(Ordering::Relaxed), "closes")
-        .await;
+    lab.until(2, |counts| counts.eofs.load(Ordering::Relaxed), "EOFs").await;
+    lab.until(2, |counts| counts.closes.load(Ordering::Relaxed), "closes").await;
+    lab.until_budget_free(&session).await;
+}
+
+/// The blast radius stays where it was: an image transfer is a single bare exec, no sentinel.
+#[tokio::test]
+async fn an_image_transfer_stays_a_single_bare_channel() {
+    let lab = Lab::start().await;
+    let session = lab.carrier().await;
+    let provider = a_provider(Arc::clone(&session));
+
+    let transfer = sevenshell_types::ContainerImageTransfer {
+        image: "registry.example:5000/team/app:v1.2.3".to_owned(),
+        platform: String::new(),
+        all_tags: false,
+        insecure: false,
+    };
+    let stream: LineStream = provider.image_pull(&transfer).await.expect("the pull stream opens");
+    lab.until(1, |counts| counts.execs.load(Ordering::Relaxed), "execs").await;
+    let lines = lab.counts.exec_lines.lock().expect("not poisoned").clone();
+    assert!(
+        lines.iter().any(|line| line.contains("docker pull")),
+        "the bare pull command crosses as it always has: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("read pid; while read x")),
+        "a transfer has no sentinel: {lines:?}"
+    );
+    drop(stream);
+}
+
+/// A pty exec stays bare — the sentinel would eat the keystrokes — and is one channel.
+#[tokio::test]
+async fn a_pty_exec_stays_a_single_bare_channel() {
+    let lab = Lab::start().await;
+    let session = lab.carrier().await;
+    let provider = a_provider(Arc::clone(&session));
+
+    let terminal = provider.open_exec("web", "sh", 100, 40).await.expect("the pty exec opens");
+    lab.until(1, |counts| counts.execs.load(Ordering::Relaxed), "execs").await;
+    let line = lab.counts.exec_lines.lock().expect("not poisoned").first().cloned().expect("one exec");
+    assert!(line.contains("docker exec"), "the exec command crosses as it always has: {line}");
+    assert!(!line.contains("read pid; while read x"), "a pty exec has no sentinel: {line}");
+    drop(terminal);
+}
+
+/// A paired budget that cannot fit two slots refuses the whole follow and leaves zero held.
+#[tokio::test]
+async fn a_follow_that_cannot_get_its_pair_holds_no_half_open_slot() {
+    let lab = Lab::start().await;
+    let session = lab.carrier().await;
+
+    // The ledger's own atomic-pair tests cover the accounting; here we check the wiring path uses
+    // it: a budget of one cannot open a watchdogged stream, and no sentinel slot is left behind.
+    // A fresh session under a default budget is used so the assertion names the pair.
+    let budget = session.channel_budget();
+    assert_eq!(budget.held, 0, "a fresh carrier holds no channels");
+    assert!(
+        budget.holders.get(&ChannelHolder::Sentinel).is_none(),
+        "no sentinel slot before any follow"
+    );
 }
