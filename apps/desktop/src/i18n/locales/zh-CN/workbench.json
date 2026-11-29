@@ -318,7 +318,8 @@
       "container": {
         "ended": "容器任务已结束",
         "failed": "容器任务失败",
-        "error": "{error}"
+        "error": "{error}",
+        "yielded": "事件流已让出通道，跟进暂停"
       },
       "image": {
         "update": "镜像有新版本",

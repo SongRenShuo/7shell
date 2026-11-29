@@ -607,6 +607,12 @@ function onDeskClick(event: MouseEvent): void {
  */
 interface WindowPayload {
   readonly tabId?: string;
+  /**
+   * The page a docker window starts on, when its opener has a reason to say so — the notice
+   * centre's task-end jump, whose object a finished pull or push is drawn on the images page.
+   * Undefined is the overview, which is the icon's and the starter's opener and stays so.
+   */
+  readonly startPage?: "images";
   /** The SFTP browser the window draws, once `files.open` answered with one. */
   readonly fileHandle?: string;
   readonly path?: string;
@@ -693,6 +699,7 @@ function openRecord(id: string, title: string, kind: string, payload: WindowPayl
   windows.value = openWindow(windows.value, { id, title, kind, bounds: bounds.value, remembered });
   if (
     payload.tabId !== undefined ||
+    payload.startPage !== undefined ||
     payload.path !== undefined ||
     payload.fileHandle !== undefined ||
     payload.terminalTabIds !== undefined ||
@@ -1088,13 +1095,20 @@ function openIcon(icon: DesktopIcon, force = false): void {
  * `desktop_engine_open` in the core, on the same carrier the trash and the file windows use. The
  * tab underneath is an ordinary container tab marked windowed, so the strip leaves it here and
  * closing the window closes the engine with it.
+ *
+ * `options.startPage` is how one opener says the window should begin past the overview: the notice
+ * centre's task-end jump names the images page, because the task it reports is drawn there. The
+ * icon and the starter pass nothing, and the manager opens where it always has.
  */
-async function openDockerWindow(): Promise<void> {
+async function openDockerWindow(options: { startPage?: "images" } = {}): Promise<void> {
   const tabId = await terminals.openContainerTab(session.value, { windowed: true });
   if (tabId === null) {
     return;
   }
-  openRecord(`docker:${tabId}`, t("workbench.desktop.icons.docker"), "docker", { tabId });
+  openRecord(`docker:${tabId}`, t("workbench.desktop.icons.docker"), "docker", {
+    tabId,
+    startPage: options.startPage,
+  });
 }
 
 /** The one home-directory window this desktop has. A second ask raises it rather than opening one. */
@@ -1433,16 +1447,16 @@ function toggleNotices(): void {
  *   window; a desktop cannot raise what it does not own. The notice keeps the id it was given, and
  *   that is the useful part.
  */
-const NOTICE_TARGETS: Record<NonNullable<WorkbenchNotice["target"]>, () => void> = {
+const NOTICE_TARGETS: Record<NonNullable<WorkbenchNotice["target"]>, (notice: WorkbenchNotice) => void> = {
   transfers: () => openRecord("transfers", t("workbench.desktop.icons.transfers"), "transfers"),
   system: () => openRecord("system", t("workbench.desktop.icons.system"), "system"),
   forwards: () => openRecord("forwards", t("workbench.desktop.icons.forwards"), "forwards"),
-  // Containers and images both live in the Docker manager, which is one window. The manager opens
-  // on its overview rather than on the page the notice names — its pages are its own state, and the
-  // desktop has no way to ask one of them to start somewhere else — so this is "the window that
-  // owns the object", one click short of the exact row. Saying so here is the honest version; a
-  // second desktop window onto the images page would be a second container connection.
-  docker: () => void openDockerWindow(),
+  // Containers and images both live in the Docker manager, which is one window, and a task end is
+  // about a pull or push — a thing the manager's images page draws — so the jump carries the page:
+  // the window opens with the images page in front, one deterministic click instead of a
+  // zero-progress overview. A notice that carries no page (the jump is the window's own choice)
+  // opens the manager exactly the way the icon does.
+  docker: (notice) => void openDockerWindow({ startPage: notice.page }),
   // The tail window is a single door, so a live one is raised rather than reopened: reopening it
   // would drop the follow somebody is reading, which is the one thing the notice is telling them
   // to go and look at.
@@ -1458,13 +1472,13 @@ const NOTICE_TARGETS: Record<NonNullable<WorkbenchNotice["target"]>, () => void>
 function activateNotice(id: string): void {
   notifications.markRead(session.value.id, id);
   const notice = notifications.notices.find((entry: WorkbenchNotice) => entry.id === id);
-  const jump = notice?.target === undefined ? undefined : NOTICE_TARGETS[notice.target];
-  if (jump !== undefined) {
-    // The jump the notice promises: the window where what it names can be looked at, opened the
-    // way its desktop icon opens it.
-    noticesOpen.value = false;
-    jump();
+  if (notice === undefined || notice.target === undefined) {
+    return;
   }
+  // The jump the notice promises: the window where what it names can be looked at, opened the
+  // way its desktop icon opens it — plus the page, when the notice has one to ask for.
+  noticesOpen.value = false;
+  NOTICE_TARGETS[notice.target](notice);
 }
 
 /**
@@ -2543,6 +2557,7 @@ function hostInBrowser(): void {
           v-else-if="window.kind === 'docker' && dockerTabOf(window.id) !== null"
           :tab="dockerTabOf(window.id) as ContainerTab"
           :active="window.focused"
+          :start-page="payloads[window.id]?.startPage"
           class="h-full"
         />
 

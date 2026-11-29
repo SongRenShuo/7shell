@@ -318,7 +318,8 @@
       "container": {
         "ended": "Container task finished",
         "failed": "Container task failed",
-        "error": "{error}"
+        "error": "{error}",
+        "yielded": "Event following paused to free a channel"
       },
       "image": {
         "update": "Image update available",
