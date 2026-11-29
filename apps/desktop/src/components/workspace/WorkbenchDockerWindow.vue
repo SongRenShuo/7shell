@@ -19,7 +19,7 @@ import { LoaderCircle, RotateCw } from "@lucide/vue";
 import { computed, onBeforeUnmount, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
 
-import ContainerPane from "@/components/container/ContainerPane.vue";
+import ContainerPane, { type ContainerStartPage } from "@/components/container/ContainerPane.vue";
 import { describeShellError } from "@/i18n/errors";
 import { useContainerStore } from "@/stores/container";
 import type { ContainerTab } from "@/stores/terminals";
@@ -29,6 +29,12 @@ const props = defineProps<{
   tab: ContainerTab;
   /** Whether this window is the one in front. A hidden window's stream keeps its place either way. */
   active: boolean;
+  /**
+   * The page the workspace starts on, when the desk has a reason to say so — today the notice
+   * centre's task-end jump, which is about a finished pull or push and says the images page.
+   * Undefined is the overview, which is what every other opener (the icon, the starter) means.
+   */
+  startPage?: ContainerStartPage;
 }>();
 
 const { t } = useI18n();
@@ -60,7 +66,14 @@ onBeforeUnmount(() => {
 <template>
   <section class="flex min-h-0 flex-1 flex-col overflow-hidden" data-workbench-docker-window>
     <!-- The workspace, once there is an engine to draw. The pane keeps its own views mounted. -->
-    <ContainerPane v-if="tab.connectionId !== null" :tab="tab" :active="active" layout="desktop" class="h-full" />
+    <ContainerPane
+      v-if="tab.connectionId !== null"
+      :tab="tab"
+      :active="active"
+      :start-page="props.startPage"
+      layout="desktop"
+      class="h-full"
+    />
 
     <!-- The connection as it is being made. -->
     <div

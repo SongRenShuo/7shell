@@ -84,6 +84,12 @@ swatch on the dark card.
 
 #### Fixed
 
+- Clicking the notification centre's container-task notice opens the Docker manager on its images
+  page instead of its overview: the task a stream end reports is a pull or push, and that is the
+  page the manager draws it on — the manager's start page was one missing prop away from being
+  askable. A yielded stream end (the events stream giving its channel up so another can run) is no
+  longer announced as a finished task at all; it says what happened and promises no jump, the way
+  the power and browser notices already keep quiet about windows (d9b2663e).
 - The Linux desktop's vitals column and the monitor panel no longer own a timer each on the same
   connection. Both ran a 2000 ms sampler against a backend that holds a connection to one sample
   at a time, so the timer that lost the race was refused `APP-BUSY` on every interval — the desk
@@ -145,6 +151,7 @@ swatch on the dark card.
 
 #### 修复
 
+- 点击通知中心里容器任务的提示，现在直接落在 Docker 管理器的镜像页而不是概览：流结束所报告的任务是一次拉取或推送，管理器画它的地方正是这一页——管理器的起始页离「可以被指定」本就只差一个 prop。让出通道的流结束（事件流为别的流腾出通道而让位）不再被播报成「任务已结束」：它只说明发生了什么，不许诺任何跳转，正如电源与浏览器交接的提示从不指窗口（d9b2663e）。
 - Linux 桌面的部件栏与监测面板不再各持一个定时器打同一条连接。两者都在 2000 ms 上采样，而后端对一条连接只允许一个采样在途，于是慢半拍的那个每个周期都被拒绝为 `APP-BUSY`——桌面显示着真实数字，右边的面板却一直是破折号和一条红条，两者同开多久就持续多久。部件栏现在是监测 store 那份引用计数的轮询的**观看者**：一个所有者、每周期一个采样，两块界面同时显示实时数字（c861de93）。
 - 浏览器里打开的终端重新能画出内容。宿主靠「有几个事件 socket 打开着」判断有没有标签在看，而这个计数在升级处理函数返回的瞬间就归零——那时 socket 一个字节都还没送——于是宿主不喂检测器、也不发任何终端输出。现在计数与 socket 同生命周期，登录横幅与提示符都会作为 `terminal:data` 到达（8d5ab0af）。
 - 交接给浏览器的桌面不再用两个 ZMODEM 检测器喂同一个终端。桌面在标签承载时让位，宿主只在有标签看着时喂，两个答案是从同一条规则读出来的两个方向，因此测试可以断言「任何状态下恰好一个宿主在喂」（222fde80、9f53a2ce）。

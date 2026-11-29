@@ -82,6 +82,14 @@ export interface WorkbenchNotice {
    * target is a sentence and nothing else, which is what those two are.
    */
   readonly target?: "transfers" | "system" | "forwards" | "docker" | "tail";
+  /**
+   * The manager page a `docker` jump asks for, when the notice is about one page in particular:
+   * `images`, where the tasks a container stream reports are drawn. A notice without one opens the
+   * manager the way its icon does, on the overview. No other target reads this, and the manager's
+   * seven pages are otherwise its own state — this is the one jump that has needed a say so far,
+   * not a routing table.
+   */
+  readonly page?: "images";
 }
 
 /** How many notices the centre holds; older ones fall off the back. */
@@ -257,15 +265,29 @@ export const useNotificationsStore = defineStore("notifications", () => {
     );
 
     void backend.containers.onStreamEnd((payload) => {
+      // A yielded end is not a task at all: the backend spent the events stream's channel to make
+      // room for something else, nothing finished and nothing failed, and the stream that yielded
+      // belongs to the connection rather than to any page. A jump would promise a window with
+      // nothing on it to look at, so this notice is a sentence and nothing more — the same rule
+      // the power and browser notices keep.
+      if (payload.yielded !== undefined) {
+        push({
+          source: "container",
+          titleKey: "workbench.notices.container.yielded",
+        });
+        return;
+      }
       push({
         source: "container",
         titleKey:
           payload.error !== undefined ? "workbench.notices.container.failed" : "workbench.notices.container.ended",
         bodyKey: payload.error !== undefined ? "workbench.notices.container.error" : undefined,
         params: payload.error !== undefined ? { error: payload.error } : undefined,
-        // A finished task is a container: the Docker manager is the window that owns one, and it
-        // draws the tasks it started.
+        // A finished task is a container: the Docker manager is the window that owns one, and the
+        // task it finished is a pull or push — drawn on the manager's images page. The jump says
+        // so, and the window starts there instead of on a zero-progress overview.
         target: "docker",
+        page: "images",
       });
     });
   }

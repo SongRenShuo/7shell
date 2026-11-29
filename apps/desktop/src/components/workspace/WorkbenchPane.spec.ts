@@ -41,6 +41,52 @@ vi.mock("@/lib/backend/tauri", () => ({
   onDesktopClosed: vi.fn(async () => () => {}),
   onDesktopFailed: vi.fn(async () => () => {}),
   onContainerStreamEnd: vi.fn(async () => () => {}),
+  // The engine's own surface, for the tests that carry a docker window far enough to draw the
+  // workspace: the store's connect reads the engine through these, exactly as the window's own
+  // suite does. The default refusal below stays for the tests that never reach the engine.
+  containerConnect: vi.fn(async () => "conn-1"),
+  containerDisconnect: vi.fn(async () => {}),
+  containerList: vi.fn(async () => [
+    {
+      id: "0123456789abcdef0123456789abcdef",
+      name: "web",
+      image: "nginx:latest",
+      state: "running",
+      status: "Up",
+      ports: "",
+      createdAt: "now",
+    },
+  ]),
+  containerImages: vi.fn(async () => []),
+  containerRuntimeInfo: vi.fn(async () => ({
+    runtime: "docker",
+    cpus: 2,
+    memory: 1024,
+    containersTotal: 1,
+    containersByState: [{ state: "running", count: 1 }],
+    imagesTotal: 0,
+    imagesTagged: 0,
+    imagesDangling: 0,
+  })),
+  containerNamespaces: vi.fn(async () => []),
+  containerSetNamespace: vi.fn(async () => {}),
+  containerAction: vi.fn(async () => {}),
+  containerRename: vi.fn(async () => {}),
+  containerCreate: vi.fn(async () => {}),
+  containerInspect: vi.fn(),
+  containerLogsStart: vi.fn(async () => "log-1"),
+  containerStreamStop: vi.fn(async () => {}),
+  containerExecOpen: vi.fn(async () => "pty-1"),
+  containerImageInspect: vi.fn(),
+  containerImageHistory: vi.fn(async () => []),
+  containerImagePull: vi.fn(async () => "pull-1"),
+  containerImagePush: vi.fn(async () => "push-1"),
+  containerImageRemove: vi.fn(async () => {}),
+  containerImagePrune: vi.fn(async () => {}),
+  containerImageTag: vi.fn(async () => {}),
+  containerImageCommit: vi.fn(),
+  containerRegistryLogin: vi.fn(async () => {}),
+  onContainerStreamLine: vi.fn(async () => () => {}),
   // The Docker manager asks for its engine when a window draws it. The jump's whole claim is that
   // the window opens; the engine's answer is another suite's subject, so this one refuses.
   desktopEngineOpen: vi.fn(async () => {
@@ -53,9 +99,11 @@ import { useToast } from "@/composables/useToast";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { i18n } from "@/i18n";
 import {
+  desktopEngineOpen,
   filesClose,
   filesList,
   filesOpen,
+  onContainerStreamEnd,
   sessionOpen,
   systemOverview,
   trashList,
@@ -2541,6 +2589,109 @@ describe("the notification centre", () => {
     // jump to nowhere, which reads as a broken click.
     expect(host.querySelector("[data-workbench-notices-layer]")).not.toBeNull();
     expect(centre.notices).toHaveLength(1);
+  });
+
+  /*
+   * The container stream end, dispatched the way the backend says it: through the store's own
+   * subscription, which is what the notification centre is fed by. A task end is about a pull or
+   * push — a thing the manager's images page draws — so its jump must open the docker window with
+   * that page in front, not the zero-progress overview; a yielded end is the events stream giving
+   * its channel up, which is about no page at all, so it promises no jump.
+   */
+
+  /** The stream-end listener the centre subscribed on mount, or a failure that says so. */
+  function streamEndListener(): (payload: { streamId: string; error?: string; yielded?: string }) => void {
+    // The last registration, not the first: every earlier test in this file mounted a pane of its
+    // own, and each of those subscriptions belongs to a store this test cannot see.
+    const listener = vi.mocked(onContainerStreamEnd).mock.calls.at(-1)?.[0];
+    if (!listener) {
+      throw new Error("the centre never subscribed to container stream ends");
+    }
+    return listener;
+  }
+
+  /** Waits until the docker window's workspace is drawn and hands back the rail's current page. */
+  async function dockerRailPage(): Promise<string | null> {
+    let current: string | null = null;
+    await vi.waitFor(() => {
+      const row = [...document.querySelectorAll<HTMLElement>("[data-side-nav-item]")].find(
+        (entry) => entry.getAttribute("aria-current") === "page",
+      );
+      if (!row) {
+        throw new Error("the workspace rail has no current page yet");
+      }
+      current = row.dataset.sideNavItem ?? null;
+    });
+    return current;
+  }
+
+  it("jumps a container task end to the docker window with the images page in front", async () => {
+    vi.mocked(desktopEngineOpen).mockResolvedValue("conn-1");
+    await render();
+    streamEndListener()({ streamId: "pull-1", error: "manifest unknown" });
+    await nextTick();
+
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    const row = host.querySelector<HTMLElement>('[data-notice-source="container"]');
+    if (!row) {
+      throw new Error("the panel has no container row");
+    }
+    fire(row, "click");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    expect(host.querySelector("[data-workbench-notices-layer]"), "the panel went with the jump").toBeNull();
+    const opened = [...host.querySelectorAll<HTMLElement>("[data-workbench-window]")].map(
+      (window) => window.dataset.windowId ?? "",
+    );
+    expect(
+      opened.some((id) => id.startsWith("docker:")),
+      "the docker window is open",
+    ).toBe(true);
+
+    // The workspace draws once the engine answers, and it draws on the page the notice was about:
+    // the images page, where the task that ended is one deterministic click from the rows.
+    expect(await dockerRailPage(), "the images page is the one in front").toBe("images");
+  });
+
+  it("keeps a yielded stream end a sentence: the panel stays and no window is promised", async () => {
+    await render();
+    streamEndListener()({ streamId: "events-1", yielded: "events" });
+    await nextTick();
+
+    fire(host.querySelector<HTMLElement>("[data-workbench-taskbar-notices]") as HTMLElement, "click");
+    await nextTick();
+    const row = host.querySelector<HTMLElement>('[data-notice-source="container"]');
+    if (!row) {
+      throw new Error("the panel has no container row");
+    }
+    // The yield is the events stream giving its channel up — nothing finished, nothing to look at
+    // — so the notice says that, not a task's end.
+    expect(row.textContent).toContain("Event following paused");
+
+    fire(row, "click");
+    await nextTick();
+
+    expect(host.querySelector("[data-workbench-notices-layer]"), "no jump, so the panel stays").not.toBeNull();
+    expect(host.querySelector("[data-workbench-window]"), "and no window opened").toBeNull();
+  });
+
+  it("opens the Docker icon's manager on the overview, the way the icon always has", async () => {
+    vi.mocked(desktopEngineOpen).mockResolvedValue("conn-1");
+    await render();
+    fire(iconByLabel("Docker"), "dblclick");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+
+    const opened = [...host.querySelectorAll<HTMLElement>("[data-workbench-window]")].map(
+      (window) => window.dataset.windowId ?? "",
+    );
+    expect(
+      opened.some((id) => id.startsWith("docker:")),
+      "the manager window is open",
+    ).toBe(true);
+    expect(await dockerRailPage(), "the icon names no page, so the overview is in front").toBe("overview");
   });
 });
 

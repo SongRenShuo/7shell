@@ -57,11 +57,26 @@ const props = withDefaults(
     active: boolean;
     /** `flat` is the application tab's workspace; `desktop` is the desktop window's. */
     layout?: "desktop" | "flat";
+    /**
+     * The page the pane starts on, when its owner has a reason to say so. Today exactly one caller
+     * does: the desktop's notice centre, whose container-task notice is about a finished pull or
+     * push — a thing the images page draws — and whose jump would otherwise land on the overview,
+     * one deterministic click short of the rows it is about. The page stays the pane's own state
+     * from then on; this names only the first page, never a destination to keep returning to.
+     */
+    startPage?: ContainerStartPage;
   }>(),
   { layout: "flat" },
 );
 
 type ContainerView = "overview" | "containers" | "images" | "volumes" | "cleanup" | "networks" | "compose";
+
+/**
+ * The pages a pane may be *started* on by its owner. The rail's seven views remain the pane's own
+ * business — this is only the vocabulary of "begin there", and it holds one page today because one
+ * jump has needed it: the images page, where the tasks a notice reports are drawn.
+ */
+export type ContainerStartPage = "images";
 
 const { t } = useI18n();
 const containers = useContainerStore();
@@ -70,7 +85,7 @@ const app = useAppStore();
 
 const desktop = computed(() => props.layout === "desktop");
 
-const view = ref<ContainerView>("overview");
+const view = ref<ContainerView>(props.startPage ?? "overview");
 /** Set when the images view asked to see which containers run an image. */
 const imageFilter = ref<string | null>(null);
 /** Set when the overview's state counts were clicked. */
@@ -177,8 +192,15 @@ const sideRail = computed<readonly SideNavItem[]>(() => {
 });
 
 // A page trimmed from the rail while it was on screen is not a page to stay on: the rail decides
-// what may be open, so the view goes back to the overview the rail always keeps.
+// what may be open, so the view goes back to the overview the rail always keeps. The judgement
+// runs only while the engine is connected — the start-up rail (the overview alone, no engine yet)
+// is not a trim, and resetting to it would throw away the start page the window was opened with
+// before the workspace ever drew.
 watch(sideRail, (items) => {
+  const current = session.value;
+  if (current === undefined || current.connectionId === null) {
+    return;
+  }
   if (!items.some((item) => item.id === view.value)) {
     view.value = "overview";
   }

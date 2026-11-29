@@ -100,7 +100,7 @@ function tab(): ContainerTab {
 }
 
 /** Draws the window over a reactive tab, because the connection id written back is what flips it. */
-async function mount(engine: ContainerTab): Promise<void> {
+async function mount(engine: ContainerTab, startPage?: "images"): Promise<void> {
   app?.unmount();
   host?.remove();
 
@@ -108,7 +108,7 @@ async function mount(engine: ContainerTab): Promise<void> {
   setActivePinia(pinia);
   host = document.createElement("div");
   document.body.append(host);
-  app = createApp({ render: () => h(WorkbenchDockerWindow, { tab: reactive(engine), active: true }) });
+  app = createApp({ render: () => h(WorkbenchDockerWindow, { tab: reactive(engine), active: true, startPage }) });
   app.use(i18n);
   app.use(pinia);
   app.mount(host);
@@ -152,6 +152,39 @@ describe("the desktop's docker window", () => {
       expect(windowBody().textContent).toContain("web");
     });
     expect(document.querySelector('[aria-label="Container workspace"]')).not.toBeNull();
+  });
+
+  /*
+   * The desk hands the window a start page when it has a reason to — the notice centre's task-end
+   * jump, whose object a finished pull or push is drawn on the images page — and no reason at all
+   * from the icon and the starter. Both ways land on the page they name, through the pane the
+   * window hosts; the pane's own suite says what its rail does with the prop, this one says the
+   * window is where the payload is honoured.
+   */
+  it("starts the workspace on the page the desk hands it", async () => {
+    const engine = tab();
+    await mount(engine, "images");
+
+    await vi.waitFor(() => {
+      expect(engine.connectionId).toBe("conn-1");
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-side-nav-item="images"]')?.getAttribute("aria-current")).toBe("page");
+    });
+    expect(document.querySelector('[data-side-nav-item="overview"]')?.getAttribute("aria-current")).toBeNull();
+  });
+
+  it("starts on the overview when nobody names a page", async () => {
+    const engine = tab();
+    await mount(engine);
+
+    await vi.waitFor(() => {
+      expect(engine.connectionId).toBe("conn-1");
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-side-nav-item="overview"]')?.getAttribute("aria-current")).toBe("page");
+    });
+    expect(document.querySelector('[data-side-nav-item="images"]')?.getAttribute("aria-current")).toBeNull();
   });
 
   it("says the connection is being made, and does not pretend a workspace is there", async () => {

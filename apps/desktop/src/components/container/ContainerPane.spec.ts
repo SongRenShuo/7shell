@@ -101,8 +101,8 @@ function tab(runtime: "docker" | "nerdctl"): ContainerTab {
   };
 }
 
-async function mount(engine: ContainerTab, layout?: "desktop" | "flat"): Promise<void> {
-  app = createApp({ render: () => h(ContainerPane, { tab: engine, active: true, layout }) });
+async function mount(engine: ContainerTab, layout?: "desktop" | "flat", startPage?: "images"): Promise<void> {
+  app = createApp({ render: () => h(ContainerPane, { tab: engine, active: true, layout, startPage }) });
   app.use(i18n);
   const pinia = createPinia();
   setActivePinia(pinia);
@@ -264,6 +264,17 @@ describe("the desktop layout", () => {
     const row = tag?.closest("tr");
     expect(row?.querySelectorAll("button")?.length).toBeGreaterThanOrEqual(5);
     expect(row?.querySelector('button[aria-label^="More actions for"]'), "the one menu for the rest").not.toBeNull();
+  });
+
+  it("starts on the page its owner names, not on the overview", async () => {
+    await mount(tab("docker"), "desktop", "images");
+
+    const imagesRow = document.querySelector('[data-side-nav-item="images"]');
+    expect(imagesRow?.getAttribute("aria-current"), "the images page is the one in front").toBe("page");
+    const overviewRow = document.querySelector('[data-side-nav-item="overview"]');
+    expect(overviewRow?.getAttribute("aria-current"), "and the overview is not").toBeNull();
+    const overview = document.querySelector("[data-docker-overview]") as HTMLElement | null;
+    expect(overview?.style.display ?? "none").toBe("none");
   });
 
   it("offers the networks and Compose pages beside the three when the bits are absent", async () => {
