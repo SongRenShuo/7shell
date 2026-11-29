@@ -376,18 +376,34 @@ impl LineStream {
     /// see, it is noise the command printed.
     ///
     /// The mapping runs on its own task, and stopping this stream stops the mapped one with it —
-    /// they are the same command, carrying different words.
+    /// they are the same command, carrying different words. The relay also ends when the reader
+    /// of the mapped lines goes away between lines, which is the shape of a pane that closed
+    /// while the command was quiet: a relay that sat waiting for a line that may never come
+    /// would hold the command's channel for a reader that is gone, which is how the far side
+    /// ends up with a process nobody holds.
     pub fn mapped(self, map: impl Fn(String) -> Option<String> + Send + 'static) -> Self {
         let (lines, receiver) = mpsc::channel(crate::local::STREAM_LINE_CAPACITY);
         let stop = Arc::clone(&self.stop);
         tokio::spawn(async move {
             let mut stream = self;
-            while let Some(line) = stream.next().await {
-                let Some(mapped) = map(line) else {
-                    continue;
-                };
-                if lines.send(mapped).await.is_err() {
-                    break;
+            loop {
+                tokio::select! {
+                    // The reader of the mapped lines went away. The relay ends, and with it the
+                    // stream it was relaying — which is what lets the channel's own close run.
+                    _ = lines.closed() => {
+                        break;
+                    }
+                    line = stream.next() => {
+                        let Some(line) = line else {
+                            break;
+                        };
+                        let Some(mapped) = map(line) else {
+                            continue;
+                        };
+                        if lines.send(mapped).await.is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         });

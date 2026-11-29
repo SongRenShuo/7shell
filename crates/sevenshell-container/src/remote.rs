@@ -143,11 +143,12 @@ pub(crate) async fn stream_bytes(session: &Arc<SshSession>, argv: &[String]) -> 
 
 /// Runs a command whose output keeps arriving after it starts.
 ///
-/// One line per item, with the carriage return of a terminal-style line ending removed. A stop
-/// closes the command's channel, which is what ends the process on the far side; the same happens
-/// when the returned [`LineStream`] is dropped, because the task holding the channel ends with it.
-/// The `holder` names who will hold the channel — a log follow, the engine's events — so the
-/// connection's channel budget can speak of them by name when it refuses or yields.
+/// One line per item, with the carriage return of a terminal-style line ending removed. A stop —
+/// an explicit [`LineStream::stop`], or the stream simply going away — ends this task, and the
+/// task ends the command's channel with an awaited EOF and Close, which is what ends the process
+/// on the far side. The `holder` names who will hold the channel — a log follow, the engine's
+/// events — so the connection's channel budget can speak of them by name when it refuses or
+/// yields.
 pub(crate) async fn stream(
     session: &Arc<SshSession>,
     holder: ChannelHolder,
@@ -168,8 +169,9 @@ pub(crate) async fn stream(
                 biased;
                 stopped = stop.recv() => {
                     // `None` means the handle that could stop this was dropped, which is the same
-                    // wish expressed by going away. Breaking drops the channel, and dropping the
-                    // channel is what closes the command on the far side.
+                    // wish expressed by going away. Either way the wish is acted on below: the
+                    // loop ends and the channel is closed, and closing the channel is what ends
+                    // the command on the far side.
                     let _ = stopped;
                     break;
                 }
@@ -179,7 +181,9 @@ pub(crate) async fn stream(
                     Ok(count) => {
                         pending.extend_from_slice(&buffer[..count]);
                         if !emit_lines(&mut pending, &line_sender).await {
-                            return;
+                            // The reader of the lines went away; this task ends the same way a
+                            // stop does, with the close below.
+                            break;
                         }
                     }
                     // A channel that broke is an end, not a line: the caller's stream ends and the
@@ -188,6 +192,12 @@ pub(crate) async fn stream(
                 },
             }
         }
+        // The stop is this side's to complete. A break that relied on dropping the stream left
+        // the command running on the far side — a `docker events` reparented to PID 1, alive
+        // until the engine restarts, is the shape that was caught in the wild twice. The close
+        // is sent and waited for: EOF ends anything reading the command's output, and the Close
+        // takes the channel, and the command with it, down.
+        source.close().await;
         // A last line without a newline is still a line. Dropping it would hide the last word of
         // every failing command.
         if !pending.is_empty() {

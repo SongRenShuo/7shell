@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -342,10 +343,7 @@ impl SshSession {
             return Err(error);
         }
 
-        Ok(Box::new(GuardedStream {
-            inner: Box::new(channel.into_stream()),
-            _held: held,
-        }))
+        Ok(Box::new(GuardedStream::new(channel, held, Early::default())))
     }
 
     /// Opens a command as a stream that can be written to as well as read from.
@@ -358,6 +356,11 @@ impl SshSession {
     ///
     /// The `holder` names the feature that will hold the channel for its life — a log follow, the
     /// engine's events, a tar listing — because the budget's diagnostics speak in those words.
+    ///
+    /// The stream keeps the channel's write half, which is what makes its [`close`](TunnelStream::close)
+    /// real: a long-lived command — `docker events` is the one that was seen alive on the far
+    /// side after every reader of it was gone — ends when this side sends EOF and Close, and that
+    /// send is an awaited call, not whatever a drop happens to do.
     pub async fn open_exec_stream(&self, command: &str, holder: ChannelHolder) -> Result<BoxedStream, ShellError> {
         let OpenedChannel { mut channel, held } = self.open_session_channel_for("a command", holder).await?;
         if let Err(error) = channel.exec(true, command.to_owned()).await {
@@ -371,10 +374,7 @@ impl SshSession {
             close_channel_quietly(&mut channel).await;
             return Err(error);
         }
-        Ok(Box::new(GuardedStream {
-            inner: Box::new(channel.into_stream()),
-            _held: held,
-        }))
+        Ok(Box::new(GuardedStream::new(channel, held, early)))
     }
 
     /// Opens a channel to a host as it is seen from the far side of this connection.
@@ -724,15 +724,107 @@ fn keep_first(outcome: &mut Result<(), ShellError>, step: Result<(), ShellError>
     }
 }
 
-/// A channel handed over as a byte stream, with the budget slot riding on it.
+/// A channel handed over as a byte stream, with the budget slot riding on it and the close this
+/// side owes kept within reach.
 ///
-/// The slot is released when the stream is dropped — which is how a stopped log follow, a closed
-/// file browser or a finished tail ends its channel's hold on the connection's budget. The
-/// delegation is one-to-one: the wrapper exists only so the slot lives exactly as long as the
-/// stream does.
+/// The shape is the terminal's ([`PtyExecChannel`]): the write half stays in the handle, so
+/// ending the channel from this side — EOF, then Close — is an awaited call instead of whatever
+/// dropping a stream happens to do. The read half lives in the reader task, which forwards bytes
+/// to the queue the caller polls. The delegation of the byte plumbing is one-to-one; the verb
+/// that ends the channel is the part a bare `into_stream` could not carry at all, because
+/// consuming a channel into a stream erases exactly the half that would send the Close.
 struct GuardedStream {
-    inner: Box<dyn TunnelStream>,
+    /// Everything the far side sends, forwarded by the reader task.
+    output: mpsc::Receiver<Vec<u8>>,
+    /// Bytes a read has not taken yet: one queue item, kept between polls so a chunk longer
+    /// than the caller's buffer is served across reads in order.
+    pending: Vec<u8>,
+    /// The task forwarding the output. `close` ends it, because the library stops delivering
+    /// messages for a channel this side closed and a pump left waiting would wait forever.
+    reader: Option<JoinHandle<()>>,
+    /// The writing half — the close this side owes lives here.
+    writing: Arc<ChannelWriteHalf<Msg>>,
+    /// Writes through the same window-tracked path the stream shape has always used.
+    writer: Box<dyn AsyncWrite + Unpin + Send>,
+    /// Set once the channel has been told to end, so the close travels once.
+    closed: Arc<AtomicBool>,
     _held: HeldChannel,
+}
+
+impl GuardedStream {
+    /// Splits a started channel into its stream shape and hands the read half to its forwarder.
+    ///
+    /// Output that arrived while the start was still being answered goes first, in its order —
+    /// a command that spoke before its acknowledgement was answered says what it said, and the
+    /// stream carries it.
+    fn new(channel: Channel<Msg>, held: HeldChannel, early: Early) -> Self {
+        let (reading, writing) = channel.split();
+        let writing = Arc::new(writing);
+        let (sender, output) = mpsc::channel(STREAM_LINE_BACKLOG);
+        let reader = spawn_stream_reader(reading, sender, Arc::clone(&writing), early);
+        let writer = Box::new(writing.make_writer());
+        Self {
+            output,
+            pending: Vec::new(),
+            reader: Some(reader),
+            writing,
+            writer,
+            closed: Arc::new(AtomicBool::new(false)),
+            _held: held,
+        }
+    }
+}
+
+/// Tells the far side this channel is over: EOF first, then Close, both awaited.
+///
+/// The order matters to the process on the far side — EOF ends anything reading the command's
+/// output, and the Close is what makes the server take the channel, and the command with it,
+/// down. Errors are deliberately dropped: a close that cannot be sent means the connection is
+/// already gone, and there is nothing left on it to leak.
+async fn close_stream_channel(writing: &ChannelWriteHalf<Msg>) {
+    let _ = writing.eof().await;
+    let _ = writing.close().await;
+}
+
+/// Forwards everything the far side sends on a stream's channel until the channel ends.
+///
+/// Standard error is not merged in: a tar listing and a runtime's warning cannot share bytes,
+/// and the byte-stream shape has never carried the error stream. An `Eof` alone does not end
+/// it — the close follows the last byte, and until then nothing this side does may drop output
+/// that was still coming.
+fn spawn_stream_reader(
+    mut reading: ChannelReadHalf,
+    sender: mpsc::Sender<Vec<u8>>,
+    writing: Arc<ChannelWriteHalf<Msg>>,
+    early: Early,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        for (error, data) in early.chunks {
+            if !error && sender.send(data).await.is_err() {
+                close_stream_channel(&writing).await;
+                return;
+            }
+        }
+        loop {
+            match reading.wait().await {
+                Some(ChannelMsg::Data { data }) => {
+                    if sender.send(data.to_vec()).await.is_err() {
+                        // Nobody is reading any more. The channel is closed rather than
+                        // abandoned: a stream whose reader went away still owes the far side
+                        // its end, and a command left running on a channel nobody holds is
+                        // exactly the orphan this shape exists to prevent.
+                        close_stream_channel(&writing).await;
+                        return;
+                    }
+                }
+                Some(ChannelMsg::Close) | None => break,
+                // An end of file is not the end of the channel: the close follows it. Window
+                // adjustments, exit statuses and the error stream are not this forwarder's
+                // business.
+                _ => {}
+            }
+        }
+    })
 }
 
 impl AsyncRead for GuardedStream {
@@ -741,7 +833,24 @@ impl AsyncRead for GuardedStream {
         cx: &mut std::task::Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_read(cx, buf)
+        loop {
+            // A chunk longer than the caller's buffer waits here between reads, and is served
+            // before a new one is taken.
+            if !self.pending.is_empty() {
+                let count = self.pending.len().min(buf.remaining());
+                #[allow(clippy::indexing_slicing)] // clamped to both lengths just above
+                buf.put_slice(&self.pending[..count]);
+                self.pending.drain(..count);
+                return std::task::Poll::Ready(Ok(()));
+            }
+            match self.output.poll_recv(cx) {
+                std::task::Poll::Ready(Some(chunk)) => self.pending = chunk,
+                // The reader task ended, however it ended: the stream's end is the caller's
+                // end of file.
+                std::task::Poll::Ready(None) => return std::task::Poll::Ready(Ok(())),
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
     }
 }
 
@@ -751,18 +860,56 @@ impl AsyncWrite for GuardedStream {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
+        Pin::new(&mut self.writer).poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
+        Pin::new(&mut self.writer).poll_flush(cx)
     }
 
     fn poll_shutdown(
         mut self: Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
+        Pin::new(&mut self.writer).poll_shutdown(cx)
+    }
+}
+
+impl TunnelStream for GuardedStream {
+    /// Ends the channel from this side: the reader is stopped, then EOF and Close are sent and
+    /// waited for. A second call, or a drop after this, is nothing.
+    fn close(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let writing = Arc::clone(&self.writing);
+        let closed = Arc::clone(&self.closed);
+        let reader = self.reader.take();
+        Box::pin(async move {
+            if closed.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            if let Some(reader) = reader {
+                reader.abort();
+            }
+            close_stream_channel(&writing).await;
+        })
+    }
+}
+
+impl Drop for GuardedStream {
+    fn drop(&mut self) {
+        // Whatever ends this stream — a close that was awaited, or a caller that simply went
+        // away — the channel it opened owes the far side its end. The awaited path sent it; a
+        // drop can only hand the send to the runtime, and only while a runtime is still around
+        // to run it. That is the same best effort the stream shape has always had on the way
+        // out, with the EOF first where the old one sent nothing until this moment.
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            let writing = Arc::clone(&self.writing);
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move { close_stream_channel(&writing).await });
+            }
+        }
     }
 }
 
@@ -1551,6 +1698,13 @@ mod tests {
 /// Bounded on purpose: output nobody is reading must not become memory, and a full queue is how
 /// the reader learns that its consumer stopped.
 const OUTPUT_BACKLOG: usize = 64;
+
+/// How many chunks of a stream's output wait for their reader before the far side waits for it.
+///
+/// The stream shape's mirror of [`OUTPUT_BACKLOG`]: a log follow and an engine's events produce
+/// in bursts, and a bounded queue is both the memory ceiling and the backpressure that keeps a
+/// far side from outrunning the pane that reads it.
+const STREAM_LINE_BACKLOG: usize = 64;
 
 /// A command running on a pseudo terminal.
 ///

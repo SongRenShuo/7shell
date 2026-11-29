@@ -22,3 +22,6 @@ log = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# The channel-lifecycle tests run against a lab server in this process, and the lab is a real
+# russh server — the same shape the SSH crate's own lifecycle tests run against.
+russh = { workspace = true }

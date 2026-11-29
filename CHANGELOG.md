@@ -116,6 +116,14 @@ swatch on the dark card.
   closes RUSTSEC-2026-0592, a `Url::origin()` stack overflow on nested `blob:` URLs, and `cookie`
   0.18.2 → 0.18.3 (through `tauri`) closes RUSTSEC-2026-0594, a private-cookie nonce repeat after
   `fork()`. Both are patch releases, and nothing in `deny.toml`'s ignore list was touched.
+- A long-lived command stream ends its channel for sure when its reader stops, instead of leaving
+  the ending to whatever dropping the stream did. The shape was seen alive on an engine host: a
+  `docker events` process whose every reader was gone, running reparented to PID 1 until the
+  engine restarted. The stream now keeps the channel's write half — the way the terminal handle
+  always has — so the events reader, the file tail and the stream relay end with an awaited EOF
+  and Close, and a drop without the verb still hands the whole ending to the runtime. The relay
+  also ends when its reader goes away between lines, which is how a pane that closed while the
+  command was quiet held the channel forever (ccfaf64a).
 
 #### Known
 
@@ -158,6 +166,7 @@ swatch on the dark card.
 - `pnpm docs:build` 自两份章程引用了一处 `{{…}}` 格式串起就一直失败——Vue 模板编译器把它当插值。两处改用 `v-pre`，站点重新可构建（de4f6aa2）。
 - 计划在两个方向上对回了代码：十几个复选框仍称开放的项目被勾上并附交付提交，两个代码从没做过的没有勾，验收清单许诺的压缩被如实记为未接线（5077ca7b、0afb4705、12245910、0fc84bce）。
 - 两条已有修复版本的 RustSec 公告改为升级而不是豁免：`url` 2.5.8 → 2.5.9 关闭 RUSTSEC-2026-0592（嵌套 `blob:` URL 上 `Url::origin()` 的栈溢出），`cookie` 0.18.2 → 0.18.3（经 `tauri` 引入）关闭 RUSTSEC-2026-0594（`fork()` 后私有 cookie 的 nonce 重复）。两者都是补丁版本，`deny.toml` 的豁免清单一个条目都没动。
+- 长驻命令流在其读者停下时确定地关掉自己的通道，而不是把结尾交给「丢弃时碰巧发生的事」。这个形态在引擎主机上被活捉过：一只所有读者都已离开的 `docker events`，以 PID 1 的身份活着，直到引擎重启。流现在像终端句柄一直做的那样握住通道的写半边——events 读者、文件 tail 与流中继在每条停下的路径上都以「先 EOF 再 Close」收尾，没走这个动词的丢弃也仍会把完整的结尾交给运行时。中继还在「两行之间读者就走掉」时结束自己——这正是引擎安静时关掉的面板把通道握到永远的那条路（ccfaf64a）。
 
 #### 已知
 
