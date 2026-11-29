@@ -95,6 +95,10 @@ swatch on the dark card.
   open are ticked with the commits that did them, two the code had never done are not, and the
   compression the acceptance list promised is recorded as not wired (5077ca7b, 0afb4705, 12245910,
   0fc84bce).
+- Two RustSec advisories that had a published fix move instead of being ignored: `url` 2.5.8 → 2.5.9
+  closes RUSTSEC-2026-0592, a `Url::origin()` stack overflow on nested `blob:` URLs, and `cookie`
+  0.18.2 → 0.18.3 (through `tauri`) closes RUSTSEC-2026-0594, a private-cookie nonce repeat after
+  `fork()`. Both are patch releases, and nothing in `deny.toml`'s ignore list was touched.
 
 #### Known
 
@@ -133,6 +137,7 @@ swatch on the dark card.
 - 交接给浏览器的桌面不再用两个 ZMODEM 检测器喂同一个终端。桌面在标签承载时让位，宿主只在有标签看着时喂，两个答案是从同一条规则读出来的两个方向，因此测试可以断言「任何状态下恰好一个宿主在喂」（222fde80、9f53a2ce）。
 - `pnpm docs:build` 自两份章程引用了一处 `{{…}}` 格式串起就一直失败——Vue 模板编译器把它当插值。两处改用 `v-pre`，站点重新可构建（de4f6aa2）。
 - 计划在两个方向上对回了代码：十几个复选框仍称开放的项目被勾上并附交付提交，两个代码从没做过的没有勾，验收清单许诺的压缩被如实记为未接线（5077ca7b、0afb4705、12245910、0fc84bce）。
+- 两条已有修复版本的 RustSec 公告改为升级而不是豁免：`url` 2.5.8 → 2.5.9 关闭 RUSTSEC-2026-0592（嵌套 `blob:` URL 上 `Url::origin()` 的栈溢出），`cookie` 0.18.2 → 0.18.3（经 `tauri` 引入）关闭 RUSTSEC-2026-0594（`fork()` 后私有 cookie 的 nonce 重复）。两者都是补丁版本，`deny.toml` 的豁免清单一个条目都没动。
 
 #### 已知
 
