@@ -187,6 +187,9 @@ axum 的 `ws.on_upgrade(|socket| …)` 收的是**返回 Future 的同步闭包*
 **A8 根因不许靠「看起来最像」的代码阅读定案：先取线上观测，再改代码**
 同一个缺陷（浏览器终端全空）上，主控连续两次把「最像的假设」当成根因并写进台账：先认定前后端 payload 形状不符（`{data}` vs `{base64}`，实测一致），再认定会话池通道耗尽（`maxsessions 10` 确实很紧，但与本症状无因果）。真因是一行作用域——闭包体里的 RAII 守卫在 `FnOnce -> Future` 返回时就 Drop（A7）。两次误判都不是「懒得看代码」，而是**用代码阅读替代了观测**：代码里两处都能讲通，线上只有一个是真的。正例：在宿主里挂探针打印计数与字节数（`PROBE-PUMP data 1338 bytes … watching=0`）、用独立 websocket 客户端抓帧、用 `ps -ef --forest` 看远端进程树——三条观测一摆，假设立刻收敛。反例：读 `zmodem.rs` 与 `web.spec.ts` 的 payload 定义后直接宣布根因，随后花在错误方向上的时间比取一次观测更多。证据：7shell 2026-11-29 web 验收，误判记录在收口台账 §6.4.4→§6.4.5 的两次自我更正；真因与修复 `8d5ab0af`。Seen 1。
 
+**A9 判读自动化浏览器里的「没动/没出现」，先量 rAF 还在不在跑、`document.hasFocus()` 是不是真、选择器是不是对准了被测控件自己的锚**
+被遮挡/后台的浏览器窗口有三副面孔，都会把「功能坏了」演出来而界面无辜：① Chrome 停发 `requestAnimationFrame`，而 `visibilityState` 仍是 `"visible"`——一切走帧回调的重绘（xterm 的 RenderDebouncer 行重绘）不落地：滚动状态（滚动条滑块样式、buffer ydisp）即时前进，`querySelector('.xterm-rows')` 读到的却是陈旧内容，等多久都「不变」；实测 3.4 秒 0 tick，而 CDP 截图会强制补帧，恰好把这一饥饿掩盖掉。② `document.hasFocus()` 变 false（宿主窗口失焦）时，**可信 CDP 按键被输入管线整个丢弃**：监听器在场、焦点在目标元素上，`Input.dispatchKeyEvent` 打出去的键一个都不触发（实测两连发 0 fires，`taFires: []`）——此刻一切「可信输入」的测试读数都等于「没按」；`window.focus()` 从页面里救不回来，只有宿主窗口重新拿到 OS 焦点才恢复。③ `visibilityState`/`hasFocus` 之外，选择器还要对准被测控件自己的锚——终端查找条原本无任何 data 标记，全仓唯一的 `data-search-input` 在文件面板（FileBrowser.vue），拿它判「查找条没出现」是判了另一个控件；同步读 Vue 状态变更后的 DOM 也会赛跑输给微任务 flush，读数要等一个 tick。正例：本轮排障以包装 `e=>this._keyDown(e)` 的探针拿到「PageUp 进入处理器、返回 false、stopPropagation 已跑」的铁证，以滑块位移（0→198→396）与强制补帧后的行内容证明链路健康，再以 hasFocus 对照把「可信键全灭」与「链路完好」分开。反例：在失焦窗口里读 `.xterm-rows` 文本宣布「Shift+PageUp 不滚动」、对着 `data-search-input` 宣布「Ctrl+F 没打开查找条」。证据：7shell `a4a8939c` 排障（2026-11-29，可信 CDP 输入 + 本地协议会话）。Seen 1。
+
 ## 升级记录
 
 | 日期 | 条目 | 去向 |
