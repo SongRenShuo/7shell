@@ -1198,11 +1198,13 @@ onBeforeUnmount(() => {
 
     <div
       v-if="searching"
+      data-terminal-find
       class="absolute top-2 right-3 z-20 flex items-center gap-1 rounded-md border border-border bg-card/95 px-1.5 py-1 shadow-lg"
     >
       <input
         ref="searchInput"
         v-model="query"
+        data-terminal-find-input
         spellcheck="false"
         class="w-56 rounded-sm border border-border bg-background px-1.5 py-0.5 text-[11px] focus:border-primary focus:outline-none"
         :placeholder="t('terminal.search.placeholder')"
