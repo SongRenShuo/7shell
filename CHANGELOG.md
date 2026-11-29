@@ -81,6 +81,11 @@ swatch on the dark card.
 - The Linux desktop workbench has the documentation it never had: a section in `architecture.md`
   for the embedded browser host (including the `Host`/`Origin` check it does not inherit), a page
   in the guide, and rows in both READMEs (bd37cee7, 5860ac88, 3e00d9fd).
+- The terminal's find bar carries stable hooks (`data-terminal-find` on the bar,
+  `data-terminal-find-input` on the field) beside its aria label, the way the file panel's search
+  fields already do — a driver or a diagnosis can now name the bar itself instead of landing on
+  another panel's search field, and a suite pins that Shift+PageUp and friends reach xterm's own
+  scrolling rather than being swallowed on the way (a4a8939c).
 
 #### Fixed
 
@@ -156,6 +161,7 @@ swatch on the dark card.
 - 任务栏窗口格右键给出该窗口的动词，桌面可以拉出一个矩形一次选中多个图标——文件门用 Shift 再开一扇、多选用 Ctrl/Mod 加选——而桌面监听的键位成为一张表、由帮助层读取，而不是谁都要重抄一遍（25891333、3aaf36fa、eb3df035）。有窗口可指的每条通知现在都指过去；没有的两条记下了原因（cd75013e）。桌面图标文字的底板对纯白实测 5.33:1，而不是原来的 95%（6a07d958）。
 - 目录的文件门只开一个窗口，除非 Shift 要第二扇；快捷方式按路径各一个窗口，因此同一个门按两次是抬起已有窗口，而不是再付一个浏览器句柄（dcc49591）。
 - Linux 桌面工作台有了它从来没写过的文档：`architecture.md` 里内嵌浏览器宿主一节（含它**没有**继承的 `Host`/`Origin` 校验）、指南里的一页、两份 README 里的条目（bd37cee7、5860ac88、3e00d9fd）。
+- 终端的查找条在 aria 标签之外带上了稳定的钩子（条本体 `data-terminal-find`、输入框 `data-terminal-find-input`），与文件面板的搜索框一致——驱动与诊断从此可以点名查找条本身，而不是落在别的面板的搜索框上；一套用例同时钉住 Shift+PageUp 等滚动键直达 xterm 自己的滚动，不在半路被吞掉（a4a8939c）。
 
 #### 修复
 
