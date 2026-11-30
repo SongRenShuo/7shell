@@ -82,15 +82,18 @@ struct LabHandler {
 impl LabHandler {
     /// Closes the pipe feeding one channel's process — the only thing the lab does on a death
     /// shape, and only because the server it models does the same. Killing is nobody's job here.
+    ///
+    /// A handle that is out on loan to an in-flight `data` write is not in the map, so taking it
+    /// here finds nothing — and the write would then put it back, undoing the death this close
+    /// models. The flag is set first for that reason: the write reads it before re-inserting and
+    /// drops the handle instead of resurrecting a pipe the server has already ended.
     fn close_pipe(&self, channel: &russh::ChannelId) {
-        if let Some(stdin) = self
-            .processes
-            .lock()
-            .expect("not poisoned")
-            .get_mut(channel)
-            .and_then(|process| process.stdin.take())
-        {
-            drop(stdin);
+        let mut processes = self.processes.lock().expect("not poisoned");
+        if let Some(process) = processes.get_mut(channel) {
+            process.client_gone = true;
+            if let Some(stdin) = process.stdin.take() {
+                drop(stdin);
+            }
         }
     }
 }
@@ -213,12 +216,22 @@ impl ServerHandler for LabHandler {
             use tokio::io::AsyncWriteExt;
             let _ = stdin.write_all(data).await;
             // The client writes B only once; keeping the handle alive keeps B's stdin open. Put
-            // it back so a later EOF/Close can drop it.
-            self.processes
-                .lock()
-                .expect("not poisoned")
-                .get_mut(&channel)
-                .and_then(|process| process.stdin.replace(stdin));
+            // it back so a later EOF/Close can drop it — unless the client died while this write
+            // was in flight. Then the close that ended the channel had no handle to take (this one
+            // was out on loan), and re-inserting it would quietly reopen the pipe the server has
+            // already ended: B would never see its stdin end, never kill, and the far-side process
+            // would outlive the client. Drop the handle instead, delivering the EOF the death asked
+            // for. The same applies to a channel whose process is no longer in the map at all.
+            let mut processes = self.processes.lock().expect("not poisoned");
+            match processes.get_mut(&channel) {
+                Some(process) if process.client_gone => {
+                    drop(process.stdin.take());
+                }
+                Some(process) => {
+                    process.stdin = Some(stdin);
+                }
+                None => {}
+            }
         }
         Ok(())
     }
@@ -406,9 +419,17 @@ fn a_provider(session: Arc<SshSession>) -> Provider {
 /// sleep.
 fn a_stub_engine(follows: &Path) {
     let script = follows.join("docker");
+    // The two lines are the readiness gate: as soon as the client reads them it writes the printed
+    // PID to B, so B's kill lands within milliseconds. On this MSYS host a signal sent that early
+    // to a just-`exec`'d native image is silently lost, and the `sleep 300` then runs out its whole
+    // three minutes — the test passes only on the clock, never on the kill. Give the printed PID a
+    // short settle before the exec: it is still the same PID all along (a shell execs into the
+    // sleep, so no grandchild can be reparented to PID 1), but by the time it becomes a native
+    // image it has been alive long enough to service a signal. This is not a test-side sleep — it
+    // is the fixture waiting to become killable before it announces itself as ready.
     std::fs::write(
         &script,
-        "#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\nsleep 30\n",
+        "#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\nsleep 0.3\nexec sleep 300\n",
     )
     .expect("the stub engine is written");
 }
