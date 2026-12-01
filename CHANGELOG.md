@@ -175,6 +175,18 @@ swatch on the dark card.
   taken from Docker's documented shape and the existing parse fixtures rather than measured against
   a live daemon. A daemon that prints differently reads zero, which is visible rather than silent.
 
+#### Upstream sync
+
+- The Linux desktop line absorbs upstream 0.7.1: terminal splits and input broadcasting, the
+  CodeMirror editor rewrite with its indent preferences, directory-tree double-click and
+  whole-folder upload, colour-scheme import, and the 0.7.1 version bump. The desktop workbench, the
+  file browser's search/recent/kind/trash features, the CodeEditor stack and the `sevenshell-web`
+  lib/bin split are kept; the upstream `TextEditor` serves the Kubernetes dialogs
+  (674cf5bf, 195679a3).
+- `cargo deny` ignores RUSTSEC-2026-0620, the AVX-512 backend bug in `curve25519-dalek` 5.0.0. The
+  newest release has no fix, `ed25519-dalek` 3.0.0 requires it, and this workspace never compiles
+  that backend (ac1ce2db).
+
 ### 中文
 
 收口版本。计划已经不再描述的三处缺陷被修掉：删除模式的设置说文件进回收站而删除路径从不读它、交接给浏览器的桌面让两个宿主同时喂同一个终端的 ZMODEM 检测器、桌面 Docker 窗的镜像页做不了 push/tag/prune/load 而 flat 视图早已全会。与之并列，六期剩下的部分落地——编辑器 CodeMirror 化并有了自己的窗口、文件浏览器多了图标视图、终端窗口用标签承载多个 shell、回收站能搜索并批量操作、系统面板收窄它读的东西——桌面还学会回答窄窗、说清它真正打包了哪款无衬线字体、并给每个配色在深色卡片上画出自己的色卡。
@@ -218,7 +230,17 @@ swatch on the dark card.
 - CodeMirror 与新编辑器给界面主 chunk 增加约 411 kB（2.81 MB → 3.22 MB 原始，gzip 约 +4.8%），这是界面为编辑面承担的第一个运行时依赖的代价。
 - 卷的引用计数读的是 `docker ps` 的 `.Mounts` 模板字段，其确切字符串取自 Docker 文档形态与既有解析夹具，未对活守护进程实测。打印方式不同的守护进程会读成零——这是可见的失败而非静默的错误。
 
+#### 上游同步
+
+- Linux 桌面线吸收上游 0.7.1：终端分屏与输入广播、CodeMirror 编辑器重写及其缩进偏好、目录树双击展开与整文件夹上传、配色方案导入，以及 0.7.1 版本号。桌面工作台、文件浏览器的搜索/最近/类型筛选/回收站、CodeEditor 栈与 `sevenshell-web` 的 lib/bin 拆分全部保留；上游 `TextEditor` 只服务 Kubernetes 对话框（674cf5bf、195679a3）。
+- `cargo deny` 豁免 RUSTSEC-2026-0620（`curve25519-dalek` 5.0.0 的 AVX-512 后端缺陷）：最新版本没有修复，`ed25519-dalek` 3.0.0 又要求它，而本工作区从不编译该后端（ac1ce2db）。
+
 ## [0.6.0] - 2026-11-22
+
+> This is the Linux desktop line's 0.6.0. Upstream's own 0.6.0, cut the same day from the shared
+> line, is listed below the 0.7.x releases.
+>
+> 这是 Linux 桌面线的 0.6.0。上游同日从共享线切出的 0.6.0 列在 0.7.x 各版本之后。
 
 ### English
 

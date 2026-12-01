@@ -190,6 +190,18 @@ axum 的 `ws.on_upgrade(|socket| …)` 收的是**返回 Future 的同步闭包*
 **A9 判读自动化浏览器里的「没动/没出现」，先量 rAF 还在不在跑、`document.hasFocus()` 是不是真、选择器是不是对准了被测控件自己的锚**
 被遮挡/后台的浏览器窗口有三副面孔，都会把「功能坏了」演出来而界面无辜：① Chrome 停发 `requestAnimationFrame`，而 `visibilityState` 仍是 `"visible"`——一切走帧回调的重绘（xterm 的 RenderDebouncer 行重绘）不落地：滚动状态（滚动条滑块样式、buffer ydisp）即时前进，`querySelector('.xterm-rows')` 读到的却是陈旧内容，等多久都「不变」；实测 3.4 秒 0 tick，而 CDP 截图会强制补帧，恰好把这一饥饿掩盖掉。② `document.hasFocus()` 变 false（宿主窗口失焦）时，**可信 CDP 按键被输入管线整个丢弃**：监听器在场、焦点在目标元素上，`Input.dispatchKeyEvent` 打出去的键一个都不触发（实测两连发 0 fires，`taFires: []`）——此刻一切「可信输入」的测试读数都等于「没按」；`window.focus()` 从页面里救不回来，只有宿主窗口重新拿到 OS 焦点才恢复。③ `visibilityState`/`hasFocus` 之外，选择器还要对准被测控件自己的锚——终端查找条原本无任何 data 标记，全仓唯一的 `data-search-input` 在文件面板（FileBrowser.vue），拿它判「查找条没出现」是判了另一个控件；同步读 Vue 状态变更后的 DOM 也会赛跑输给微任务 flush，读数要等一个 tick。正例：本轮排障以包装 `e=>this._keyDown(e)` 的探针拿到「PageUp 进入处理器、返回 false、stopPropagation 已跑」的铁证，以滑块位移（0→198→396）与强制补帧后的行内容证明链路健康，再以 hasFocus 对照把「可信键全灭」与「链路完好」分开。反例：在失焦窗口里读 `.xterm-rows` 文本宣布「Shift+PageUp 不滚动」、对着 `data-search-input` 宣布「Ctrl+F 没打开查找条」。证据：7shell `a4a8939c` 排障（2026-11-29，可信 CDP 输入 + 本地协议会话）。Seen 1。
 
+**A10 上游 main 可能落后于自家发布标签：同步目标以最新 release tag 为准，先比 `ls-remote --tags` 再定基线**
+只看 `upstream/main` 会漏掉已发布的版本：7shell 上游 main 停在 0.6.1（`bcedbe86`），而 `v0.7.0`（`ecc3c71a`）与 `v0.7.1`（`f6b5cd1a`）已经发布，main 反而是它们的祖先，`main..v0.7.1` 有 7 个提交 / 88 个文件。同步前固定两条只读判据：`git ls-remote --tags <upstream>` 与 `git merge-base --is-ancestor main <tag>`；目标取「最新发布标签」，不是「main 指向」。证据：7shell 2026-12-01 同步立项，v0.7.1 比 main 多出分屏终端/输入广播/编辑器重写；合并 `674cf5bf`。Seen 1。
+
+**A11 管道的退出码是最后一段的：判绿必须读日志或显式取 `$?`，不能信 `cmd | tee | tail` 的任务状态**
+`cargo check --workspace | tee log | tail` 的后台任务报 exit 0，日志里却是 `error[E0061]`——退出码来自 `tail`。长门禁统一写成 `cmd > log 2>&1; ec=$?; tail log; echo EXIT=$ec`（或 `set -o pipefail`），收口判绿先读 `EXIT=` 与日志关键字。同轮两次踩中：cargo check 与 cargo clippy 都先报 0、后见红。证据：7shell 2026-12-01 上游同步，真实错误为 `open_file_carrier` 新增 `terminal_handle` 参数与 `read_text_file` 返回 `TextFile`；修复在合并提交 `674cf5bf`。Seen 1。
+
+**A12 合并后先跑一次依赖去重：同一传递依赖的两个版本会让类型检查报「私有属性各自声明」**
+锁文件来自上游时，上游精确锁定的版本与我方 `^` 范围会解析成两个副本（`@codemirror/view` 6.43.15 与 6.44.2），`vue-tsc` 报 `Types have separate declarations of a private property 'dispatchTransactions'`，看着像代码错，实际是两份类型。先 `pnpm why <pkg>` 确认副本，再 `pnpm dedupe`（或统一 overrides），不要改业务代码。证据：7shell 2026-12-01 上游同步，dedupe 后 typecheck 绿；`pnpm why` 显示 6.43.15 来自 `codemirror@6.0.2` 的依赖链。Seen 1。
+
+**A13 冲突清单只覆盖同名 hunk：上游改签名/返回类型时，自动合并的调用点与测试会留下编译错，必须 `--all-targets` 全量编译**
+`git merge` 报 28 个冲突文件，但 `cargo check` 在未冲突的 `files.rs` / `live_files.rs` 里抓到 3 处 API 接缝（`open_file_carrier` 加参、`read_text_file` 返回 `TextFile`）。收口必须 `cargo check --workspace` + `clippy --all-targets`（含测试目标），不能只修冲突文件。证据：7shell 2026-12-01 上游同步，接缝修复随 `674cf5bf`。Seen 1。
+
 ## 升级记录
 
 | 日期 | 条目 | 去向 |
