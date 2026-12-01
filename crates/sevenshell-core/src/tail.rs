@@ -86,9 +86,13 @@ impl Core {
         };
 
         let command = tail_command(lines, path);
+        // A tail follow never ends on its own, so its far-side process must die with its channel.
+        // It rides the same dual-channel watchdog as the container follows: a data channel whose
+        // child PID is reported through a random-token marker, and a sentinel channel whose end
+        // kills that PID on every death shape. The path's own quoting is untouched.
         let mut source = carrier
             .connection
-            .open_exec_stream(&command, sevenshell_ssh::ChannelHolder::Exec)
+            .open_watchdogged_stream(&command, sevenshell_ssh::ChannelHolder::Exec)
             .await?;
 
         let tail_id = uuid::Uuid::new_v4().to_string();

@@ -264,14 +264,46 @@ needs explaining, and a library has no business writing to somebody's log.
 **One connection keeps a channel budget.** A server answers every channel open with its own
 `MaxSessions` arithmetic, and the long-lived streams a window follows (logs, the engine's events, a
 terminal, an sftp browser) are what fill it. So the connection keeps a ledger: every session
-channel is counted under the feature that asked — `events`, `logs`, `pty`, `exec` — the count is
-released by the same RAII slot the channel's lifetime rides on, and an open that would cross the
-ceiling (eight, against OpenSSH's default ten, keeping two slots for the unscheduled asks) is
-refused before the server sees it, with the holders named in the refusal's diagnostics. The events
-stream is the designated yielder: the budget closes it through a hook its owner registered, its end
-event says `yielded: events`, and the container list follows by refreshing instead — the
-reconnect is the person's, once other streams are closed. `direct-tcpip` hops are not charged:
-`MaxSessions` governs session channels only.
+channel is counted under the feature that asked — `events`, `logs`, `pty`, `exec`, and `sentinel`
+for a watchdog's second channel — the count is released by the same RAII slot the channel's lifetime
+rides on, and an open that would cross the ceiling (eight, against OpenSSH's default ten, keeping
+two slots for the unscheduled asks) is refused before the server sees it, with the holders named in
+the refusal's diagnostics. A watchdogged follow takes **two** slots atomically — one for its data
+channel under the feature, one for its sentinel under `sentinel` — and the `Events` yield path yields
+the pair together: a refusal never leaves one slot held with a half-open stream on the server.
+Feasibility probe Gate 3 made this mandatory: on a host with `maxsessions 10`, four simultaneous
+follows reach ten channels and starve if the pairs are not accounted for. The events stream is the
+designated yielder: the budget closes it through a hook its owner registered, its end event says
+`yielded: events`, and the container list follows by refreshing instead — the reconnect is the
+person's, once other streams are closed. `direct-tcpip` hops are not charged: `MaxSessions` governs
+session channels only.
+
+**How each long-lived stream ends.** The ending has two halves that answer two different failures:
+the channel's end frees the server's session slot, and the process's end keeps a quiet engine from
+collecting orphans. Every stream holds its channel's write half and ends it with an awaited EOF and
+Close on every stop path; only the follows never end on their own, so only they add a second,
+always-open channel whose death is the kill signal.
+
+| Stream | Channels | The far side's process |
+|---|---|---|
+| Engine's events (`docker events`) | data (`Events`) + sentinel (`Sentinel`) | sentinel reads the PID A printed and kills it when its stdin ends |
+| Log follow (`docker logs -f`, compose dialect) | data (`Logs`) + sentinel (`Sentinel`) | the same sentinel |
+| File tail (`tail -F`) | data (`Exec`) + sentinel (`Sentinel`) | the same sentinel |
+| Image transfer, attached compose up | one bare channel (`Exec`) | ends when its work ends; nothing is wrapped |
+| One-shot capture (`docker ps`, an inspect) | `exec_capture`, bare | ends when its work ends |
+| Terminal, container exec | one pty | ends with the channel; wrapping is forbidden — the sentinel would eat the keystrokes |
+
+The client consumes exactly one random-token marker line from A's output (forwarding every other
+byte in order), writes the PID to B as its first and only message, then releases A's gate with one
+byte on A's own stdin (a channel the client never uses for stream data) and never writes to B again.
+Both channel templates are constants in `sevenshell-ssh` with their rule recorded in the security
+model; they are complementary to the close, not a replacement for it. The residual pre-PID-write
+window is closed by the gate: A holds its child at the starting line until the client has handed the
+PID to B and released the gate. A client that dies before the PID write therefore leaves B with no
+number but A's own gate EOF still kills the child; a client that dies after the PID write but before
+the gate byte is covered by B's PID kill and A's gate EOF together. No remote tempfile or
+cross-channel ACK is invented; in every death shape before handoff, no child outlives the client and
+the delivered data is unchanged.
 
 **A host keeps a carrier pool, because that budget is per connection.** `MaxSessions` is an
 arithmetic each connection runs under, not one the server runs for everybody — so the answer to a

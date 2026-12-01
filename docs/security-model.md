@@ -114,6 +114,39 @@ classifier: that gate exists to catch a command line nobody has read, and these 
 repository. A change to any of those constants is therefore a change to what the product runs on
 somebody's server unattended, and belongs in a pull request on its own.
 
+**The dual-channel stream watchdog is the second place, and it obeys the same rule.** A long-lived
+follow — the engine's events, a log follow, a file tail — is a command nobody typed that runs on a
+server for hours, and its far-side process must die with its client on every death shape, including
+the one where the client machine vanished without sending anything. That guarantee needs a signal
+that reaches the far side when even the socket is gone, so each such stream opens **two** exec
+channels on one SSH connection: A (data) runs the inner command under one constant,
+`STREAM_A_TEMPLATE` (`{INNER} & p=$!; printf "7SHELL-WD-{TOKEN}:%s\n" "$p"; read -r gate || kill "$p" 2>/dev/null; wait "$p"`), which prints the
+child's PID on a line marked with a random per-stream token (so no server output can collide with
+it), then **blocks on a gate read on A's own stdin** before waiting on the child so a self-ending
+command still ends the stream. The client releases that gate with one byte (`GATE_BYTE`, a newline)
+only after B holds the PID; until then the child is held at the starting line. A's gate is a read on
+the exec channel's write side, which this client never uses for stream data, so a log line that
+looks like a gate byte cannot be consumed and the gate byte cannot eat stream output. B (sentinel)
+runs the other constant, `STREAM_B_TEMPLATE` (`read pid; while read x; do :; done; kill "$pid" 2>/dev/null`):
+it reads one line — the PID the client writes to it as its first and only message, synchronously
+before the gate is released and the stream is handed over — then blocks reading until its stdin
+ends. That end arrives on a polite EOF+Close, a client SIGKILL, a TCP RST or sshd's own death, and
+the kill follows. The gate closes the residual pre-PID-write window: if the client dies between A's
+child starting and the PID write, B has no number to kill, but A's gate read hits EOF and kills its
+own child before it can outlive the client; if the client dies after the PID write but before the
+gate byte, B kills by PID and A's gate EOF kills too — a double kill that is harmless. The invariant
+is that in every death shape before handoff, no child outlives the client and the delivered data is
+unchanged. The kill is PID-scoped: the one number A printed and the client handed to B — no kill by
+name, no process group, no `pkill`, no remote tempfile. Nothing is interpolated into either template
+as shell text: the inner command is the one the named constructors already built with every argument
+quoted, and the whole payload travels to the far side's `sh` inside one single-quoted word built by
+the one tested `shell_quote` helper. Both constants live in
+[`crates/sevenshell-ssh/src/watchdog.rs`](../crates/sevenshell-ssh/src/watchdog.rs) and are
+deliberately outside the risk classifier for the same reason the monitor's constants are: they can
+be read in the repository in full. A change to either template — or to the paired-slot budget rule
+that charges one connection slot to each channel — is a change to what the product runs on
+somebody's server unattended, and belongs in a pull request on its own.
+
 **A policy is a set of layers, and the strictest layer wins.** The global rule is the floor; a
 group, a host (or one port on it) and a remote directory can each make it stricter, never looser.
 Taking the maximum rather than letting the most specific layer replace the others is what makes a

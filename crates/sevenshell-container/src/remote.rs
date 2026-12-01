@@ -155,7 +155,17 @@ pub(crate) async fn stream(
     argv: &[String],
 ) -> Result<LineStream, ShellError> {
     let command = command_line(argv);
-    let mut source = session.open_exec_stream(&command, holder).await?;
+    // The two follow shapes — the engine's events and a log follow — never end on their own, so
+    // they are the ones whose far-side process has to die with its channel. They ride the
+    // dual-channel watchdog: a data channel that reports its child's PID through a random-token
+    // marker, and a sentinel channel whose end kills that PID on every death shape. Everything
+    // else (a transfer, an attached compose up) ends when its work ends and stays bare.
+    let mut source = match holder {
+        ChannelHolder::Events | ChannelHolder::Logs => session.open_watchdogged_stream(&command, holder).await?,
+        ChannelHolder::Exec | ChannelHolder::Pty | ChannelHolder::Sentinel => {
+            session.open_exec_stream(&command, holder).await?
+        }
+    };
 
     let (line_sender, lines) = mpsc::channel(LINE_BACKLOG);
     let (stop_sender, mut stop) = mpsc::channel::<()>(1);

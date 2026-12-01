@@ -14,7 +14,15 @@ sevenshell-types = { workspace = true }
 base64 = { workspace = true }
 russh = { workspace = true }
 tokio = { workspace = true }
+getrandom = { workspace = true }
 zeroize = { workspace = true }
+
+[features]
+# Test-only seam that pauses `open_watchdogged_stream` just before it writes the child PID to the
+# sentinel, so an in-process lab can kill the client inside the residual window deterministically.
+# Off by default and enabled only by the window lab's dev-dependency: no shipped or release build
+# enables it. See `src/test_hooks.rs`.
+test-window-hook = []
 
 [dev-dependencies]
 # A key file on a real path, for the tests that hold one up against `ssh-keygen` — which reads files

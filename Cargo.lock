@@ -5248,6 +5248,7 @@ dependencies = [
  "sevenshell-ssh",
  "sevenshell-term",
  "sevenshell-types",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -5464,6 +5465,7 @@ name = "sevenshell-ssh"
 version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.3.4",
  "russh",
  "serde",
  "sevenshell-error",

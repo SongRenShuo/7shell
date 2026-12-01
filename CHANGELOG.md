@@ -89,6 +89,17 @@ swatch on the dark card.
 
 #### Fixed
 
+- The last death window in the follow-stream watchdog is closed: a client that dies after A starts
+  its child but before the PID reaches B no longer leaves a PPID-1 orphan. A's template now holds
+  the child at a starting-line gate — it prints the marker, blocks on `read -r gate` on the exec
+  channel's own stdin, and only proceeds to `wait` once the client releases it. The client writes
+  the PID to B first, then one newline gate byte to A; if it dies before that write, A's gate read
+  hits EOF and kills its own child, and if it dies after the PID write B kills by PID and A's gate
+  EOF kills too. The gate is on stdin, never on the inner command's stdout, so a followed log line
+  that looks like a gate byte cannot be consumed and the gate byte cannot eat stream bytes. Two new
+  in-process process labs kill the client in each half of the window and assert no orphan and both
+  budget slots freed; a red probe with the gate removed fails with an orphan, green with it back.
+  Data delivery and every earlier death shape stay intact (1b033138, 7268d28f).
 - The monitor panel no longer wears a red banner while a container shell is the tab on screen.
   Opening a shell in a container lays an ordinary terminal tab over the desk's own session, and
   the monitor followed it: its handle is a container exec channel, the backend refuses a sample
@@ -97,6 +108,23 @@ swatch on the dark card.
   so the monitor's target neither follows that tab nor picks the channel up as the session's
   terminal: the panel goes to the same quiet state a local shell gets, and no command is sent to
   a handle that will only refuse (32d4cc2a).
+- A follow stream's far-side process now dies with its client on every death shape, not just its
+  channel. The awaited EOF and Close freed the session slot but could not reach a quiet engine's
+  `docker events`, which survived a hard-killed host reparented to PID 1 for hours — one orphan per
+  lifetime, counted on the real server. An earlier single-channel wrapper was proven unusable: this
+  client's exec channels have stdin at EOF the moment they open, so the wrapper killed its child at
+  once and the stream produced zero bytes. The three follows — the engine's events, log follows
+  (including the compose dialect) and file tails — now open **two** channels on one connection:
+  A runs the inner command under one constant that prints the child PID on a random-token marker
+  line, and B is an always-open sentinel that reads that PID — written synchronously by the client
+  as its one message — and kills it when its stdin ends. B's end arrives on a polite Close, a client
+  SIGKILL, a TCP RST or sshd's death, so the kill lands on all four. Both slots are taken atomically
+  and released together (a new `Sentinel` holder and paired ledger), the `Events` yield gives up the
+  whole pair, and only the marker line is consumed from the stream — a decoy marker in real output is
+  forwarded untouched. Templates are constants escaped through one tested helper and kill by PID
+  only; transfers, captures, pty execs and tunnels stay bare. Live on the host: 120 bytes of real
+  log output intact, a hard-kill orphan delta of zero against the five-process baseline, and both
+  slots released on graceful stop (f1ea8305).
 - Clicking the notification centre's container-task notice opens the Docker manager on its images
   page instead of its overview: the task a stream end reports is a pull or push, and that is the
   page the manager draws it on — the manager's start page was one missing prop away from being
@@ -173,7 +201,9 @@ swatch on the dark card.
 
 #### 修复
 
+- 跟随流看门狗里最后一道死亡窗口已关闭：客户端在 A 启动子进程之后、PID 送达 B 之前死亡时，不再留下 PID 1 的孤儿。A 的模板现在把子进程扣在起跑线上——先打出标记，再阻塞在 exec 通道自身 stdin 的 `read -r gate` 上，直到客户端放行才进入 `wait`。客户端先把 PID 写给 B，再给 A 写一个换行门闩字节；若在此之前死亡，A 的门闩读遭遇 EOF 并亲手杀掉子进程；若在 PID 写出之后死亡，B 按 PID 击杀、A 的门闩 EOF 也击杀，双杀无害。门闩在 stdin 上而非内部命令的 stdout 上，所以被跟随日志中长得像门闩字节的行不会被吞掉，门闩字节也吃不掉流数据。新增两个进程内实验室在窗口两半分别杀死客户端，断言无孤儿、两个预算名额都释放；摘掉门闩的反向探针以孤儿失败，装回即绿。数据投递与既有死亡形态保持不变（1b033138、7268d28f）。
 - 容器 shell 成为当前标签时，主机监控面板不再披着红色错误横幅。在容器里打开 shell 会盖下一张普通终端标签、骑在桌面自己的会话上，而监控跟了上去：它的句柄是容器 exec 通道，后端对它的采样请求以 `APP-UNSUPPORTED` 拒答，面板就把这声拒绝画得像坏了什么。句柄现在说明自己是什么——`openHandle` 把它创建的每个标签都标为骑在 exec 通道上——于是监控的 target 既不跟随这张标签，也不会把这条通道当成会话的终端拣走：面板落进与本地 shell 相同的安静状态，也不再向注定拒答的句柄发送命令（32d4cc2a）。
+- 跟随流的远端进程现在在每种死亡形态上都随客户端而死，而不只是通道。等到的 EOF 与 Close 能释放会话名额，却到不了安静引擎上的 `docker events`：宿主被硬杀后它仍以 PID 1 的身份活上几个小时——每条生命周期漏一只，在真机上数出来的。早先的单通道包装器已被证伪：本应用的 exec 通道在打开时 stdin 就 EOF，包装器当场杀掉子进程，流变成零字节。三种跟随——引擎事件、日志跟随（含 compose 方言）与文件 tail——现在在同一条连接上开**两条**通道：A 用一个常量运行内部命令，把子进程 PID 打在一行带随机令牌的标记上；B 是一条常驻哨兵，读客户端同步写入的那一个 PID，并在自己的 stdin 终结时杀掉它。B 的终结在礼貌 Close、客户端 SIGKILL、TCP RST 与 sshd 死亡四种形态上都会到达，所以击杀全部命中。两个名额原子获取、一起释放（新增 `Sentinel` 持有者与配对账本），events 让位时交出整对；流里只吞掉那一行标记，真实输出中的诱饵标记原样转发。两个模板都是常量、经一个有测试的助手转义、只按 PID 击杀；传输、一次性捕获、pty 执行与隧道保持裸命令。真机读数：120 字节真实日志完整通过，硬杀孤儿相对五只基线增量为零，优雅停止后两个名额都释放（f1ea8305）。
 - 点击通知中心里容器任务的提示，现在直接落在 Docker 管理器的镜像页而不是概览：流结束所报告的任务是一次拉取或推送，管理器画它的地方正是这一页——管理器的起始页离「可以被指定」本就只差一个 prop。让出通道的流结束（事件流为别的流腾出通道而让位）不再被播报成「任务已结束」：它只说明发生了什么，不许诺任何跳转，正如电源与浏览器交接的提示从不指窗口（d9b2663e）。
 - Linux 桌面的部件栏与监测面板不再各持一个定时器打同一条连接。两者都在 2000 ms 上采样，而后端对一条连接只允许一个采样在途，于是慢半拍的那个每个周期都被拒绝为 `APP-BUSY`——桌面显示着真实数字，右边的面板却一直是破折号和一条红条，两者同开多久就持续多久。部件栏现在是监测 store 那份引用计数的轮询的**观看者**：一个所有者、每周期一个采样，两块界面同时显示实时数字（c861de93）。
 - 浏览器里打开的终端重新能画出内容。宿主靠「有几个事件 socket 打开着」判断有没有标签在看，而这个计数在升级处理函数返回的瞬间就归零——那时 socket 一个字节都还没送——于是宿主不喂检测器、也不发任何终端输出。现在计数与 socket 同生命周期，登录横幅与提示符都会作为 `terminal:data` 到达（8d5ab0af）。
