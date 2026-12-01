@@ -141,7 +141,7 @@ name, no process group, no `pkill`, no remote tempfile. Nothing is interpolated 
 as shell text: the inner command is the one the named constructors already built with every argument
 quoted, and the whole payload travels to the far side's `sh` inside one single-quoted word built by
 the one tested `shell_quote` helper. Both constants live in
-[`crates/sevenshell-ssh/src/watchdog.rs`](../crates/sevenshell-ssh/src/watchdog.rs) and are
+`crates/sevenshell-ssh/src/watchdog.rs` and are
 deliberately outside the risk classifier for the same reason the monitor's constants are: they can
 be read in the repository in full. A change to either template — or to the paired-slot budget rule
 that charges one connection slot to each channel — is a change to what the product runs on
