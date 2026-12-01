@@ -23,6 +23,7 @@ import { formatSize } from "@/lib/files/format";
 import { useEditorDocumentsStore } from "@/stores/editorDocuments";
 import { useFilesStore } from "@/stores/files";
 import { useNotificationsStore } from "@/stores/notifications";
+import { usePreferencesStore } from "@/stores/preferences";
 
 const props = defineProps<{
   /** The document this tab holds: the browser handle, the path, and the id both are keyed by. */
@@ -42,6 +43,7 @@ const { t } = useI18n();
 const files = useFilesStore();
 const documents = useEditorDocumentsStore();
 const notifications = useNotificationsStore();
+const preferences = usePreferencesStore();
 
 const file = useEditorFile(
   () => props.handle,
@@ -287,6 +289,9 @@ export interface EditorPaneSurface {
         :wrap="wrap"
         :show-whitespace="showWhitespace"
         :font-size="fontSize"
+        :indent-width="preferences.editorIndentWidth"
+        :indent-style="preferences.editorIndentStyle"
+        :auto-indent="preferences.editorAutoIndent"
         class="min-h-0 flex-1"
         @save="saveNow()"
       />

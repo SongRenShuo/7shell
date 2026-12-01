@@ -27,10 +27,12 @@ vi.mock("@/lib/backend/tauri", () => ({
 
 import { i18n } from "@/i18n";
 import { filesReadText, filesWriteText } from "@/lib/backend/tauri";
+import { pressEditorKey } from "@/lib/editor/testing";
 import WorkbenchEditorWindow from "@/components/workspace/WorkbenchEditorWindow.vue";
 import { useEditorDocumentsStore } from "@/stores/editorDocuments";
 import { useFilesStore } from "@/stores/files";
 import { useNotificationsStore } from "@/stores/notifications";
+import { usePreferencesStore } from "@/stores/preferences";
 import { EditorView } from "@codemirror/view";
 
 const readText = vi.mocked(filesReadText);
@@ -463,5 +465,27 @@ describe("a stale save in a tab", () => {
     await settle();
 
     expect(writeText).toHaveBeenLastCalledWith("browser-1", CONF, "changed\n", null);
+  });
+});
+
+/**
+ * The settings page's indent choice reaching a pane in the window. The dialog reads the same three
+ * fields from the same store, so the two surfaces are asserted on either side of the style choice.
+ */
+describe("the indent the settings page chose", () => {
+  it("is what a Tab in a pane inserts", async () => {
+    const preferences = usePreferencesStore();
+    preferences.editorIndentWidth = 4;
+    preferences.editorIndentStyle = "tabs";
+    await render();
+    useEditorDocumentsStore().activate(`browser-1:${CONF}`);
+    await settle();
+
+    const target = view(visiblePane());
+    target.dispatch({ selection: { anchor: 0 } });
+    pressEditorKey(visiblePane(), "Tab");
+    await settle();
+
+    expect(target.state.doc.toString()).toBe("\tserver {}\n");
   });
 });

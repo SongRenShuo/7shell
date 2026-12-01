@@ -20,7 +20,7 @@
  *    component emits; what saving means, and whether it is allowed at all, is the caller's. A binding
  *    that saved on its own would be a component writing to a file it was only asked to draw.
  */
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
@@ -39,6 +39,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 import { languageOf, languageSupport } from "@/lib/files/editorLanguage";
 import { editorTheme } from "@/lib/files/editorTheme";
+import { normalizeEditorIndentWidth } from "@/types/app";
 
 const props = withDefaults(
   defineProps<{
@@ -56,6 +57,12 @@ const props = withDefaults(
     showGutter?: boolean;
     /** The face's size in pixels, so one setting moves every editor at once. */
     fontSize?: number;
+    /** How many columns one level of indentation is, from the settings page's 1–8. */
+    indentWidth?: number;
+    /** Whether that level is written as spaces or as a tab character. */
+    indentStyle?: "spaces" | "tabs";
+    /** Whether Enter re-indents the new line to match the one it came from. */
+    autoIndent?: boolean;
     /** Something to say while the document is empty, for a caller that has nothing yet. */
     placeholder?: string;
   }>(),
@@ -65,6 +72,11 @@ const props = withDefaults(
     showWhitespace: false,
     showGutter: true,
     fontSize: 12,
+    // Two spaces is what this surface has always indented with, so a caller that says nothing gets
+    // the behaviour it had before the choice existed rather than the settings page's default.
+    indentWidth: 2,
+    indentStyle: "spaces",
+    autoIndent: true,
     placeholder: undefined,
   },
 );
@@ -82,11 +94,12 @@ const host = ref<HTMLElement | null>(null);
 let view: EditorView | null = null;
 
 /**
- * The six things that can be reconfigured without rebuilding the document.
+ * The seven things that can be reconfigured without rebuilding the document.
  *
  * Each is its own compartment because they change for different reasons at different times: the
  * grammar is fixed when the file opens, wrapping and whitespace are switches somebody flips, the
- * gutters and the size are view options, and readonly is what a failed read produces.
+ * gutters and the size are view options, readonly is what a failed read produces, and the indentation
+ * is the settings page's choice about how a Tab and a newline are written.
  */
 const language = new Compartment();
 const wrapping = new Compartment();
@@ -94,6 +107,7 @@ const whitespace = new Compartment();
 const editable = new Compartment();
 const gutters = new Compartment();
 const sizing = new Compartment();
+const indentation = new Compartment();
 
 function languageExtension(): Extension {
   const support = languageSupport(languageOf(props.name));
@@ -118,6 +132,27 @@ function guttersExtension(): Extension {
 
 function sizingExtension(): Extension {
   return EditorView.theme({ ".cm-content, .cm-gutter": { fontSize: `${props.fontSize}px` } });
+}
+
+/**
+ * How deep one level of indentation is, and what a newline does after it.
+ *
+ * One compartment for the three answers because they are one choice: `indentUnit` is what Tab and
+ * `indentOnInput` insert, `tabSize` is the column a tab character counts for and how wide it is
+ * drawn, and Enter's binding is the same question asked at a line break. The width is clamped to the
+ * range the settings page offers rather than trusted, because a prop is another caller's number.
+ *
+ * The Enter override is only present when auto-indent is off, and it sits ahead of `defaultKeymap`
+ * in `initialExtensions` so its `insertNewline` wins over `insertNewlineAndIndent` — a keymap's
+ * position is its precedence, and one placed after the default map would never be reached.
+ */
+function indentationExtension(): Extension {
+  const width = normalizeEditorIndentWidth(props.indentWidth);
+  return [
+    indentUnit.of(props.indentStyle === "tabs" ? "\t" : " ".repeat(width)),
+    EditorState.tabSize.of(width),
+    props.autoIndent ? [] : keymap.of([{ key: "Enter", run: insertNewline }]),
+  ];
 }
 
 /**
@@ -155,12 +190,14 @@ function initialExtensions(): Extension[] {
     drawSelection(),
     EditorState.allowMultipleSelections.of(true),
     indentOnInput(),
-    indentUnit.of("  "),
     bracketMatching(),
     highlightActiveLine(),
     highlightSelectionMatches(),
     search({ top: true }),
     appKeys(),
+    // Ahead of the map below, whose `defaultKeymap` answers Enter with `insertNewlineAndIndent`: the
+    // indentation compartment is where the override that turns that off lives.
+    indentation.of(indentationExtension()),
     keymap.of([
       // The find key is already taken above; the rest of the panel's keys (next match, replace) are
       // what this contributes.
@@ -260,6 +297,10 @@ watch(
 watch(
   () => props.fontSize,
   () => view?.dispatch({ effects: sizing.reconfigure(sizingExtension()) }),
+);
+watch(
+  () => [props.indentWidth, props.indentStyle, props.autoIndent] as const,
+  () => view?.dispatch({ effects: indentation.reconfigure(indentationExtension()) }),
 );
 
 /** Puts the keyboard in the document, for a window just opened or a tab just switched to. */

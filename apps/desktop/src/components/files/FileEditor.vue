@@ -382,6 +382,9 @@ async function reloadFromFar(): Promise<void> {
             :wrap="wrap"
             :show-whitespace="showWhitespace"
             :font-size="fontSize"
+            :indent-width="preferences.editorIndentWidth"
+            :indent-style="preferences.editorIndentStyle"
+            :auto-indent="preferences.editorAutoIndent"
             class="min-h-0 flex-1"
             @save="saveNow()"
           />

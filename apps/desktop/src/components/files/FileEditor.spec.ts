@@ -31,6 +31,7 @@ import { i18n } from "@/i18n";
 import { filesReadText, filesWriteText } from "@/lib/backend/tauri";
 import { pressEditorKey } from "@/lib/editor/testing";
 import { useFilesStore } from "@/stores/files";
+import { usePreferencesStore } from "@/stores/preferences";
 
 const readText = vi.mocked(filesReadText);
 const writeText = vi.mocked(filesWriteText);
@@ -374,6 +375,25 @@ describe("the keys", () => {
     await settle();
 
     expect(editor().querySelector(".cm-search"), "the search panel is open").not.toBeNull();
+  });
+});
+
+/**
+ * The settings page's indent choice reaching this surface. The window's pane reads the same three
+ * fields from the same store, which is what keeps the two editors from indenting differently.
+ */
+describe("the indent the settings page chose", () => {
+  it("is what a Tab in the dialog inserts", async () => {
+    const preferences = usePreferencesStore();
+    preferences.editorIndentWidth = 4;
+    preferences.editorIndentStyle = "spaces";
+    await render();
+
+    view().dispatch({ selection: { anchor: 0 } });
+    pressEditorKey(editor(), "Tab");
+    await settle();
+
+    expect(view().state.doc.toString()).toBe("    one line\n");
   });
 });
 
