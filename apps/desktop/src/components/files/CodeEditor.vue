@@ -20,16 +20,14 @@
  *    component emits; what saving means, and whether it is allowed at all, is the caller's. A binding
  *    that saved on its own would be a component writing to a file it was only asked to draw.
  */
-import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewline } from "@codemirror/commands";
-import { bracketMatching, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
-import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, Transaction, type Extension } from "@codemirror/state";
+import { insertNewline } from "@codemirror/commands";
+import { foldGutter } from "@codemirror/language";
+import { highlightSelectionMatches, openSearchPanel, search } from "@codemirror/search";
+import { EditorState, Transaction, type Extension } from "@codemirror/state";
 import {
   EditorView,
-  drawSelection,
   highlightActiveLine,
   highlightActiveLineGutter,
-  highlightSpecialChars,
   highlightWhitespace,
   keymap,
   lineNumbers,
@@ -37,9 +35,20 @@ import {
 } from "@codemirror/view";
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+import {
+  codeMirrorBinding,
+  contentAttributesExtension,
+  documentBaseExtensions,
+  editableExtensions,
+  indentUnitOf,
+  indentationExtensions,
+  stopComposition,
+  surfaceCompartments,
+  surfaceExtensions,
+  typingLocked,
+} from "@/lib/editor/surface";
 import { languageOf, languageSupport } from "@/lib/files/editorLanguage";
 import { editorTheme } from "@/lib/files/editorTheme";
-import { normalizeEditorIndentWidth } from "@/types/app";
 
 const props = withDefaults(
   defineProps<{
@@ -108,23 +117,14 @@ const host = ref<HTMLElement | null>(null);
 let view: EditorView | null = null;
 
 /**
- * The eight things that can be reconfigured without rebuilding the document.
+ * The compartments this surface reconfigures without rebuilding the document.
  *
- * Each is its own compartment because they change for different reasons at different times: the
- * grammar is fixed when the file opens, wrapping and whitespace are switches somebody flips, the
- * gutters and the size are view options, readonly is what a failed read produces, the indentation
- * is the settings page's choice about how a Tab and a newline are written, and the keys are the
- * settings page's choice about which press toggles Tab-focus mode.
+ * They are created together so the reconfigure targets are one object; each is still its own
+ * compartment because they change for different reasons at different times. `SurfaceCompartments`
+ * in `lib/editor/surface.ts` says which is which.
  */
-const language = new Compartment();
-const wrapping = new Compartment();
-const whitespace = new Compartment();
-const editable = new Compartment();
-const gutters = new Compartment();
-const sizing = new Compartment();
-const indentation = new Compartment();
-const focusKeys = new Compartment();
-const attributes = new Compartment();
+const compartments = surfaceCompartments();
+const { language, wrapping, whitespace, editable, gutters, sizing, indentation, focusKeys, attributes } = compartments;
 
 function languageExtension(): Extension {
   const support = languageSupport(languageOf(props.name));
@@ -139,19 +139,13 @@ function whitespaceExtension(): Extension {
   return props.showWhitespace ? highlightWhitespace() : [];
 }
 
-/**
- * Whether the document may be typed into.
- *
- * A read-only file and a save in flight are two reasons for the same answer: one says the text is
- * not ours to change, the other says it is being written right now. Keeping them one predicate is
- * what stops a caller from having to spell `readonly || busy` at every use site.
- */
+/** Whether the document may be typed into; the shared answer folds a read and a write together. */
 function locked(): boolean {
-  return props.readonly || props.busy;
+  return typingLocked(props.readonly, props.busy);
 }
 
 function editableExtension(): Extension {
-  return [EditorState.readOnly.of(locked()), EditorView.editable.of(!locked())];
+  return editableExtensions(locked());
 }
 
 function guttersExtension(): Extension {
@@ -165,22 +159,17 @@ function sizingExtension(): Extension {
 /**
  * How deep one level of indentation is, and what a newline does after it.
  *
- * One compartment for the three answers because they are one choice: `indentUnit` is what Tab and
- * `indentOnInput` insert, `tabSize` is the column a tab character counts for and how wide it is
- * drawn, and Enter's binding is the same question asked at a line break. The width is clamped to the
- * range the settings page offers rather than trusted, because a prop is another caller's number.
- *
- * The Enter override is only present when auto-indent is off, and it sits ahead of `defaultKeymap`
- * in `initialExtensions` so its `insertNewline` wins over `insertNewlineAndIndent` — a keymap's
- * position is its precedence, and one placed after the default map would never be reached.
+ * The Enter override is only present when auto-indent is off. It is placed in the indentation
+ * compartment, which `surfaceExtensions` emits ahead of the standard map, so its `insertNewline`
+ * wins over `insertNewlineAndIndent` — a keymap's position is its precedence, and one placed after
+ * the default map would never be reached.
  */
 function indentationExtension(): Extension {
-  const width = normalizeEditorIndentWidth(props.indentWidth);
-  return [
-    indentUnit.of(props.indentStyle === "tabs" ? "\t" : " ".repeat(width)),
-    EditorState.tabSize.of(width),
-    props.autoIndent ? [] : keymap.of([{ key: "Enter", run: insertNewline }]),
-  ];
+  return indentationExtensions({
+    unit: indentUnitOf(props.indentStyle, props.indentWidth),
+    width: props.indentWidth,
+    keys: props.autoIndent ? [] : [{ key: "Enter", run: insertNewline }],
+  });
 }
 
 /**
@@ -206,21 +195,6 @@ function appKeys(): Extension {
 }
 
 /**
- * A binding from the shortcuts table in CodeMirror's spelling.
- *
- * The table writes `Mod+Shift+M`; CodeMirror writes `Mod-Shift-m`. Its modifier names are
- * case-insensitive but a character key is not: an uppercase `M` would only be reached through the
- * shift-folded lookup, so a one-character key is lowercased here and named keys (`Enter`, `ArrowUp`)
- * are left alone.
- */
-function codeMirrorBinding(binding: string): string {
-  const parts = binding.trim().split("+");
-  const key = parts.pop() ?? "";
-  const named = [...key].length === 1 ? key.toLowerCase() : key;
-  return [...parts, named].join("-");
-}
-
-/**
  * The key that lets Tab move focus instead of indenting.
  *
  * Tab-focus mode is CodeMirror's own answer to the accessibility problem of a Tab key that never
@@ -241,88 +215,64 @@ function focusKeysExtension(): Extension {
   ]);
 }
 
-/**
- * The document's accessible name, its lock state, and the spell-checking answer.
- *
- * The name is the file's, which is the most useful thing to announce and needs no new translation.
- * `aria-readonly` and `aria-busy` are written both ways rather than only when true: a screen reader
- * asks whether the field is editable, and an attribute that disappears is an answer nobody hears.
- * Spell checking is off because a configuration file is not prose, and a red squiggle under a
- * hostname is noise.
- */
+/** The document's accessible name, its lock state, and the spell-checking answer. */
 function attributesExtension(): Extension {
-  return EditorView.contentAttributes.of({
-    "aria-label": props.name,
-    "aria-readonly": String(locked()),
-    "aria-busy": String(props.busy),
-    spellcheck: "false",
-  });
+  return contentAttributesExtension({ label: props.name, locked: locked(), busy: props.busy });
 }
 
-/**
- * Composition keys are the input method's, not the editor's.
- *
- * A handled CodeMirror key cancels its native default; stopping composition keys before that handler
- * is what lets the IME accept candidates without inserting an editor line behind it.
- */
-function guardComposition(event: KeyboardEvent): void {
-  if (event.isComposing || view?.compositionStarted) {
-    event.stopPropagation();
-  }
+/** Composition keys are the input method's, not the editor's. */
+function onComposition(event: KeyboardEvent): void {
+  stopComposition(() => view, event);
 }
 
 /**
  * Everything the editor is built with, in the order that matters.
  *
+ * The order itself lives in `surfaceExtensions`: the indentation compartment ahead of the standard
+ * map, the shell's own keys ahead of both, and the theme after the language. What is here is only
+ * what this surface is — a document with a grammar, a search panel, folding and a gutter.
+ *
  * `search()` is part of the initial state rather than added later, because a panel toggled on
  * afterwards is a panel whose own keymap was not in force when the document was created.
  */
 function initialExtensions(): Extension[] {
-  return [
-    highlightSpecialChars(),
-    history(),
-    drawSelection(),
-    EditorState.allowMultipleSelections.of(true),
-    indentOnInput(),
-    bracketMatching(),
-    highlightActiveLine(),
-    highlightSelectionMatches(),
-    search({ top: true }),
-    appKeys(),
-    focusKeys.of(focusKeysExtension()),
-    // Ahead of the map below, whose `defaultKeymap` answers Enter with `insertNewlineAndIndent`: the
-    // indentation compartment is where the override that turns that off lives.
-    indentation.of(indentationExtension()),
-    keymap.of([
-      // The find key is already taken above; the rest of the panel's keys (next match, replace) are
-      // what this contributes.
-      ...searchKeymap.filter((binding) => binding.key !== "Mod-f"),
-      ...foldKeymap,
-      indentWithTab,
-      ...historyKeymap,
-      ...defaultKeymap,
-    ]),
-    language.of(languageExtension()),
-    wrapping.of(wrappingExtension()),
-    whitespace.of(whitespaceExtension()),
-    editable.of(editableExtension()),
-    gutters.of(guttersExtension()),
-    sizing.of(sizingExtension()),
-    attributes.of(attributesExtension()),
-    editorTheme(),
-    EditorView.updateListener.of((update) => {
-      if (!update.docChanged) {
-        return;
-      }
-      const text = update.state.doc.toString();
-      // Only when it really differs: the prop watcher compares the other way, and a round trip that
-      // emitted an unchanged value would put the two in a loop.
-      if (text !== props.modelValue) {
-        emit("update:modelValue", text);
-      }
-    }),
-    props.placeholder === undefined ? [] : placeholderExtension(props.placeholder),
-  ];
+  return surfaceExtensions({
+    compartments,
+    editable: editableExtension(),
+    indentation: indentationExtension(),
+    attributes: attributesExtension(),
+    base: documentBaseExtensions(),
+    leading: [
+      highlightActiveLine(),
+      highlightSelectionMatches(),
+      search({ top: true }),
+      appKeys(),
+      focusKeys.of(focusKeysExtension()),
+    ],
+    trailing: [
+      language.of(languageExtension()),
+      wrapping.of(wrappingExtension()),
+      whitespace.of(whitespaceExtension()),
+      gutters.of(guttersExtension()),
+      sizing.of(sizingExtension()),
+    ],
+    theme: editorTheme(),
+    keys: "document",
+    tail: [
+      EditorView.updateListener.of((update) => {
+        if (!update.docChanged) {
+          return;
+        }
+        const text = update.state.doc.toString();
+        // Only when it really differs: the prop watcher compares the other way, and a round trip
+        // that emitted an unchanged value would put the two in a loop.
+        if (text !== props.modelValue) {
+          emit("update:modelValue", text);
+        }
+      }),
+      props.placeholder === undefined ? [] : placeholderExtension(props.placeholder),
+    ],
+  });
 }
 
 function create(): void {
@@ -438,10 +388,5 @@ defineExpose({ focus, measure, openFind });
 </script>
 
 <template>
-  <div
-    ref="host"
-    class="h-full min-h-0 w-full overflow-hidden"
-    data-code-editor
-    @keydown.capture="guardComposition"
-  ></div>
+  <div ref="host" class="h-full min-h-0 w-full overflow-hidden" data-code-editor @keydown.capture="onComposition"></div>
 </template>
