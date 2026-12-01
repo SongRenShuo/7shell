@@ -25,6 +25,7 @@ const text = ref("a");
 const indentWidth = ref(2);
 const indentStyle = ref<"spaces" | "tabs">("spaces");
 const autoIndent = ref(true);
+const tabFocusBinding = ref("Mod+Shift+M");
 
 async function render(): Promise<void> {
   app = createApp({
@@ -38,6 +39,7 @@ async function render(): Promise<void> {
         indentWidth: indentWidth.value,
         indentStyle: indentStyle.value,
         autoIndent: autoIndent.value,
+        tabFocusBinding: tabFocusBinding.value,
       });
     },
   });
@@ -81,6 +83,7 @@ beforeEach(() => {
   indentWidth.value = 2;
   indentStyle.value = "spaces";
   autoIndent.value = true;
+  tabFocusBinding.value = "Mod+Shift+M";
 });
 
 afterEach(() => {
@@ -161,5 +164,40 @@ describe("a choice made while a file is open", () => {
     pressEditorKey(host, "Tab");
     await settle();
     expect(before.state.doc.toString()).toBe("\ta");
+  });
+});
+
+/**
+ * Tab-focus mode is the escape hatch for a document that otherwise never lets Tab leave it. The
+ * binding comes from the shortcuts table as a prop, so the settings page's choice reaches the
+ * surface without the surface reading the store.
+ */
+describe("Tab focus mode", () => {
+  it("stops Tab from indenting once it is toggled on", async () => {
+    await render();
+
+    cursor(0);
+    pressEditorKey(host, "Tab");
+    await settle();
+    expect(shown(), "before the toggle, Tab is the indent").toBe("  a");
+
+    pressEditorKey(host, "M", { ctrlKey: true, shiftKey: true });
+    await settle();
+    pressEditorKey(host, "Tab");
+    await settle();
+    expect(shown(), "after it, Tab belongs to focus and inserts nothing").toBe("  a");
+  });
+
+  it("takes the binding the caller passes", async () => {
+    tabFocusBinding.value = "Alt+T";
+    await render();
+
+    pressEditorKey(host, "t", { altKey: true });
+    await settle();
+    cursor(0);
+    pressEditorKey(host, "Tab");
+    await settle();
+
+    expect(shown(), "Alt+T toggled it, so Tab no longer indents").toBe("a");
   });
 });

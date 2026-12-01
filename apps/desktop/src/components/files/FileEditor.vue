@@ -26,11 +26,9 @@ import CodeEditor from "@/components/files/CodeEditor.vue";
 import EditorTools from "@/components/files/EditorTools.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { describeShellError } from "@/i18n/errors";
+import { useEditorShortcuts } from "@/lib/editor/useEditorShortcuts";
 import { useEditorFile } from "@/lib/files/editorFile";
 import { baseName, formatSize } from "@/lib/files/format";
-import { matchesShortcut } from "@/lib/shortcuts/binding";
-import { resolveBindings } from "@/lib/shortcuts/registry";
-import { useAppStore } from "@/stores/app";
 import { useFilesStore } from "@/stores/files";
 import { usePreferencesStore } from "@/stores/preferences";
 
@@ -43,7 +41,6 @@ const props = defineProps<{
 const emit = defineEmits<{ "update:open": [value: boolean] }>();
 
 const { t } = useI18n();
-const app = useAppStore();
 const files = useFilesStore();
 const preferences = usePreferencesStore();
 
@@ -164,7 +161,7 @@ async function saveNow(): Promise<void> {
 }
 
 /** The keys in force, so a save-and-close is whatever the settings page says it is. */
-const bindings = computed(() => resolveBindings(preferences.keybindings));
+const { bindings, actionOf } = useEditorShortcuts();
 
 /**
  * Ctrl/Cmd+Enter: save and close, caught before the editor sees the key.
@@ -175,7 +172,7 @@ const bindings = computed(() => resolveBindings(preferences.keybindings));
  * key: while the question is up, Mod-Enter is swallowed and nothing else happens.
  */
 function onDialogKey(event: KeyboardEvent): void {
-  if (!matchesShortcut(event, bindings.value["editor.submit"], app.platform)) {
+  if (actionOf(event) !== "submit") {
     return;
   }
   event.preventDefault();
@@ -308,6 +305,7 @@ async function reloadFromFar(): Promise<void> {
             :indent-width="preferences.editorIndentWidth"
             :indent-style="preferences.editorIndentStyle"
             :auto-indent="preferences.editorAutoIndent"
+            :tab-focus-binding="bindings['editor.toggleTabFocus']"
             class="min-h-0 flex-1"
             @save="saveNow()"
           />

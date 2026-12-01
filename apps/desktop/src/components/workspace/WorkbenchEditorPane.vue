@@ -18,6 +18,7 @@ import { useI18n } from "vue-i18n";
 import CodeEditor from "@/components/files/CodeEditor.vue";
 import EditorTools from "@/components/files/EditorTools.vue";
 import { describeShellError } from "@/i18n/errors";
+import { useEditorShortcuts } from "@/lib/editor/useEditorShortcuts";
 import { useEditorFile } from "@/lib/files/editorFile";
 import { formatSize } from "@/lib/files/format";
 import { useEditorDocumentsStore } from "@/stores/editorDocuments";
@@ -44,6 +45,7 @@ const files = useFilesStore();
 const documents = useEditorDocumentsStore();
 const notifications = useNotificationsStore();
 const preferences = usePreferencesStore();
+const { bindings, actionOf } = useEditorShortcuts();
 
 const file = useEditorFile(
   () => props.handle,
@@ -181,6 +183,26 @@ async function saveNow(): Promise<void> {
 }
 
 /**
+ * Ctrl/Cmd+Enter: save, and nothing else.
+ *
+ * The dialog's submit is "save and close" because a dialog has somewhere to go. A window has not:
+ * the tab stays in front and the file is written. CodeMirror's own map answers Mod-Enter by
+ * inserting a blank line, which would be a stray line in the file this key is about to write — so
+ * the listener is in the capture phase on the pane and the editor never receives it.
+ */
+function onPaneKey(event: KeyboardEvent): void {
+  if (actionOf(event) !== "submit") {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.isComposing || event.repeat || loading.value || saving.value || readOnly.value) {
+    return;
+  }
+  void saveNow();
+}
+
+/**
  * A copy written beside a file is announced, because where it landed is not on screen.
  *
  * The window's question is answered and dismissed by then, and the copy's name is the one thing the
@@ -258,7 +280,12 @@ export interface EditorPaneSurface {
 </script>
 
 <template>
-  <div v-show="props.active" class="flex min-h-0 flex-1 flex-col overflow-hidden" data-editor-pane>
+  <div
+    v-show="props.active"
+    class="flex min-h-0 flex-1 flex-col overflow-hidden"
+    data-editor-pane
+    @keydown.capture="onPaneKey"
+  >
     <!-- The reading wait, before there is anything to read. -->
     <div v-if="loading" class="grid flex-1 place-items-center text-xs text-muted-foreground">
       <span class="flex items-center gap-2">
@@ -307,6 +334,7 @@ export interface EditorPaneSurface {
         :indent-width="preferences.editorIndentWidth"
         :indent-style="preferences.editorIndentStyle"
         :auto-indent="preferences.editorAutoIndent"
+        :tab-focus-binding="bindings['editor.toggleTabFocus']"
         class="min-h-0 flex-1"
         @save="saveNow()"
       />

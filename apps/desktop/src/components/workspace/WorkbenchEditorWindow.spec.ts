@@ -547,6 +547,31 @@ describe("a save in flight in a pane", () => {
 });
 
 /**
+ * Ctrl/Cmd+Enter inside a window: save, without closing anything.
+ *
+ * The dialog's submit is "save and close" because a dialog is something you can leave. A tab is not,
+ * so the same key is a plain save here — and CodeMirror's own answer to Mod-Enter (a blank line) must
+ * not reach the document.
+ */
+describe("Mod+Enter in a pane", () => {
+  it("saves without closing the tab or the window", async () => {
+    await render();
+    useEditorDocumentsStore().activate(`browser-1:${CONF}`);
+    await settle();
+    await type("changed\n");
+
+    pressEditorKey(visiblePane(), "Enter", { ctrlKey: true });
+    await settle();
+
+    expect(writeText).toHaveBeenCalledWith("browser-1", CONF, "changed\n", STAMP);
+    expect(view(visiblePane()).state.doc.toString(), "no blank line was inserted").toBe("changed\n");
+    expect(tabs(), "the tab is still open").toHaveLength(2);
+    expect(closed, "and the window is still open").toBe(0);
+    expect(useEditorDocumentsStore().anyUnsaved).toBe(false);
+  });
+});
+
+/**
  * The settings page's indent choice reaching a pane in the window. The dialog reads the same three
  * fields from the same store, so the two surfaces are asserted on either side of the style choice.
  */
