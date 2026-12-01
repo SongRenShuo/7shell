@@ -187,6 +187,18 @@ swatch on the dark card.
   newest release has no fix, `ed25519-dalek` 3.0.0 requires it, and this workspace never compiles
   that backend (ac1ce2db).
 
+#### Editor convergence
+
+- The two CodeMirror surfaces now share one headless core: `lib/editor/surface.ts` owns the
+  extension order, indentation, read-only and in-flight-save locking, keymaps, line-ending
+  adaptation and accessibility attributes, while `CodeEditor` keeps highlighting, find, folding,
+  line numbers and sizing and `TextEditor` keeps the Kubernetes form footer. Both keep their
+  public props and emits, and the unused `codemirror` meta-package is gone (8a449365, 9141ab51).
+- The buffer locks while a save is in flight; the dialog and the desktop window both keep the
+  file's CRLF/LF ending, refuse a second write, and drop a stale read; the window's `Mod+Enter`
+  saves without closing; `Mod+Shift+M` toggles Tab focus mode on both surfaces (47717255,
+  20ab7417, 478507c4).
+
 ### 中文
 
 收口版本。计划已经不再描述的三处缺陷被修掉：删除模式的设置说文件进回收站而删除路径从不读它、交接给浏览器的桌面让两个宿主同时喂同一个终端的 ZMODEM 检测器、桌面 Docker 窗的镜像页做不了 push/tag/prune/load 而 flat 视图早已全会。与之并列，六期剩下的部分落地——编辑器 CodeMirror 化并有了自己的窗口、文件浏览器多了图标视图、终端窗口用标签承载多个 shell、回收站能搜索并批量操作、系统面板收窄它读的东西——桌面还学会回答窄窗、说清它真正打包了哪款无衬线字体、并给每个配色在深色卡片上画出自己的色卡。
@@ -234,6 +246,11 @@ swatch on the dark card.
 
 - Linux 桌面线吸收上游 0.7.1：终端分屏与输入广播、CodeMirror 编辑器重写及其缩进偏好、目录树双击展开与整文件夹上传、配色方案导入，以及 0.7.1 版本号。桌面工作台、文件浏览器的搜索/最近/类型筛选/回收站、CodeEditor 栈与 `sevenshell-web` 的 lib/bin 拆分全部保留；上游 `TextEditor` 只服务 Kubernetes 对话框（674cf5bf、195679a3）。
 - `cargo deny` 豁免 RUSTSEC-2026-0620（`curve25519-dalek` 5.0.0 的 AVX-512 后端缺陷）：最新版本没有修复，`ed25519-dalek` 3.0.0 又要求它，而本工作区从不编译该后端（ac1ce2db）。
+
+#### 编辑器收敛
+
+- 两套 CodeMirror 编辑面共用同一个无头核心：`lib/editor/surface.ts` 统一扩展顺序、缩进、只读与保存中锁定、键位、行尾适配与无障碍属性；`CodeEditor` 保留高亮/查找/折叠/行号/字号，`TextEditor` 保留 Kubernetes 表单底栏。两壳的 props/emits 不变，未使用的 `codemirror` 元包已删除（8a449365、9141ab51）。
+- 保存进行中缓冲被锁定；对话框与桌面窗口都保留文件原有的 CRLF/LF、拒绝重复写入、丢弃过期读取；窗口的 `Mod+Enter` 只保存不关窗；`Mod+Shift+M` 在两个编辑面上切换 Tab 焦点模式（47717255、20ab7417、478507c4）。
 
 ## [0.6.0] - 2026-11-22
 
