@@ -134,8 +134,15 @@ impl ServerHandler for LabHandler {
             .stderr(std::process::Stdio::null())
             .kill_on_drop(false);
         if let Some(stub) = &self.stub_path {
+            // `join_paths` uses the platform's separator: the MSYS lab this was written on accepts
+            // `;`, while the Linux and macOS runners need `:` and would otherwise never find the
+            // stub at all.
             let path = std::env::var("PATH").unwrap_or_default();
-            shell.env("PATH", format!("{stub};{path}"));
+            let joined = std::env::join_paths(
+                std::iter::once(std::path::PathBuf::from(stub)).chain(std::env::split_paths(&path)),
+            )
+            .expect("the lab's PATH is joinable");
+            shell.env("PATH", joined);
         }
         let mut child = shell
             .spawn()
@@ -415,6 +422,20 @@ fn a_provider(session: Arc<SshSession>) -> Provider {
     Provider::new(ContainerRuntime::Docker, "", Runner::Ssh(session)).expect("a provider")
 }
 
+/// Writes a stub engine and marks it executable where the platform has an execute bit.
+///
+/// The lab was first written on MSYS, which runs a readable script found on `PATH` without the
+/// bit; Linux and macOS runners refuse it, and the follow then never starts.
+fn write_stub_engine(script: &Path, body: impl AsRef<[u8]>) {
+    std::fs::write(script, body).expect("the stub engine is written");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub engine is executable");
+    }
+}
+
 /// A `docker` script that answers a log follow the way a quiet container does — two lines, then a
 /// sleep.
 fn a_stub_engine(follows: &Path) {
@@ -427,11 +448,10 @@ fn a_stub_engine(follows: &Path) {
     // sleep, so no grandchild can be reparented to PID 1), but by the time it becomes a native
     // image it has been alive long enough to service a signal. This is not a test-side sleep — it
     // is the fixture waiting to become killable before it announces itself as ready.
-    std::fs::write(
+    write_stub_engine(
         &script,
         "#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\nsleep 0.3\nexec sleep 300\n",
-    )
-    .expect("the stub engine is written");
+    );
 }
 
 /// Same stub with a distinct sleep duration, so a test can count *its own* orphan processes in the
@@ -441,11 +461,10 @@ fn a_stub_engine_sleeping(follows: &Path, seconds: &str) {
     // `exec` so the PID A prints and B kills *is* the long-lived process: a real log follow runs a
     // binary (`docker logs -f`), not a shell script with a sleep grandchild that would survive the
     // kill and reparent to PID 1 on this MSYS lab.
-    std::fs::write(
+    write_stub_engine(
         &script,
         format!("#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\nexec sleep {seconds}\n"),
-    )
-    .expect("the stub engine is written");
+    );
 }
 
 /// The ordinary stop: both channels get EOF+Close, B's stdin ends, the child dies.
@@ -712,11 +731,10 @@ async fn a_client_that_dies_after_the_pid_write_before_the_gate_leaves_no_orphan
 #[tokio::test]
 async fn a_self_ending_child_closes_both_channels_and_releases_both_slots() {
     let follows = tempfile::tempdir().expect("a home for the stub");
-    std::fs::write(
-        follows.path().join("docker"),
+    write_stub_engine(
+        &follows.path().join("docker"),
         "#!/bin/sh\nprintf 'one-log-line\\ntwo-log-line\\n'\n",
-    )
-    .expect("the stub engine is written");
+    );
     let lab = Lab::start(Some(follows.path())).await;
     let session = lab.carrier().await;
     let provider = a_provider(Arc::clone(&session));
