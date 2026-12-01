@@ -112,12 +112,14 @@ export const DEFAULT_UI_SCALE = 100;
  *
  * The same stack the stylesheet declares for `--font-sans`, and written out again here because the
  * setting has to be able to *show* what "the default" is: a picker whose first entry is a name it
- * cannot print is a picker with an empty row in it.
+ * cannot print is a picker with an empty row in it. It is also written onto the document at startup
+ * (see `applyFonts`), so this is the string the window is actually drawn with rather than a display
+ * copy — which is why its CJK fallbacks have to be here as well as in the stylesheet.
  */
-export const DEFAULT_UI_FONT = `Inter, "Segoe UI", system-ui, sans-serif`;
+export const DEFAULT_UI_FONT = `Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif`;
 
 /** The same for the terminal, matching the stylesheet's `--font-mono`. */
-export const DEFAULT_TERMINAL_FONT = `"JetBrains Mono", Consolas, ui-monospace, monospace`;
+export const DEFAULT_TERMINAL_FONT = `"JetBrains Mono", Consolas, ui-monospace, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace`;
 
 /**
  * The interface as the operating system would draw it, which is what somebody who wants this window
@@ -456,6 +458,10 @@ export const DEFAULT_CORNER_STYLE: CornerStyle = "large";
 /** How the file browser is laid out, from `sevenshell_types::FilesLayout`. */
 export type FilesLayout = "tree" | "list";
 
+/** Where a delete in the file browser lands, from `sevenshell_types::FilesDeleteMode`. */
+export type FilesDeleteMode = "trash" | "direct";
+
+/** What the text editor indents with, from `sevenshell_types::EditorIndentStyle`. */
 export type EditorIndentStyle = "spaces" | "tabs";
 export const DEFAULT_EDITOR_INDENT_WIDTH = 4;
 export const EDITOR_INDENT_WIDTH_MIN = 1;
@@ -662,6 +668,9 @@ export interface AppSettings {
   /** `system` means "follow the interface theme" for the terminal, not the operating system. */
   readonly terminalTheme: ThemeMode;
   readonly filesLayout: FilesLayout;
+  /** Where a delete in the file browser lands: the trash by default, or gone where it stood. */
+  readonly filesDeleteMode: FilesDeleteMode;
+  /** What the text editor indents with, and how wide one step is. */
   readonly editorIndentWidth: number;
   readonly editorIndentStyle: EditorIndentStyle;
   readonly editorAutoIndent: boolean;

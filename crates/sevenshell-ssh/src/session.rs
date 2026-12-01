@@ -7,21 +7,28 @@
 //! only touched after the connection is already known to be talking to the right machine.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use russh::client::{self, Config, DisconnectReason, Handle, KeyboardInteractiveAuthResponse, Msg};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Disconnect, Preferred, SshId, kex};
-use sevenshell_error::ShellError;
+use sevenshell_error::{ErrorCode, ShellError};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::Purpose;
-use crate::route::{BoxedStream, Route};
+use crate::budget::{ChannelHolder, ChannelLedger, HeldChannel, HeldChannels, HeldPair, YieldHook};
+use crate::pool::PoolInner;
+use crate::route::{BoxedStream, Route, TunnelStream};
 use sevenshell_types::PRODUCT_NAME;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -34,6 +41,11 @@ use crate::{ChannelEvent, Credential, OpenRequest, Target, TerminalSize};
 /// The socket is already gone by then; the grace period is about letting the caller see the
 /// terminal's final bytes, not about the connection.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// How long stream opening waits for A's marker line before it gives up and closes both channels.
+/// The marker is printed as soon as the child starts, so this only fires on a server that did not
+/// run the command as asked.
+const MARKER_WAIT: Duration = Duration::from_secs(10);
 
 /// The longest a server's own words are kept in a `Closed` reason. An error is not a place for
 /// a data dump.
@@ -80,9 +92,84 @@ pub struct SshSession {
     /// A connection opened over a channel dies with the connection carrying it, so dropping these
     /// would quietly kill this session. They are held rather than read.
     pub(crate) upstream: Vec<Arc<SshSession>>,
+    /// The remote forwards waiting for their connections, keyed by the port the far side bound.
+    ///
+    /// A connection to a port the server is remote-forwarding arrives as a channel the *server*
+    /// opens here, and the handler is where channels arrive. This map is the handoff between the
+    /// two: [`forward_remote`](crate::route) puts a sender under its bound port, the handler looks
+    /// the arriving channel's port up and passes the channel through, and a port with no entry is
+    /// refused — nothing on this connection asked for it.
+    pub(crate) remote_accepts: Arc<Mutex<HashMap<u16, mpsc::Sender<Channel<Msg>>>>>,
+    /// The channel budget this connection keeps: who holds how many, and whether one more may
+    /// open. Every session channel this side opens is counted here, and an open that would cross
+    /// the ceiling is refused before the server ever sees it.
+    ledger: Arc<ChannelLedger>,
+    /// The carrier pool this connection belongs to, when it was born into one.
+    ///
+    /// Held as a weak link: the pool owns its carriers, and a session outliving its pool — a
+    /// consumer's last handle, a carrier the pool closed — must not hold the pool open behind
+    /// it. Every channel open consults the link; when it answers, the open is placed on the
+    /// carrier of that pool with the most room rather than on this connection by default.
+    pool: Mutex<Weak<PoolInner>>,
+    /// The slot the terminal's own channel holds, when this connection opened as a terminal. The
+    /// ledger counts it like any other, and it is released when the connection ends.
+    _terminal_held: Option<HeldChannel>,
 }
 
 impl SshSession {
+    /// The host and port this connection is on, for messages that name where the problem is.
+    pub fn peer(&self) -> (&str, u16) {
+        (&self.host, self.port)
+    }
+
+    /// How full this connection's channel budget is, and who is holding the rest.
+    ///
+    /// A caller about to open several streams — a merged log view is the one that does — reads
+    /// this first and opens as many as there is room for, instead of walking into refusals.
+    pub fn channel_budget(&self) -> HeldChannels {
+        self.ledger.snapshot()
+    }
+
+    /// Joins the connection to a carrier pool: from here on, its channel opens are placed on
+    /// whichever carrier of that pool has the most room — including another connection entirely.
+    ///
+    /// Called by the pool itself, once, on the connection it just opened. The events stream
+    /// stays out of the arrangement by the routing's own rule: it is placed on the connection it
+    /// was asked on, whatever the pool says, and the pool never grows for one.
+    pub(crate) fn join_pool(&self, pool: &Arc<PoolInner>) {
+        if let Ok(mut slot) = self.pool.lock() {
+            *slot = Arc::downgrade(pool);
+        }
+    }
+
+    /// The pool this connection belongs to, when it was born into one and it is still alive.
+    pub(crate) fn joined_pool(&self) -> Option<Arc<PoolInner>> {
+        self.pool.lock().ok().and_then(|pool| pool.upgrade())
+    }
+
+    /// Registers the connection's events stream yield hook, or clears it.
+    ///
+    /// The hook is the events stream's own stop, provided by whoever owns the stream: when a
+    /// later open would cross the budget and the events stream is the cheapest holder, the
+    /// budget closes the stream through this hook and gives its slot to the new ask. One
+    /// connection follows at most one events stream, so one slot holds the hook.
+    pub fn set_events_yield_hook(&self, hook: Option<YieldHook>) {
+        self.ledger.set_yield_hook(hook);
+    }
+
+    /// Takes a budget slot for `holder`, or refuses with the budget envelope.
+    ///
+    /// Every session channel open goes through here before it goes through the wire, so the
+    /// count and the server's view stay one decision apart.
+    pub(crate) async fn acquire_channel(&self, holder: ChannelHolder, what: &str) -> Result<HeldChannel, ShellError> {
+        self.ledger.acquire(holder, &self.host, self.port, what).await
+    }
+
+    /// Takes both budget slots a watchdogged stream needs, or refuses with the budget envelope.
+    pub(crate) async fn acquire_channel_pair(&self, holder: ChannelHolder, what: &str) -> Result<HeldPair, ShellError> {
+        self.ledger.acquire_pair(holder, &self.host, self.port, what).await
+    }
+
     /// Verifies the host key, authenticates, and opens a shell channel with a pty.
     ///
     /// Output arrives on `events`; the channel closes when the sender is dropped or the server
@@ -180,37 +267,94 @@ impl SshSession {
         outcome
     }
 
-    /// Opens a session channel with nothing requested on it.
+    /// Opens a session channel with nothing requested on it, under the budget.
     ///
     /// The thing that is asked for next is what makes a channel a terminal, an sftp subsystem or a
-    /// command; the channel itself is the same, so it is opened in one place.
-    pub(crate) async fn open_session_channel_for(&self, what: &str) -> Result<Channel<Msg>, ShellError> {
-        self.handle
-            .channel_open_session()
-            .await
-            .map_err(|error| self.channel_failure(&format!("a channel for {what} could not be opened"), &error))
+    /// command; the channel itself is the same, so it is opened in one place. The budget slot is
+    /// taken before the open is sent — a refusal here never reaches the server — and handed back
+    /// beside the channel, because the slot is held exactly as long as the channel is.
+    ///
+    /// Where the channel goes is the routing's decision, not this connection's by default. A
+    /// connection that joined a pool has its asks placed on the carrier of that pool with the
+    /// most room, which is how one connection's channel ceiling stops being the ceiling of the
+    /// features behind it. An events ask never moves, whatever the pool says.
+    pub(crate) async fn open_session_channel_for(
+        &self,
+        what: &str,
+        holder: ChannelHolder,
+    ) -> Result<OpenedChannel, ShellError> {
+        let what = &format!("a channel for {what}");
+        let (carrier, held) = match self.choose_carrier(holder, what).await? {
+            CarrierChoice::Here(held) => (None, held),
+            CarrierChoice::Routed(session, held) => (Some(session), held),
+        };
+        let target = carrier.as_deref().unwrap_or(self);
+        match open_session_channel_on(target, what).await {
+            Ok(channel) => Ok(OpenedChannel { channel, held }),
+            Err(error) => {
+                // The slot goes with the failed open — the drop releases it — and the ask is
+                // placed again where the routing now says.
+                drop(held);
+                // The server's own refusal is about slots, and sending the open again meets the
+                // same answer. Anything else means the connection itself is gone: a carrier of
+                // the pool is marked down so routing stops choosing it, and the ask is placed
+                // once more — on a live sibling, or on the connection the pool refills the dead
+                // slot with. A connection outside a pool has nowhere else to go.
+                if error.code() == ErrorCode::SshChannelRefused {
+                    return Err(error);
+                }
+                let Some(pool) = target.joined_pool() else {
+                    return Err(error);
+                };
+                pool.mark_down(target);
+                match self.choose_carrier(holder, what).await? {
+                    CarrierChoice::Routed(session, held) => {
+                        let channel = open_session_channel_on(&session, what).await?;
+                        Ok(OpenedChannel { channel, held })
+                    }
+                    // The retry landed back here — the pool had no other carrier and no refill
+                    // came off within the ask. The first failure is the honest answer.
+                    CarrierChoice::Here(_) => Err(error),
+                }
+            }
+        }
+    }
+
+    /// Where a channel this connection is asked for goes: on this connection, or on a sibling
+    /// carrier the pool picks.
+    async fn choose_carrier(&self, holder: ChannelHolder, what: &str) -> Result<CarrierChoice, ShellError> {
+        // The events stream never leaves the connection it was asked on, and the pool neither
+        // routes it nor grows for it: at most one events stream rides each carrier, its yield
+        // hook and its slot live on the same ledger, and a pool does not multiply events
+        // streams by spreading them. Every other channel a pooled connection takes is placed by
+        // the pool — on this connection when it has the room, on the sibling with more room
+        // when it does not, on a fresh connection when none of them does.
+        let Some(pool) = (holder != ChannelHolder::Events).then(|| self.joined_pool()).flatten() else {
+            let held = self.ledger.acquire(holder, &self.host, self.port, what).await?;
+            return Ok(CarrierChoice::Here(held));
+        };
+        let (session, held) = PoolInner::acquire(&pool, holder, what).await?;
+        Ok(CarrierChoice::Routed(session, held))
     }
 
     /// Opens a subsystem channel — `sftp`, in practice — and hands it over as a byte stream.
     ///
     /// A subsystem is a program the server runs for the life of the channel, so it goes on a
     /// channel of its own: a file browser and a terminal can share one connection without either
-    /// seeing the other's traffic.
+    /// seeing the other's traffic. A request that is refused closes the channel before the error
+    /// travels, because the stream the caller would have held is the thing that closes it.
     pub async fn open_subsystem_stream(&self, name: &str) -> Result<BoxedStream, ShellError> {
-        let channel = self
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|error| self.channel_failure(&format!("a channel for {name} could not be opened"), &error))?;
+        let OpenedChannel { mut channel, held } = self.open_session_channel_for(name, ChannelHolder::Exec).await?;
 
         // A reply is asked for so a server without the subsystem says so, instead of the caller
         // waiting for output that will never come.
-        channel
-            .request_subsystem(true, name.to_owned())
-            .await
-            .map_err(|error| self.channel_failure(&format!("the server refused the {name} subsystem"), &error))?;
+        if let Err(error) = channel.request_subsystem(true, name.to_owned()).await {
+            let error = self.channel_failure(&format!("the server refused the {name} subsystem"), &error);
+            close_channel_quietly(&mut channel).await;
+            return Err(error);
+        }
 
-        Ok(Box::new(channel.into_stream()))
+        Ok(Box::new(GuardedStream::new(channel, held, Early::default())))
     }
 
     /// Opens a command as a stream that can be written to as well as read from.
@@ -218,14 +362,181 @@ impl SshSession {
     /// [`exec`](Self::exec) is the same channel with both ends collected into a value; a protocol
     /// that answers a record with a record needs the conversation instead. Nothing about the
     /// channel differs — it is a session channel with one command on it — so it is opened here,
-    /// beside the other channel shapes, and handed over as bytes.
-    pub async fn open_exec_stream(&self, command: &str) -> Result<BoxedStream, ShellError> {
-        let channel = self.open_session_channel_for("a command").await?;
-        channel
-            .exec(true, command.to_owned())
+    /// beside the other channel shapes, and handed over as bytes. A start that is refused closes
+    /// the channel, for the same reason a refused subsystem does.
+    ///
+    /// The `holder` names the feature that will hold the channel for its life — a log follow, the
+    /// engine's events, a tar listing — because the budget's diagnostics speak in those words.
+    ///
+    /// The stream keeps the channel's write half, which is what makes its [`close`](TunnelStream::close)
+    /// real: a long-lived command — `docker events` is the one that was seen alive on the far
+    /// side after every reader of it was gone — ends when this side sends EOF and Close, and that
+    /// send is an awaited call, not whatever a drop happens to do.
+    pub async fn open_exec_stream(&self, command: &str, holder: ChannelHolder) -> Result<BoxedStream, ShellError> {
+        let OpenedChannel { mut channel, held } = self.open_session_channel_for("a command", holder).await?;
+        if let Err(error) = channel.exec(true, command.to_owned()).await {
+            let error = self.channel_failure(&format!("`{command}` could not be started"), &error);
+            close_channel_quietly(&mut channel).await;
+            return Err(error);
+        }
+
+        let mut early = Early::default();
+        if let Err(error) = await_command_reply(&mut channel, self, "the command", &mut early).await {
+            close_channel_quietly(&mut channel).await;
+            return Err(error);
+        }
+        Ok(Box::new(GuardedStream::new(channel, held, early)))
+    }
+
+    /// Opens a long-lived follow stream with a dual-channel watchdog.
+    ///
+    /// Two exec channels on this connection: A runs the inner command under
+    /// [`watchdog::data_command`] and prints a random-token marker carrying the child PID; B runs
+    /// [`watchdog::sentinel_command`] and lives for the stream's whole life. This method parses
+    /// A's marker (forwarding every other byte) and writes the PID to B *synchronously before*
+    /// handing the stream to the caller — the handoff window in which the client could die before
+    /// B learns the PID is kept as small as the wire allows. From then on B is never written to
+    /// again; its end — a graceful EOF+Close, a client SIGKILL, a TCP RST, or sshd's own death — is
+    /// what kills the child by PID.
+    ///
+    /// Both channels share one atomic pair of budget slots and both get the same EOF+Close
+    /// discipline on every stop path, via [`WatchdoggedStream::close`].
+    pub async fn open_watchdogged_stream(&self, inner: &str, holder: ChannelHolder) -> Result<BoxedStream, ShellError> {
+        use crate::watchdog;
+
+        let token = watchdog::random_token();
+        let data_command = watchdog::data_command(inner, &token);
+        let sentinel_command = watchdog::sentinel_command();
+
+        let WatchdoggedChannels {
+            data: mut data_channel,
+            sentinel: mut sentinel_channel,
+            pair,
+        } = self
+            .open_watchdogged_channel_pair("a watchdogged stream", holder)
+            .await?;
+        // The pair's two slots are moved (never cloned) into the two halves that own them: the
+        // budget releases a slot on first drop, so a clone dropped early would release it while
+        // the stream still held the channel.
+        let HeldPair {
+            data: data_held,
+            sentinel: sentinel_held,
+        } = pair;
+
+        // Open B first and get its acknowledgement: the sentinel must be alive and listening
+        // before A's child could possibly need killing.
+        if let Err(error) = sentinel_channel.exec(true, sentinel_command.clone()).await {
+            let error = self.channel_failure("`the sentinel` could not be started", &error);
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(data_held);
+            drop(sentinel_held);
+            return Err(error);
+        }
+        let mut sentinel_early = Early::default();
+        if let Err(error) = await_command_reply(&mut sentinel_channel, self, "the sentinel", &mut sentinel_early).await
+        {
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(data_held);
+            drop(sentinel_held);
+            return Err(error);
+        }
+
+        // Open A with the marker command. Its early output may already contain the marker.
+        if let Err(error) = data_channel.exec(true, data_command.clone()).await {
+            let error = self.channel_failure("`the stream command` could not be started", &error);
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(data_held);
+            drop(sentinel_held);
+            return Err(error);
+        }
+        let mut data_early = Early::default();
+        if let Err(error) = await_command_reply(&mut data_channel, self, "the stream command", &mut data_early).await {
+            close_channel_quietly(&mut data_channel).await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(data_held);
+            drop(sentinel_held);
+            return Err(error);
+        }
+
+        // The PID A printed travels to the waiter through a oneshot, so this method can write it
+        // to B before returning. The reader consumes exactly the marker line and forwards all
+        // other bytes in order.
+        let (pid_sender, pid_receiver) = oneshot::channel::<u32>();
+        let (mut data_stream, reader) =
+            GuardedStream::new_with_marker(data_channel, data_held, data_early, token.clone(), pid_sender);
+
+        // The window: wait for the marker, then write the PID to B as B's first and only data
+        // message. If A's child died before printing a marker, the marker task still reports an
+        // error below and both channels are closed. The wait is bounded so a command that never
+        // prints (a server that mis-exec'd) cannot hang stream opening forever.
+        let pid = match tokio::time::timeout(MARKER_WAIT, pid_receiver).await {
+            Ok(Ok(pid)) => pid,
+            Ok(Err(_)) => {
+                data_stream.close().await;
+                close_channel_quietly(&mut sentinel_channel).await;
+                drop(sentinel_held);
+                return Err(ShellError::ssh_channel_failed(
+                    &self.host,
+                    self.port,
+                    "the stream command ended before it reported its process id",
+                ));
+            }
+            Err(_) => {
+                data_stream.close().await;
+                close_channel_quietly(&mut sentinel_channel).await;
+                drop(sentinel_held);
+                return Err(ShellError::ssh_channel_failed(
+                    &self.host,
+                    self.port,
+                    "timed out waiting for the stream command's process id",
+                ));
+            }
+        };
+
+        // TEST-ONLY delay at the residual-window seam. Compiled only when the `test-window-hook`
+        // Cargo feature is enabled (never in a shipped build), and a no-op unless a test armed it.
+        #[cfg(feature = "test-window-hook")]
+        crate::test_hooks::delay_before_pid_write().await;
+
+        // B's one data message, written now and never again.
+        if let Err(error) = sentinel_channel
+            .data_bytes(watchdog::sentinel_handoff(pid).into_bytes())
             .await
-            .map_err(|error| self.channel_failure(&format!("`{command}` could not be started"), &error))?;
-        Ok(Box::new(channel.into_stream()))
+        {
+            let error = self.channel_failure("the sentinel could not be given the process id", &error);
+            data_stream.close().await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(sentinel_held);
+            return Err(error);
+        }
+
+        // TEST-ONLY delay at the gate-write seam: off by default, behind a feature never enabled
+        // in a shipped build. Lets the window lab kill the client after the PID write but before
+        // A's gate is released.
+        #[cfg(feature = "test-window-hook")]
+        crate::test_hooks::delay_before_gate_write().await;
+
+        // Release A's gate now that B holds the PID. This is A's first and only data message: the
+        // exec channel's write side is never used for stream data, so the byte cannot eat output.
+        // If it fails the connection is already gone; end A and B so neither outlives the client.
+        if let Err(error) = data_stream
+            .writer
+            .write_all(watchdog::GATE_BYTE)
+            .await
+            .map_err(russh::Error::from)
+        {
+            let error = self.channel_failure("the stream command's gate could not be released", &error);
+            data_stream.close().await;
+            close_channel_quietly(&mut sentinel_channel).await;
+            drop(sentinel_held);
+            return Err(error);
+        }
+
+        let stream = WatchdoggedStream::new(data_stream, sentinel_channel, reader, sentinel_held);
+        Ok(Box::new(stream))
     }
 
     /// Opens a channel to a host as it is seen from the far side of this connection.
@@ -239,10 +550,124 @@ impl SshSession {
             .map_err(|error| self.channel_failure(&format!("a channel to {host}:{port} could not be opened"), &error))
     }
 
+    /// Asks the far side to listen on `host:port` for a remote forward, and answers the port it
+    /// actually bound — which is not the one asked for when the caller said zero.
+    pub(crate) async fn request_remote_listen(&self, host: &str, port: u16) -> Result<u16, ShellError> {
+        let bound = self
+            .handle
+            .tcpip_forward(host, u32::from(port))
+            .await
+            .map_err(|error| {
+                self.channel_failure(&format!("the far side would not listen on {host}:{port}"), &error)
+            })?;
+        u16::try_from(bound)
+            .map_err(|_| ShellError::app_internal(format!("the far side named a port outside the range: {bound}")))
+    }
+
+    /// Takes the far side's listener back down.
+    ///
+    /// The request has a reply waited on: stopping a forward without this would leave the port
+    /// open on the server long after the interface has said it stopped, which is the one state a
+    /// person reading the forwards list would be misled by.
+    pub(crate) async fn retract_remote_listen(&self, host: &str, port: u16) {
+        let _ = self.handle.cancel_tcpip_forward(host, u32::from(port)).await;
+    }
+
     /// The failure shape for everything that happens on an established session.
     pub(crate) fn channel_failure(&self, what: &str, error: &russh::Error) -> ShellError {
-        ShellError::ssh_channel_failed(&self.host, self.port, format!("{what}: {error}"))
+        channel_failure(&self.host, self.port, what, error)
     }
+}
+
+/// Where a channel ask was placed: on the connection that took it, or on a sibling carrier.
+enum CarrierChoice {
+    /// This connection holds the slot. The ask either arrived on a connection outside a pool,
+    /// or was an events ask — which never leaves the connection it was asked on.
+    Here(HeldChannel),
+    /// A carrier of the pool holds the slot, and the channel opens there. The `Arc` is the
+    /// pool's own handle to the carrier, which may be this connection.
+    Routed(Arc<SshSession>, HeldChannel),
+}
+
+/// Where a watchdogged stream's channel *pair* was placed. Both channels always go to the same
+/// carrier, so the sentinel shares the data channel's connection and sshd session.
+enum CarrierChoicePair {
+    /// This connection holds both slots.
+    Here(HeldPair),
+    /// A pool carrier holds both slots and opens both channels there.
+    Routed(Arc<SshSession>, HeldPair),
+}
+
+/// A session channel that is open, with the budget slot riding on it.
+///
+/// The carrier the channel was placed on is part of the answer only as the slot is: everything
+/// else about the channel behaves the same whichever connection opened it, and the peer in its
+/// errors is the pool's shared host and port — a pool is one `host:port:auth` by definition.
+pub(crate) struct OpenedChannel {
+    pub channel: Channel<Msg>,
+    pub held: HeldChannel,
+}
+
+/// Opens the session channel itself, on whichever carrier the routing chose.
+async fn open_session_channel_on(carrier: &SshSession, what: &str) -> Result<Channel<Msg>, ShellError> {
+    carrier
+        .handle
+        .channel_open_session()
+        .await
+        .map_err(|error| carrier.channel_failure(&format!("a channel for {what} could not be opened"), &error))
+}
+
+/// Where a watchdogged stream's pair goes. The events stream never leaves its connection; every
+/// other holder is placed by the pool, exactly as a single channel is — but the pair is taken
+/// atomically from one carrier's ledger, never one slot here and one there.
+impl SshSession {
+    async fn choose_carrier_pair(&self, holder: ChannelHolder, what: &str) -> Result<CarrierChoicePair, ShellError> {
+        let Some(pool) = (holder != ChannelHolder::Events).then(|| self.joined_pool()).flatten() else {
+            let pair = self.acquire_channel_pair(holder, what).await?;
+            return Ok(CarrierChoicePair::Here(pair));
+        };
+        let (session, pair) = PoolInner::acquire_pair(&pool, holder, what).await?;
+        Ok(CarrierChoicePair::Routed(session, pair))
+    }
+
+    /// Opens the two session channels of a watchdogged stream on one carrier, under one atomic
+    /// pair of budget slots. If either open fails, both slots are released, so a half-open stream
+    /// is never left holding a session on the server.
+    pub(crate) async fn open_watchdogged_channel_pair(
+        &self,
+        what: &str,
+        holder: ChannelHolder,
+    ) -> Result<WatchdoggedChannels, ShellError> {
+        let what = &format!("a channel for {what}");
+        let (carrier, pair) = match self.choose_carrier_pair(holder, what).await? {
+            CarrierChoicePair::Here(pair) => (None, pair),
+            CarrierChoicePair::Routed(session, pair) => (Some(session), pair),
+        };
+        let target = carrier.as_deref().unwrap_or(self);
+        let data = match open_session_channel_on(target, what).await {
+            Ok(channel) => channel,
+            Err(error) => {
+                drop(pair);
+                return Err(error);
+            }
+        };
+        let sentinel = match open_session_channel_on(target, what).await {
+            Ok(channel) => channel,
+            Err(error) => {
+                drop(data);
+                drop(pair);
+                return Err(error);
+            }
+        };
+        Ok(WatchdoggedChannels { data, sentinel, pair })
+    }
+}
+
+/// The two raw channels of a watchdogged stream, with their atomic pair of budget slots.
+pub(crate) struct WatchdoggedChannels {
+    pub data: Channel<Msg>,
+    pub sentinel: Channel<Msg>,
+    pub pair: HeldPair,
 }
 
 /// Opens the connection and its terminal, in the order the security model requires.
@@ -277,12 +702,16 @@ async fn open_connection(request: OpenRequest, events: Sender<ChannelEvent>) -> 
     // Shared with the handler, which decides whether a channel the server opens for the agent is
     // bridged to this machine's agent. Set below, once the session channel exists.
     let agent_forwarding = Arc::new(AtomicBool::new(false));
+    // Shared with the handler, which hands the server's forward connections to whichever tunnel
+    // asked for that port. Empty until a remote forward opens, and refused while it stays empty.
+    let remote_accepts: Arc<Mutex<HashMap<u16, mpsc::Sender<Channel<Msg>>>>> = Arc::new(Mutex::new(HashMap::new()));
     let check = KeyCheck {
         expected: ExpectedKey::new(&expected_host_key.key_type, &expected_host_key.public_key),
         host: target.host.clone(),
         port: target.port,
         ending: Arc::clone(&ending),
         agent_forwarding: Arc::clone(&agent_forwarding),
+        remote_accepts: Arc::clone(&remote_accepts),
     };
 
     // A route through a hop is the same handshake on a different stream: the channel behaves like
@@ -306,23 +735,39 @@ async fn open_connection(request: OpenRequest, events: Sender<ChannelEvent>) -> 
     drop(credential);
 
     let closing = Arc::new(AtomicBool::new(false));
+    // The budget is a fact about this connection alone, created before any channel of its own is
+    // opened so the terminal's channel is counted like every later one.
+    let ledger = Arc::new(ChannelLedger::default());
+    let terminal_held =
+        match purpose {
+            Purpose::Carrier => None,
+            Purpose::Terminal => Some(ledger.try_acquire(ChannelHolder::Pty).ok_or_else(|| {
+                ledger.refusal(&target.host, target.port, "a session channel for the terminal", None)
+            })?),
+        };
     let (channel, reader) = match purpose {
         Purpose::Carrier => (None, None),
         Purpose::Terminal => {
             let mut channel = handle
                 .channel_open_session()
                 .await
-                .map_err(|error| channel_failure(&target, "a session channel could not be opened", &error))?;
-            request_terminal(&mut channel, &target, &terminal_type, size, &events).await?;
+                .map_err(|error| target_channel_failure(&target, "a session channel could not be opened", &error))?;
+            if let Err(error) = request_terminal(&mut channel, &target, &terminal_type, size, &events).await {
+                // The pty or the shell was refused: the channel is open but produces nothing, so
+                // it is closed here rather than left to hold a session slot on the server.
+                close_channel_quietly(&mut channel).await;
+                return Err(error);
+            }
 
             if forward_agent {
                 // Asked with `want_reply: false`, the way the ssh command line asks: a server that
                 // does not forward the agent simply does not, and there is nothing useful to say to
                 // whoever is opening a terminal about it.
-                channel
-                    .agent_forward(false)
-                    .await
-                    .map_err(|error| channel_failure(&target, "the agent could not be offered", &error))?;
+                if let Err(error) = channel.agent_forward(false).await {
+                    let error = target_channel_failure(&target, "the agent could not be offered", &error);
+                    close_channel_quietly(&mut channel).await;
+                    return Err(error);
+                }
                 agent_forwarding.store(true, Ordering::Relaxed);
             }
 
@@ -340,6 +785,10 @@ async fn open_connection(request: OpenRequest, events: Sender<ChannelEvent>) -> 
         host: target.host,
         port: target.port,
         upstream,
+        remote_accepts,
+        ledger,
+        pool: Mutex::new(Weak::new()),
+        _terminal_held: terminal_held,
     })
 }
 
@@ -452,15 +901,478 @@ pub(crate) fn failure_envelope(host: &str, port: u16, timeout: Duration, failure
     }
 }
 
-/// The failure shape for everything that happens on an established session.
-fn channel_failure(target: &Target, what: &str, error: &russh::Error) -> ShellError {
-    ShellError::ssh_channel_failed(&target.host, target.port, format!("{what}: {error}"))
+/// The failure shape for everything that happens on an established session, when the caller
+/// holds the target rather than the session.
+fn target_channel_failure(target: &Target, what: &str, error: &russh::Error) -> ShellError {
+    channel_failure(&target.host, target.port, what, error)
+}
+
+/// The failure shape for a request on a connection that is up, classified once.
+///
+/// A server refusing the channel *open* is a different answer from every other channel failure:
+/// it means the connection's session slots are occupied — OpenSSH answers an exhausted
+/// `MaxSessions` with "administratively prohibited", often reading "no more sessions" — and the
+/// same request sent again immediately meets the same refusal. That answer travels under its own
+/// code so callers back off instead of retrying into the wall.
+fn channel_failure(host: &str, port: u16, what: &str, error: &russh::Error) -> ShellError {
+    match error {
+        russh::Error::ChannelOpenFailure(reason) => ShellError::ssh_channel_refused(
+            host,
+            port,
+            format!(
+                "{what}: the server refused to open the channel ({}); its session slots for this \
+                 connection are in use, and channels not closed by this side keep the slots occupied",
+                reason.description()
+            ),
+        ),
+        other => ShellError::ssh_channel_failed(host, port, format!("{what}: {other}")),
+    }
+}
+
+/// Closes a channel this side opened, without waiting for anything.
+///
+/// russh's `Channel` sends nothing when dropped, so a channel that is abandoned on a timeout or
+/// an error path would leave the server holding a session slot until the connection dies — which
+/// is how a sampling loop eats a server's `MaxSessions`. Every path that stops reading a channel
+/// it opened closes it here, and the errors are deliberately dropped: a close that cannot be sent
+/// means the connection is already gone, and there is nothing left on it to leak.
+pub(crate) async fn close_channel_quietly(channel: &mut Channel<Msg>) {
+    let _ = channel.eof().await;
+    let _ = channel.close().await;
 }
 
 /// Keeps the first failure of a teardown and carries on with the rest of it.
 fn keep_first(outcome: &mut Result<(), ShellError>, step: Result<(), ShellError>) {
     if let (true, Err(error)) = (outcome.is_ok(), step) {
         *outcome = Err(error);
+    }
+}
+
+/// A channel handed over as a byte stream, with the budget slot riding on it and the close this
+/// side owes kept within reach.
+///
+/// The shape is the terminal's ([`PtyExecChannel`]): the write half stays in the handle, so
+/// ending the channel from this side — EOF, then Close — is an awaited call instead of whatever
+/// dropping a stream happens to do. The read half lives in the reader task, which forwards bytes
+/// to the queue the caller polls. The delegation of the byte plumbing is one-to-one; the verb
+/// that ends the channel is the part a bare `into_stream` could not carry at all, because
+/// consuming a channel into a stream erases exactly the half that would send the Close.
+struct GuardedStream {
+    /// Everything the far side sends, forwarded by the reader task.
+    output: mpsc::Receiver<Vec<u8>>,
+    /// Bytes a read has not taken yet: one queue item, kept between polls so a chunk longer
+    /// than the caller's buffer is served across reads in order.
+    pending: Vec<u8>,
+    /// The task forwarding the output. `close` ends it, because the library stops delivering
+    /// messages for a channel this side closed and a pump left waiting would wait forever.
+    reader: Option<JoinHandle<()>>,
+    /// The writing half — the close this side owes lives here.
+    writing: Arc<ChannelWriteHalf<Msg>>,
+    /// Writes through the same window-tracked path the stream shape has always used.
+    writer: Box<dyn AsyncWrite + Unpin + Send>,
+    /// Set once the channel has been told to end, so the close travels once.
+    closed: Arc<AtomicBool>,
+    _held: HeldChannel,
+}
+
+impl GuardedStream {
+    /// Splits a started channel into its stream shape and hands the read half to its forwarder.
+    ///
+    /// Output that arrived while the start was still being answered goes first, in its order —
+    /// a command that spoke before its acknowledgement was answered says what it said, and the
+    /// stream carries it.
+    fn new(channel: Channel<Msg>, held: HeldChannel, early: Early) -> Self {
+        let (reading, writing) = channel.split();
+        let writing = Arc::new(writing);
+        let (sender, output) = mpsc::channel(STREAM_LINE_BACKLOG);
+        let reader = spawn_stream_reader(reading, sender, Arc::clone(&writing), early);
+        let writer = Box::new(writing.make_writer());
+        Self {
+            output,
+            pending: Vec::new(),
+            reader: Some(reader),
+            writing,
+            writer,
+            closed: Arc::new(AtomicBool::new(false)),
+            _held: held,
+        }
+    }
+
+    /// The data channel of a watchdogged stream: its reader consumes the one marker line and
+    /// reports the child PID through `pid_sender` before forwarding every other byte in order.
+    /// The reader task is returned separately so the combined stream can end A and B together.
+    fn new_with_marker(
+        channel: Channel<Msg>,
+        held: HeldChannel,
+        early: Early,
+        token: String,
+        pid_sender: oneshot::Sender<u32>,
+    ) -> (Self, JoinHandle<()>) {
+        let (reading, writing) = channel.split();
+        let writing = Arc::new(writing);
+        let (sender, output) = mpsc::channel(STREAM_LINE_BACKLOG);
+        let writer = Box::new(writing.make_writer());
+        let reader = spawn_watchdog_reader(reading, sender, Arc::clone(&writing), early, token, pid_sender);
+        let stream = Self {
+            output,
+            pending: Vec::new(),
+            reader: None, // owned by WatchdoggedStream so A and B end together
+            writing,
+            writer,
+            closed: Arc::new(AtomicBool::new(false)),
+            _held: held,
+        };
+        (stream, reader)
+    }
+}
+
+/// Tells the far side this channel is over: EOF first, then Close, both awaited.
+///
+/// The order matters to the process on the far side — EOF ends anything reading the command's
+/// output, and the Close is what makes the server take the channel, and the command with it,
+/// down. Errors are deliberately dropped: a close that cannot be sent means the connection is
+/// already gone, and there is nothing left on it to leak.
+async fn close_stream_channel(writing: &ChannelWriteHalf<Msg>) {
+    let _ = writing.eof().await;
+    let _ = writing.close().await;
+}
+
+/// Forwards everything the far side sends on a stream's channel until the channel ends.
+///
+/// Standard error is not merged in: a tar listing and a runtime's warning cannot share bytes,
+/// and the byte-stream shape has never carried the error stream. An `Eof` alone does not end
+/// it — the close follows the last byte, and until then nothing this side does may drop output
+/// that was still coming.
+fn spawn_stream_reader(
+    mut reading: ChannelReadHalf,
+    sender: mpsc::Sender<Vec<u8>>,
+    writing: Arc<ChannelWriteHalf<Msg>>,
+    early: Early,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        for (error, data) in early.chunks {
+            if !error && sender.send(data).await.is_err() {
+                close_stream_channel(&writing).await;
+                return;
+            }
+        }
+        loop {
+            match reading.wait().await {
+                Some(ChannelMsg::Data { data }) => {
+                    if sender.send(data.to_vec()).await.is_err() {
+                        // Nobody is reading any more. The channel is closed rather than
+                        // abandoned: a stream whose reader went away still owes the far side
+                        // its end, and a command left running on a channel nobody holds is
+                        // exactly the orphan this shape exists to prevent.
+                        close_stream_channel(&writing).await;
+                        return;
+                    }
+                }
+                Some(ChannelMsg::Close) | None => break,
+                // An end of file is not the end of the channel: the close follows it. Window
+                // adjustments, exit statuses and the error stream are not this forwarder's
+                // business.
+                _ => {}
+            }
+        }
+    })
+}
+
+/// Forwards A's output, consuming exactly the marker line and reporting its PID, then forwarding
+/// every other byte in order. The marker may already be in `early` (a fast command spoke before
+/// its acknowledgement) or arrive later in chunks, possibly split across writes.
+fn spawn_watchdog_reader(
+    mut reading: ChannelReadHalf,
+    sender: mpsc::Sender<Vec<u8>>,
+    writing: Arc<ChannelWriteHalf<Msg>>,
+    early: Early,
+    token: String,
+    pid_sender: oneshot::Sender<u32>,
+) -> JoinHandle<()> {
+    use crate::watchdog::{MarkerParser, MarkerScan};
+
+    tokio::spawn(async move {
+        let mut pid_sender = Some(pid_sender);
+        let mut parser = MarkerParser::new(token);
+        let mut found = false;
+
+        async fn forward(sender: &mpsc::Sender<Vec<u8>>, bytes: Vec<u8>, writing: &ChannelWriteHalf<Msg>) -> bool {
+            if bytes.is_empty() {
+                return true;
+            }
+            if sender.send(bytes).await.is_err() {
+                close_stream_channel(writing).await;
+                return false;
+            }
+            true
+        }
+
+        for (error, chunk) in early.chunks {
+            if error {
+                continue; // the marker is on stdout only
+            }
+            let scan = if found {
+                MarkerScan::Pending(chunk)
+            } else {
+                parser.scan(&chunk)
+            };
+            match scan {
+                MarkerScan::Pending(bytes) => {
+                    if !forward(&sender, bytes, &writing).await {
+                        return;
+                    }
+                }
+                MarkerScan::Found { bytes, pid } => {
+                    if !forward(&sender, bytes, &writing).await {
+                        return;
+                    }
+                    if let Some(sender) = pid_sender.take() {
+                        let _ = sender.send(pid);
+                    }
+                    found = true;
+                }
+            }
+        }
+
+        loop {
+            match reading.wait().await {
+                Some(ChannelMsg::Data { data }) => {
+                    let scan = if found {
+                        MarkerScan::Pending(data.to_vec())
+                    } else {
+                        parser.scan(&data)
+                    };
+                    match scan {
+                        MarkerScan::Pending(bytes) => {
+                            if !forward(&sender, bytes, &writing).await {
+                                return;
+                            }
+                        }
+                        MarkerScan::Found { bytes, pid } => {
+                            if !forward(&sender, bytes, &writing).await {
+                                return;
+                            }
+                            if let Some(sender) = pid_sender.take() {
+                                let _ = sender.send(pid);
+                            }
+                            found = true;
+                        }
+                    }
+                }
+                Some(ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+
+        // A stream that ends before the marker was seen: drop the oneshot so the opener's wait
+        // fails and it closes both channels rather than hanging.
+        drop(pid_sender);
+        // A last line without a newline is never the marker (the marker needs its newline), so it
+        // is ordinary data and must not be lost.
+        let tail = parser.finish();
+        let _ = forward(&sender, tail, &writing).await;
+    })
+}
+
+impl AsyncRead for GuardedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        loop {
+            // A chunk longer than the caller's buffer waits here between reads, and is served
+            // before a new one is taken.
+            if !self.pending.is_empty() {
+                let count = self.pending.len().min(buf.remaining());
+                #[allow(clippy::indexing_slicing)] // clamped to both lengths just above
+                buf.put_slice(&self.pending[..count]);
+                self.pending.drain(..count);
+                return std::task::Poll::Ready(Ok(()));
+            }
+            match self.output.poll_recv(cx) {
+                std::task::Poll::Ready(Some(chunk)) => self.pending = chunk,
+                // The reader task ended, however it ended: the stream's end is the caller's
+                // end of file.
+                std::task::Poll::Ready(None) => return std::task::Poll::Ready(Ok(())),
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
+    }
+}
+
+impl AsyncWrite for GuardedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.writer).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.writer).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.writer).poll_shutdown(cx)
+    }
+}
+
+impl TunnelStream for GuardedStream {
+    /// Ends the channel from this side: the reader is stopped, then EOF and Close are sent and
+    /// waited for. A second call, or a drop after this, is nothing.
+    fn close(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let writing = Arc::clone(&self.writing);
+        let closed = Arc::clone(&self.closed);
+        let reader = self.reader.take();
+        Box::pin(async move {
+            if closed.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            if let Some(reader) = reader {
+                reader.abort();
+            }
+            close_stream_channel(&writing).await;
+        })
+    }
+}
+
+impl Drop for GuardedStream {
+    fn drop(&mut self) {
+        // Whatever ends this stream — a close that was awaited, or a caller that simply went
+        // away — the channel it opened owes the far side its end. The awaited path sent it; a
+        // drop can only hand the send to the runtime, and only while a runtime is still around
+        // to run it. That is the same best effort the stream shape has always had on the way
+        // out, with the EOF first where the old one sent nothing until this moment.
+        if let Some(reader) = self.reader.take() {
+            reader.abort();
+        }
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            let writing = Arc::clone(&self.writing);
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move { close_stream_channel(&writing).await });
+            }
+        }
+    }
+}
+
+/// A follow stream with its two channels held together for their whole life.
+///
+/// A is the data channel, wrapped in a [`GuardedStream`] whose reader consumes exactly one marker
+/// line. B is the sentinel channel: this side holds its write half for the stream's whole life and
+/// never writes again after handing off the PID; ending it — EOF then Close — is what tells the
+/// far side to kill the child. Both channels' budget slots ride this value (A's in the
+/// `GuardedStream`, B's in `_sentinel_held`), so they are released together when the stream goes.
+struct WatchdoggedStream {
+    data: GuardedStream,
+    /// The reader task for A, kept so `close` can stop it before ending the channel. (It is not in
+    /// `data.reader` because the marker handoff had to happen before this value was built.)
+    data_reader: Option<JoinHandle<()>>,
+    /// B's channel, ended with EOF+Close on every stop path.
+    sentinel: Option<Channel<Msg>>,
+    /// B's budget slot, released with the stream.
+    _sentinel_held: HeldChannel,
+    closed: Arc<AtomicBool>,
+}
+
+impl WatchdoggedStream {
+    fn new(data: GuardedStream, sentinel: Channel<Msg>, reader: JoinHandle<()>, sentinel_held: HeldChannel) -> Self {
+        Self {
+            data,
+            data_reader: Some(reader),
+            sentinel: Some(sentinel),
+            _sentinel_held: sentinel_held,
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Ends both channels from this side: A's reader is stopped, then A and B each get EOF and
+    /// Close, all awaited. A second call, or a drop after this, is nothing.
+    async fn end(&mut self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(reader) = self.data_reader.take() {
+            reader.abort();
+        }
+        // A's own close path is idempotent and waits for its write half; use it so the data
+        // channel's discipline stays in one place.
+        self.data.close().await;
+        if let Some(sentinel) = self.sentinel.take() {
+            close_channel_quietly_channel(sentinel).await;
+        }
+    }
+}
+
+/// EOF then Close for an owned channel, dropping errors (a close that cannot be sent means the
+/// connection is already gone).
+async fn close_channel_quietly_channel(channel: Channel<Msg>) {
+    let _ = channel.eof().await;
+    let _ = channel.close().await;
+}
+
+impl AsyncRead for WatchdoggedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.data).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for WatchdoggedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.data).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.data).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.data).poll_shutdown(cx)
+    }
+}
+
+impl TunnelStream for WatchdoggedStream {
+    fn close(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move { self.end().await })
+    }
+}
+
+impl Drop for WatchdoggedStream {
+    fn drop(&mut self) {
+        if let Some(reader) = self.data_reader.take() {
+            reader.abort();
+        }
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            // No `await` here: hand both endings to the runtime, the same best effort the other
+            // stream shapes make on the way out.
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let writing = Arc::clone(&self.data.writing);
+                // Mark A closed here so its own Drop does not send a second ending.
+                self.data.closed.store(true, Ordering::SeqCst);
+                let sentinel = self.sentinel.take();
+                runtime.spawn(async move {
+                    close_stream_channel(&writing).await;
+                    if let Some(sentinel) = sentinel {
+                        close_channel_quietly_channel(sentinel).await;
+                    }
+                });
+            }
+        }
     }
 }
 
@@ -703,13 +1615,13 @@ async fn request_terminal(
     channel
         .request_pty(true, terminal_type, size.columns, size.rows, 0, 0, &[])
         .await
-        .map_err(|error| channel_failure(target, "the pseudo-terminal could not be requested", &error))?;
+        .map_err(|error| target_channel_failure(target, "the pseudo-terminal could not be requested", &error))?;
     await_reply(channel, target, events, "the pseudo-terminal").await?;
 
     channel
         .request_shell(true)
         .await
-        .map_err(|error| channel_failure(target, "the shell could not be started", &error))?;
+        .map_err(|error| target_channel_failure(target, "the shell could not be started", &error))?;
     await_reply(channel, target, events, "the shell").await
 }
 
@@ -836,6 +1748,10 @@ struct KeyCheck {
     /// is where the answer has to be checked: without this flag a server that never had forwarding
     /// offered could still open the channel and ask this machine's agent to sign.
     agent_forwarding: Arc<AtomicBool>,
+    /// The remote forwards this connection carries, by the port the far side bound. A forwarded
+    /// connection is answered only when its port is one this side asked for — the same rule the
+    /// agent channel keeps, applied to the ports a server could otherwise open on its own say-so.
+    remote_accepts: Arc<Mutex<HashMap<u16, mpsc::Sender<Channel<Msg>>>>>,
 }
 
 impl client::Handler for KeyCheck {
@@ -883,6 +1799,47 @@ impl client::Handler for KeyCheck {
 
         reply.accept().await;
         bridge_to_agent(channel);
+        Ok(())
+    }
+
+    /// The far side is answering a remote forward: somebody connected to a port the server is
+    /// listening on because this side asked it to, and the connection arrives as a channel here.
+    ///
+    /// Answered only when the port is one a forward on this connection asked for, in which case
+    /// the channel is handed to that forward's task — which dials the real target on this machine
+    /// and copies the bytes across. A port nobody asked for is refused with silence, the way an
+    /// unoffered agent channel is: a server that can open a channel at all is a server that could
+    /// otherwise reach this machine whenever it pleased.
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let port = u16::try_from(connected_port).unwrap_or(0);
+        let accepted = self
+            .remote_accepts
+            .lock()
+            .ok()
+            .and_then(|slots| slots.get(&port).cloned());
+        match accepted {
+            Some(sender) => {
+                reply.accept().await;
+                // The forward's task owns the connection from here. A sender that is already gone
+                // means its forward stopped between the accept and the handoff, and a dropped
+                // channel closes it — the same end a stopped forward's port would have given.
+                let _ = sender.send(channel).await;
+            }
+            None => {
+                reply
+                    .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                    .await;
+            }
+        }
         Ok(())
     }
 
@@ -1001,10 +1958,51 @@ mod tests {
             std::io::ErrorKind::ConnectionRefused,
             "connection refused",
         )));
-        let error = failure_envelope("127.0.0.1", 9, Duration::from_secs(10), failure);
+        let error = failure_envelope("host.example", 22, Duration::from_secs(10), failure);
         assert_eq!(error.code(), ErrorCode::SshUnreachable);
         assert_eq!(error.outcome(), OperationOutcome::NotSent);
         assert!(error.detail().unwrap_or_default().contains("connection refused"));
+    }
+
+    #[test]
+    fn a_server_refusing_the_channel_open_is_reported_as_refused_with_the_slot_semantics() {
+        // What OpenSSH answers on an exhausted `MaxSessions`: reason 1, usually reading
+        // "no more sessions". The envelope has to say what that means, because the library
+        // drops the server's own words.
+        let error = channel_failure(
+            "host.example",
+            22,
+            "a channel for a command",
+            &russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited),
+        );
+        assert_eq!(error.code(), ErrorCode::SshChannelRefused);
+        let detail = error.detail().unwrap_or_default();
+        assert!(detail.contains("session slots"), "detail was: {detail}");
+        assert!(detail.contains("Administratively prohibited"), "detail was: {detail}");
+    }
+
+    #[test]
+    fn a_resource_shortage_refusal_is_reported_as_refused_too() {
+        let error = channel_failure(
+            "host.example",
+            22,
+            "a channel for a command",
+            &russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::ResourceShortage),
+        );
+        assert_eq!(error.code(), ErrorCode::SshChannelRefused);
+        assert!(error.detail().unwrap_or_default().contains("Resource shortage"));
+    }
+
+    #[test]
+    fn a_channel_failure_that_is_not_a_refusal_keeps_its_old_shape() {
+        let error = channel_failure(
+            "host.example",
+            22,
+            "a command",
+            &russh::Error::IO(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "broken pipe")),
+        );
+        assert_eq!(error.code(), ErrorCode::SshChannelFailed);
+        assert!(error.detail().unwrap_or_default().contains("broken pipe"));
     }
 
     #[test]
@@ -1164,6 +2162,13 @@ mod tests {
 /// the reader learns that its consumer stopped.
 const OUTPUT_BACKLOG: usize = 64;
 
+/// How many chunks of a stream's output wait for their reader before the far side waits for it.
+///
+/// The stream shape's mirror of [`OUTPUT_BACKLOG`]: a log follow and an engine's events produce
+/// in bursts, and a bounded queue is both the memory ceiling and the backpressure that keeps a
+/// far side from outrunning the pane that reads it.
+const STREAM_LINE_BACKLOG: usize = 64;
+
 /// A command running on a pseudo terminal.
 ///
 /// The pty is what makes an interactive command behave: the program on the far side sees a
@@ -1186,6 +2191,9 @@ pub struct PtyExecChannel {
     closed: AtomicBool,
     host: String,
     port: u16,
+    /// The budget slot this terminal holds, given back when the terminal ends — by `close` or by
+    /// the drop, whichever comes first, exactly once.
+    held: HeldChannel,
 }
 
 impl PtyExecChannel {
@@ -1279,6 +2287,9 @@ impl PtyExecChannel {
             // end of the terminal.
             reader.abort();
         }
+        // The channel is gone from the server; the budget slot goes with it, and the drop finds
+        // the slot already released.
+        self.held.release();
         outcome
     }
 
@@ -1304,20 +2315,22 @@ impl SshSession {
         columns: u32,
         rows: u32,
     ) -> Result<PtyExecChannel, ShellError> {
-        let mut channel = self.open_session_channel_for("a command").await?;
+        let OpenedChannel { mut channel, held } =
+            self.open_session_channel_for("a command", ChannelHolder::Pty).await?;
 
-        channel
-            .request_pty(true, terminal_type, columns, rows, 0, 0, &[])
+        let early = match self
+            .start_pty_command(&mut channel, command, terminal_type, columns, rows)
             .await
-            .map_err(|error| self.channel_failure("the pseudo-terminal could not be requested", &error))?;
-        let mut early = Early::default();
-        await_command_reply(&mut channel, self, "the pseudo-terminal", &mut early).await?;
-
-        channel
-            .exec(true, command.to_owned())
-            .await
-            .map_err(|error| self.channel_failure(&format!("`{command}` could not be started"), &error))?;
-        await_command_reply(&mut channel, self, "the command", &mut early).await?;
+        {
+            Ok(early) => early,
+            // The channel is open but produces nothing: whatever was refused stays refused, so it
+            // is closed here instead of holding a session slot on the server until the
+            // connection dies.
+            Err(error) => {
+                close_channel_quietly(&mut channel).await;
+                return Err(error);
+            }
+        };
 
         let (reading, writing) = channel.split();
         let exit_code = Arc::new(Mutex::new(None));
@@ -1332,7 +2345,36 @@ impl SshSession {
             closed: AtomicBool::new(false),
             host: self.host.clone(),
             port: self.port,
+            held,
         })
+    }
+
+    /// Asks for the pty and starts the command on it, collecting output that arrived early.
+    ///
+    /// One function so [`open_pty_exec`](Self::open_pty_exec) can close the channel it opened
+    /// when any step of this is refused — every step here leaves the channel alive on the
+    /// server, and a refusal means the caller never gets the value that would close it.
+    async fn start_pty_command(
+        &self,
+        channel: &mut Channel<Msg>,
+        command: &str,
+        terminal_type: &str,
+        columns: u32,
+        rows: u32,
+    ) -> Result<Early, ShellError> {
+        channel
+            .request_pty(true, terminal_type, columns, rows, 0, 0, &[])
+            .await
+            .map_err(|error| self.channel_failure("the pseudo-terminal could not be requested", &error))?;
+        let mut early = Early::default();
+        await_command_reply(channel, self, "the pseudo-terminal", &mut early).await?;
+
+        channel
+            .exec(true, command.to_owned())
+            .await
+            .map_err(|error| self.channel_failure(&format!("`{command}` could not be started"), &error))?;
+        await_command_reply(channel, self, "the command", &mut early).await?;
+        Ok(early)
     }
 
     /// Runs one command with bytes fed to its standard input, and waits for it to finish.
@@ -1351,20 +2393,33 @@ impl SshSession {
         max_output_bytes: usize,
     ) -> Result<crate::ExecCapture, ShellError> {
         let started = Instant::now();
-        let mut channel = self.open_session_channel_for("a command").await?;
-        channel
-            .exec(true, command.to_owned())
-            .await
-            .map_err(|error| self.channel_failure(&format!("`{command}` could not be started"), &error))?;
+        let OpenedChannel {
+            mut channel,
+            held: _held,
+        } = self.open_session_channel_for("a command", ChannelHolder::Exec).await?;
+        if let Err(error) = channel.exec(true, command.to_owned()).await {
+            let error = self.channel_failure(&format!("`{command}` could not be started"), &error);
+            close_channel_quietly(&mut channel).await;
+            return Err(error);
+        }
 
         let mut early = Early::default();
-        await_command_reply(&mut channel, self, "the command", &mut early).await?;
+        if let Err(error) = await_command_reply(&mut channel, self, "the command", &mut early).await {
+            close_channel_quietly(&mut channel).await;
+            return Err(error);
+        }
 
         let (mut reading, writing) = channel.split();
+        // Behind an `Arc` because the writer task owns a copy of it: the same half is what
+        // closes the channel when this read ends without the server having closed it.
+        let writing = Arc::new(writing);
         let bytes = input.to_vec();
-        let writer = tokio::spawn(async move {
-            writing.data_bytes(bytes).await?;
-            writing.eof().await
+        let writer = tokio::spawn({
+            let writing = Arc::clone(&writing);
+            async move {
+                writing.data_bytes(bytes).await?;
+                writing.eof().await
+            }
         });
 
         let mut stdout = Vec::new();
@@ -1373,6 +2428,10 @@ impl SshSession {
 
         let mut exit_code = None;
         let mut truncated = false;
+        // Set when the server said Close itself: the one way this read ends with nothing left to
+        // release. A timeout, a full output ceiling or a vanished connection all end with a
+        // channel the server is still holding, and those are closed below.
+        let mut server_closed = false;
 
         let collect = async {
             // Read until the channel closes, not until it ends: the exit status is sent after the
@@ -1383,7 +2442,10 @@ impl SshSession {
                     // Stream 1 is standard error; there is no other stream this talks to.
                     ChannelMsg::ExtendedData { data, ext: 1 } => stderr.extend_from_slice(&data),
                     ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
-                    ChannelMsg::Close => break,
+                    ChannelMsg::Close => {
+                        server_closed = true;
+                        break;
+                    }
                     _ => {}
                 }
                 if stdout.len() + stderr.len() > max_output_bytes {
@@ -1398,6 +2460,14 @@ impl SshSession {
         // command that exited without reading all of its input answers with its exit status, and a
         // write error would only restate that.
         writer.abort();
+
+        if !server_closed {
+            // A timeout leaves the command running on the far side; a full ceiling leaves it
+            // mid-write. Either way the channel still holds a session slot, and the server frees
+            // the slot only when it is told Close — which the reader this ends with will not send.
+            let _ = writing.eof().await;
+            let _ = writing.close().await;
+        }
 
         if timed_out {
             return Err(ShellError::ssh_timeout(&self.host, self.port, whole_seconds(timeout)));
@@ -1424,20 +2494,35 @@ impl SshSession {
     /// The exit status and the command's own complaints are kept by the reader task, because they
     /// arrive after the last byte and are the only account of why a stream ended early.
     pub async fn open_exec_command(&self, command: &str) -> Result<ExecCommand, ShellError> {
-        let mut channel = self.open_session_channel_for("a command").await?;
-        channel
-            .exec(true, command.to_owned())
-            .await
-            .map_err(|error| self.channel_failure(&format!("`{command}` could not be started"), &error))?;
+        let OpenedChannel { mut channel, held } =
+            self.open_session_channel_for("a command", ChannelHolder::Exec).await?;
+        if let Err(error) = channel.exec(true, command.to_owned()).await {
+            let error = self.channel_failure(&format!("`{command}` could not be started"), &error);
+            close_channel_quietly(&mut channel).await;
+            return Err(error);
+        }
 
         let mut early = Early::default();
-        await_command_reply(&mut channel, self, "the command", &mut early).await?;
+        if let Err(error) = await_command_reply(&mut channel, self, "the command", &mut early).await {
+            close_channel_quietly(&mut channel).await;
+            return Err(error);
+        }
 
         let (reading, writing) = channel.split();
         let writing = Arc::new(writing);
         let (sender, output) = mpsc::channel(OUTPUT_BACKLOG);
         let tail = Arc::new(Mutex::new(CommandTail::default()));
-        spawn_command_reader(reading, sender, Arc::clone(&tail), early, Arc::clone(&writing));
+        // The slot is shared: the reader holds one, the input half holds the other, and the slot
+        // frees when the last of them ends — a channel whose halves live in two tasks is one
+        // held channel, not two.
+        spawn_command_reader(
+            reading,
+            sender,
+            Arc::clone(&tail),
+            early,
+            Arc::clone(&writing),
+            held.clone(),
+        );
 
         Ok(ExecCommand {
             input: ExecInput {
@@ -1445,6 +2530,7 @@ impl SshSession {
                 ended: AtomicBool::new(false),
                 host: self.host.clone(),
                 port: self.port,
+                _held: held,
             },
             output: ExecOutput { output, tail },
         })
@@ -1481,6 +2567,9 @@ pub struct ExecInput {
     ended: AtomicBool,
     host: String,
     port: u16,
+    /// One of the two holds on the channel's budget slot; the other is with the reader task. The
+    /// slot frees when the last hold ends — the field exists to be held, not to be read.
+    _held: HeldChannel,
 }
 
 impl ExecInput {
@@ -1571,8 +2660,12 @@ fn spawn_command_reader(
     tail: Arc<Mutex<CommandTail>>,
     early: Early,
     writing: Arc<ChannelWriteHalf<Msg>>,
+    held: HeldChannel,
 ) {
     tokio::spawn(async move {
+        // The slot rides with the reader: it is released when this task ends, however it ends —
+        // the channel's own close, or a caller that stopped reading.
+        let _kept_alive = &held;
         for (error, data) in early.chunks {
             if error {
                 record_stderr(&tail, &data);

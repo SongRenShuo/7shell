@@ -68,7 +68,6 @@ function areaActions() {
     togglePacked: vi.fn(),
   };
 }
-
 function areaState(
   path = "/var/log",
   packed = false,
@@ -229,6 +228,30 @@ describe("a remote file's menu", () => {
 
     expect(dangerous.map((item) => item.id)).toEqual(["remove"]);
   });
+
+  /**
+   * The same row, on a browser whose delete lands in the trash.
+   *
+   * Three things change and all three are the same fact said three ways: what it is called, the icon
+   * beside it, and whether it is painted as a mistake. A restorable delete that kept "cannot be
+   * undone" and the warning colour would be the panel overstating what it is about to do.
+   */
+  it("names the trash, and stops calling it destructive, when the delete goes there", () => {
+    const entries = fileEntryMenu([entry()], actions(), { packed: false, toTrash: true });
+    const remove = pick(entries, "remove");
+
+    expect(remove.labelKey).toBe("files.action.trash");
+    expect(remove.danger).toBe(false);
+    expect(remove.icon).not.toBe(pick(fileEntryMenu([entry()], actions(), plain), "remove").icon);
+  });
+
+  it("counts a selection bound for the trash in the trash's own words", () => {
+    const many = [entry({ name: "a.txt" }), entry({ name: "b.txt" })];
+    const remove = pick(fileEntryMenu(many, actions(), { packed: false, toTrash: true }), "remove");
+
+    expect(remove.labelKey).toBe("menu.trashItems");
+    expect(remove.params).toEqual({ count: "2" });
+  });
 });
 
 describe("a menu over several rows", () => {
@@ -383,5 +406,31 @@ describe("the directory's own menu", () => {
     const entries = fileAreaMenu(areaState(""), areaActions());
 
     expect(pick(entries, "copy-path").disabled).toBe(true);
+  });
+
+  /**
+   * A prompt in the directory on screen.
+   *
+   * The entry is about the *directory* rather than about a row, which is why it sits beside "new"
+   * rather than in the row's own menu — and why it is left out entirely where there is no shell to
+   * open, rather than drawn disabled: an entry that could never do anything is noise.
+   */
+  it("offers a terminal here when the caller has one to open", () => {
+    const wired = { ...areaActions(), openTerminal: vi.fn() };
+    const entries = fileAreaMenu(areaState(), wired);
+
+    expect(ids(entries)).toContain("open-terminal");
+    expect(pick(entries, "open-terminal").labelKey).toBe("menu.openTerminalHere");
+
+    pick(entries, "open-terminal").run();
+    expect(wired.openTerminal).toHaveBeenCalledOnce();
+  });
+
+  it("leaves the terminal entry out where the backend has no shell", () => {
+    const entries = fileAreaMenu(areaState(), areaActions());
+
+    expect(ids(entries)).not.toContain("open-terminal");
+    // And the rest of the menu is untouched by its absence.
+    expect(ids(entries)).toContain("refresh");
   });
 });

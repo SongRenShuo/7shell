@@ -61,12 +61,19 @@ export interface SelectOption {
    */
   group?: string;
   /**
-   * A colour to draw before the label, for a choice that is a colour.
+   * A colour to draw before the label, for a choice that is a colour: one face per theme.
+   *
+   * The two faces arrive as values rather than as one, because which of them is right is decided by
+   * the theme the window is wearing and not by anything this component knows. It does not ask: the
+   * pair becomes two custom properties on the dot, and the `dark` variant this project's stylesheet
+   * declares picks the second when `.dark` is on the document. That keeps the theme out of a
+   * component whose whole job is to draw a list, and a theme change then repaints the dot without
+   * re-rendering it.
    *
    * A dot rather than a swatch of the label itself: six palettes are told apart at a glance this
    * way, and the line a reader chooses by stays ordinary text that a screen reader can say.
    */
-  swatch?: string;
+  swatch?: { readonly light: string; readonly dark: string };
 }
 
 const props = withDefaults(
@@ -199,6 +206,17 @@ const checkClass = computed(() =>
     : "absolute left-2 flex items-center justify-center",
 );
 
+/**
+ * The dot's colour, as two custom properties the theme picks between.
+ *
+ * Written as properties rather than picked here, because the answer depends on `.dark` on the
+ * document and that is CSS's to know. The light face is the fallback in `background`, so a dot is
+ * never drawn in nothing; the dark face arrives through the variant below.
+ */
+function swatchStyle(swatch: { readonly light: string; readonly dark: string }): Record<string, string> {
+  return { "--swatch-light": swatch.light, "--swatch-dark": swatch.dark };
+}
+
 const scrollButtonClass = "flex cursor-default items-center justify-center py-1 text-muted-foreground";
 </script>
 
@@ -220,8 +238,8 @@ const scrollButtonClass = "flex cursor-default items-center justify-center py-1 
       <span class="flex min-w-0 flex-1 items-center gap-1.5">
         <span
           v-if="chosen?.swatch"
-          class="size-3.5 shrink-0 rounded-full border border-border"
-          :style="{ background: chosen.swatch }"
+          class="size-3.5 shrink-0 rounded-full border border-border bg-[var(--swatch-light)] dark:bg-[var(--swatch-dark)]"
+          :style="swatchStyle(chosen.swatch)"
         />
         <span class="min-w-0 flex-1 truncate" :class="chosen ? '' : 'text-muted-foreground'">
           {{ chosen?.label ?? props.placeholder }}
@@ -262,8 +280,8 @@ const scrollButtonClass = "flex cursor-default items-center justify-center py-1 
               </SelectItemIndicator>
               <span
                 v-if="entry.option.swatch"
-                class="size-3.5 shrink-0 rounded-full border border-border"
-                :style="{ background: entry.option.swatch }"
+                class="size-3.5 shrink-0 rounded-full border border-border bg-[var(--swatch-light)] dark:bg-[var(--swatch-dark)]"
+                :style="swatchStyle(entry.option.swatch)"
               />
               <SelectItemText class="min-w-0 flex-1 truncate">
                 {{ entry.option.label }}

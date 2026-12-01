@@ -27,10 +27,18 @@ export const ERROR_CATALOG = {
   "SSH-UNREACHABLE": "errors.ssh.unreachable",
   "SSH-TIMEOUT": "errors.ssh.timeout",
   "SSH-CHANNEL-FAILED": "errors.ssh.channelFailed",
+  "SSH-CHANNEL-REFUSED": "errors.ssh.channelRefused",
+  "SSH-BACKOFF": "errors.ssh.backoff",
   "SSH-KEY-INVALID": "errors.ssh.keyInvalid",
   "SSH-KEY-UNSUPPORTED": "errors.ssh.keyUnsupported",
   // RDP
   "RDP-LAUNCH-FAILED": "errors.rdp.launchFailed",
+  // The desktop workbench
+  "WORKBENCH-POWER-FAILED": "errors.workbench.powerFailed",
+  // The process page's one write
+  "PROCESS-KILL-FAILED": "errors.process.killFailed",
+  // Service actions on the system panel
+  "SERVICE-ACTION-FAILED": "errors.service.actionFailed",
   // Terminal transports that are not SSH
   "TERMINAL-UNREACHABLE": "errors.terminal.unreachable",
   "TERMINAL-SERIAL-FAILED": "errors.terminal.serialFailed",
@@ -43,9 +51,13 @@ export const ERROR_CATALOG = {
   "SFTP-ARCHIVE-FAILED": "errors.sftp.archiveFailed",
   "SFTP-TRANSFER-FAILED": "errors.sftp.transferFailed",
   "SFTP-OPERATION-FAILED": "errors.sftp.operationFailed",
+  // The trash
+  "TRASH-OPERATION-FAILED": "errors.trash.operationFailed",
+  "TRASH-ENTRY-NOT-FOUND": "errors.trash.entryNotFound",
   // The text editor's own refusals
   "FILE-NOT-TEXT": "errors.file.notText",
   "FILE-TOO-LARGE": "errors.file.tooLarge",
+  "FILE-MODIFIED-SINCE-READ": "errors.file.modifiedSinceRead",
   // Bringing a colour scheme in
   "SCHEME-IMPORT-UNREADABLE": "errors.scheme.importUnreadable",
   // Local file grants
@@ -94,6 +106,8 @@ export const ERROR_CATALOG = {
   "CONTAINER-UNAVAILABLE": "errors.container.unavailable",
   "CONTAINER-COMMAND-FAILED": "errors.container.commandFailed",
   "CONTAINER-NOT-CONNECTED": "errors.container.notConnected",
+  "CONTAINER-NETWORK-IN-USE": "errors.container.networkInUse",
+  "IMAGE-MANIFEST-UNAVAILABLE": "errors.image.manifestUnavailable",
   // vmrest
   "VMREST-UNAVAILABLE": "errors.vmrest.unavailable",
   "VMREST-UNAUTHORIZED": "errors.vmrest.unauthorized",
@@ -149,8 +163,10 @@ export const ERROR_CATALOG = {
   // Application
   "APP-NOT-READY": "errors.app.notReady",
   "APP-NO-TRANSPORT": "errors.app.noTransport",
+  "BROWSER-HOST-UNAVAILABLE": "errors.browser.hostUnavailable",
   "APP-UNSUPPORTED": "errors.app.unsupported",
   "APP-INTERNAL": "errors.app.internal",
+  "APP-BUSY": "errors.app.busy",
 } as const satisfies Record<string, string>;
 
 export type ErrorCode = keyof typeof ERROR_CATALOG;

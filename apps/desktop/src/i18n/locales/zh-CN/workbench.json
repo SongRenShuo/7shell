@@ -1,0 +1,491 @@
+{
+  "workbench": {
+    "tab": {
+      "close": "关闭工作台",
+      "ended": "机器当前未连接。重新连接后，工作台会随之打开。",
+      "retry": "重新连接"
+    },
+    "desktop": {
+      "title": "桌面",
+      "shell": {
+        "disconnect": "断开连接",
+        "browserOpen": "在浏览器中打开",
+        "starter": "应用",
+        "starterSearch": "搜索应用",
+        "starterNoResults": "没有匹配的应用",
+        "desktop": "显示桌面",
+        "desktopEmpty": "显示桌面（当前没有打开的窗口）",
+        "clock": "时钟",
+        "power": "电源",
+        "minimize": "最小化",
+        "maximize": "最大化",
+        "restore": "还原",
+        "close": "关闭",
+        "files": "文件",
+        "terminal": "终端",
+        "monitor": "监控",
+        "system": "系统",
+        "trash": "回收站",
+        "settings": "设置"
+      },
+      "icons": {
+        "home": "主目录",
+        "terminal": "终端",
+        "monitor": "监控",
+        "systemInfo": "系统信息",
+        "trash": "回收站",
+        "system": "系统面板",
+        "docker": "Docker",
+        "transfers": "传输",
+        "forwards": "转发",
+        "services": "服务",
+        "tail": "日志",
+        "batch": "批量"
+      },
+      "apps": {
+        "dockerHint": "这台机器的容器与镜像，在一个独立的窗口里。",
+        "transfersHint": "正在传输的文件，无论它们从哪里开始。",
+        "forwardsHint": "这台机器正在转发的端口，以及添加新转发的地方。",
+        "tailHint": "跟着看机器上的一个日志文件，一行一行，随写随到。",
+        "batchHint": "一条命令，在你选中的每台机器上执行。"
+      },
+      "tail": {
+        "pathLabel": "要跟踪的文件",
+        "pathPlaceholder": "/var/log/syslog",
+        "pathInvalid": "请输入机器上的绝对路径，且不含控制字符。",
+        "sizeLabel": "先读取",
+        "follow": "跟踪",
+        "pause": "暂停",
+        "stop": "停止",
+        "connecting": "正在打开数据流…",
+        "ended": "数据流已结束。",
+        "waiting": "等待第一行…",
+        "pausedNotice": "已暂停。暂停期间写入文件的内容会错过；重新跟踪会从头读取文件现有的末尾内容。",
+        "frequency": "每秒落入的行数，本次跟踪的最近一分钟",
+        "count": "{count} 行",
+        "hint": {
+          "syslog": "要看系统日志？用 /var/log/syslog —— 一有动静就会写入，窗口会一直跟上。",
+          "nginx": "要看 Web 服务收到什么请求？用 /var/log/nginx/access.log —— 每个请求被处理时都会出现在这里。",
+          "missed": "暂停会把数据流停在原地：暂停期间写入的行会错过，重新跟踪才能再读到。"
+        }
+      },
+      "forwards": {
+        "listTitle": "已建立的转发",
+        "refresh": "刷新",
+        "empty": "当前没有正在进行的转发。",
+        "emptyAdd": "在下方添加一条",
+        "stop": "停止转发",
+        "stopTitle": "停止转发",
+        "stopMessage": "{bind} 上的转发将不再监听。已建立的连接不受影响，但新的连接进不来。",
+        "notHosted": "转发依附于有连接的会话——SSH 或桌面会话。这个窗口不能在这里承载。",
+        "modeLabel": "类型",
+        "modeLocal": "本地转发",
+        "modeDynamic": "动态转发（SOCKS5）",
+        "modeRemote": "远程转发",
+        "modeRemoteTag": "远程",
+        "remoteDirection": "由本机提供",
+        "bindHost": "监听地址",
+        "bindPort": "监听端口",
+        "bindHostServer": "监听地址（服务器）",
+        "bindPortServer": "监听端口（服务器）",
+        "targetHost": "目标主机",
+        "targetPort": "目标端口",
+        "targetHostLocal": "本机主机",
+        "targetPortLocal": "本机端口",
+        "add": "添加转发",
+        "open": "打开",
+        "openAskTitle": "打开这条转发？",
+        "openAskMessage": "策略矩阵对这一条要问：远程转发会在服务器上监听端口，能连上服务器的人就能触达它背后的服务。确认后你的回答会随打开请求一起送达闸门。",
+        "hint": {
+          "local": "本地转发：把服务器里的服务映射到本地，例如监听 127.0.0.1，目标 127.0.0.1:25433，本地的这个端口就是那台机器的数据库。",
+          "dynamic": "动态转发：把服务器变成一个 SOCKS5 入口，例如监听 127.0.0.1 端口 1080，指向它的流量都从那台机器出去。",
+          "remote": "远程转发把方向反过来：端口开在服务器上，由本机应答。能连上服务器的人就能触达该服务，因此打开它必先过策略闸门——窗口会先问，你的回答随请求一起发送；矩阵设为拒绝时依然拒开，放宽矩阵是越过拒绝的唯一办法。"
+        }
+      },
+      "transfers": {
+        "empty": "现在没有正在进行的传输。",
+        "emptyHint": "在文件工作台上传、下载或移动文件时，进度会出现在这里。"
+      },
+      "dropUpload": {
+        "hintOne": "松开即上传 1 个文件到 {target}",
+        "hintMany": "松开即上传 {count} 个文件到 {target}",
+        "targetHome": "主目录",
+        "leaveWarning": "上传仍在进行，现在离开会中断它们。"
+      },
+      "services": {
+        "listTitle": "这台机器正在监听的端口",
+        "refresh": "刷新",
+        "empty": "主机没有返回任何监听端口。",
+        "toForwards": "打开转发管理",
+        "unnamed": "未知进程",
+        "openTunnel": "开隧道",
+        "openBrowser": "浏览器打开",
+        "tunnelOpened": "隧道已建立：本地 {bind}，转发到 {target}。",
+        "browserOpened": "浏览器已打开 {url}。"
+      },
+      "menu": {
+        "open": "打开",
+        "remove": "移除",
+        "openMany": "打开 {count} 个项目",
+        "removeMany": "移除 {count} 个快捷方式",
+        "properties": "属性",
+        "refresh": "刷新",
+        "newShortcut": "新建快捷方式",
+        "resetLayout": "重置图标布局",
+        "settings": "桌面设置"
+      },
+      "shortcuts": {
+        "title": "桌面快捷键",
+        "hint": "本桌面响应的按键。只有在桌面是当前标签页时才生效。",
+        "launcher": "打开或关闭应用面板",
+        "cycleForward": "切换到下一个窗口",
+        "cycleBackward": "切换到上一个窗口",
+        "openIcon": "打开选中的图标",
+        "help": "显示或隐藏本列表",
+        "dismiss": "关闭当前打开的面板"
+      },
+      "properties": {
+        "title": "属性",
+        "name": "名称",
+        "kind": "类型",
+        "kindEntry": "桌面入口",
+        "kindShortcut": "快捷方式",
+        "target": "目标",
+        "openFolder": "打开所在目录",
+        "copyPath": "复制路径",
+        "copied": "路径已复制到剪贴板。",
+        "copyFailed": "路径复制失败。",
+        "remove": "从桌面移除",
+        "opens": {
+          "home": "这台机器的文件浏览器，落在该账户的主目录。",
+          "terminal": "这台机器的一个新终端窗口。",
+          "monitor": "这台主机的监控系统页。",
+          "system": "这台机器的系统面板。",
+          "trash": "这台机器的回收站。",
+          "services": "这台机器正在监听的端口，每个都带着一条到达它的路。",
+          "shortcut": "下方路径处的文件浏览器。"
+        }
+      },
+      "clock": {
+        "title": "时钟——打开系统面板"
+      },
+      "shortcut": {
+        "title": "新建快捷方式",
+        "message": "输入本机上的一个目录路径。快捷方式会让文件浏览器打开到那里。",
+        "placeholder": "/home/user/projects",
+        "invalid": "请输入目录路径。不能为空，也不能包含控制字符。",
+        "create": "创建快捷方式"
+      },
+      "settings": {
+        "title": "桌面设置",
+        "wallpaper": "背景",
+        "wallpaperDefault": "界面默认",
+        "wallpapers": {
+          "aurora": "极光",
+          "dawn": "晨曦",
+          "forest": "森林",
+          "plain": "素色"
+        },
+        "density": "图标密度",
+        "densities": {
+          "comfortable": "舒适",
+          "compact": "紧凑"
+        },
+        "hidden": "隐藏系统图标",
+        "hiddenHelp": "被隐藏的门在别处仍可使用——隐藏只是把它的图标从桌面移走。主目录与回收站始终保留。",
+        "taskbarAlign": "任务栏对齐",
+        "taskbarAlignLeft": "左",
+        "taskbarAlignCenter": "中",
+        "widgets": "桌面小部件",
+        "wallpaperColor": "背景颜色",
+        "wallpaperOpacity": "背景不透明度",
+        "wallpaperImage": "自定义图片",
+        "wallpaperImageRemove": "移除图片",
+        "wallpaperFill": {
+          "cover": "填满",
+          "contain": "完整显示"
+        },
+        "imageFailed": "图片无法读取。",
+        "saved": "背景已保存。"
+      },
+      "widgets": {
+        "title": "桌面小部件",
+        "system": "系统",
+        "cpu": "处理器",
+        "net": "网络",
+        "storage": "存储空间",
+        "host": "主机",
+        "uptime": "运行时长",
+        "uptimeDays": "{days}天{hours}小时",
+        "uptimeHours": "{hours}小时{minutes}分",
+        "load": "负载（5分钟）",
+        "busy": "占用",
+        "cores": "核心数",
+        "down": "下载",
+        "up": "上传",
+        "used": "已用",
+        "free": "可用",
+        "cpuTrend": "占用趋势",
+        "netTrend": "吞吐趋势",
+        "usedShare": "存储已用"
+      }
+    },
+    "power": {
+      "title": "电源",
+      "reboot": "重启",
+      "shutdown": "关机",
+      "rebootTitle": "重启 {name}？",
+      "rebootMessage": "机器将执行自身的重启命令。所有连接（包括这一条）都会随之中断，机器上正在运行的内容会停止。",
+      "shutdownTitle": "关闭 {name}？",
+      "shutdownMessage": "机器将执行自身的关机命令。所有连接（包括这一条）都会随之中断，机器上正在运行的内容会停止。",
+      "rebootConfirm": "重启机器",
+      "shutdownConfirm": "关闭机器",
+      "issued": "命令已下达，机器可能随时断开连接。"
+    },
+    "trash": {
+      "title": "回收站",
+      "refresh": "重新读取回收站",
+      "empty": "清空",
+      "name": "名称",
+      "origin": "原路径",
+      "size": "大小",
+      "actions": "操作",
+      "restore": "放回原来的位置",
+      "cannotRestore": "不知道它原来的位置，因此无法放回",
+      "deleteForever": "永久删除",
+      "unknownOrigin": "未知（没有可配对的描述文件）",
+      "restored": "已把 {name} 放回 {path}。",
+      "removed": "已永久删除 {name}。",
+      "emptied": "已清空回收站：{count} 项被永久删除。",
+      "failed": "回收站操作失败。",
+      "reading": "正在读取回收站…",
+      "emptyState": "回收站是空的。",
+      "emptyHint": "删除到回收站的文件会列在这里，直到被放回或永久删除。",
+      "emptyTitle": "清空回收站？",
+      "emptyMessage": "其中全部 {count} 项都会被永久删除，无法恢复。",
+      "removeTitle": "永久删除 {name}？",
+      "removeMessage": "“{name}”将被永久删除，无法恢复。",
+      "searchLabel": "搜索回收站",
+      "searchPlaceholder": "搜索",
+      "searchClear": "清除搜索",
+      "matches": "{count} 项匹配",
+      "noMatches": "没有匹配 {query} 的条目。",
+      "selectAll": "选中全部显示的条目",
+      "selectRow": "选中 {name}",
+      "selected": "已选 {count} 项",
+      "restoreSelected": "放回选中项",
+      "deleteSelected": "永久删除选中项",
+      "restoredBatch": "已放回 {count} 项。",
+      "restoredBatchSkipped": "已放回 {count} 项；{skipped} 项不知道原位置，仍留在回收站。",
+      "restoredBatchPartial": "已放回 {restored} 项；{failed} 项无法放回。",
+      "removedBatch": "已永久删除 {count} 项。",
+      "removedBatchPartial": "已永久删除 {removed} 项；{failed} 项未能删除。",
+      "removeSelectedTitle": "永久删除 {count} 项？",
+      "removeSelectedMessage": "选中的全部 {count} 项都会被永久删除，无法恢复。"
+    },
+    "notices": {
+      "title": "通知中心",
+      "bell": "通知",
+      "empty": "暂无通知",
+      "clear": "全部清空",
+      "clearTitle": "清空全部通知？",
+      "clearMessage": "列表中的全部通知都会被移除；这台桌面已读的记录保持不变。",
+      "clearConfirm": "清空",
+      "group": {
+        "transfer": "传输",
+        "container": "容器",
+        "image": "镜像",
+        "tail": "日志追踪",
+        "power": "系统",
+        "browser": "浏览器交接",
+        "service": "服务",
+        "forward": "转发",
+        "editor": "编辑器"
+      },
+      "transfer": {
+        "doneUpload": "上传完成",
+        "doneDownload": "下载完成",
+        "failedUpload": "上传失败",
+        "failedDownload": "下载失败",
+        "detail": "{name}"
+      },
+      "tail": {
+        "ended": "日志追踪已结束",
+        "failed": "日志追踪因错误结束",
+        "detail": "{path}",
+        "error": "{path}：{error}"
+      },
+      "container": {
+        "ended": "容器任务已结束",
+        "failed": "容器任务失败",
+        "error": "{error}",
+        "yielded": "事件流已让出通道，跟进暂停"
+      },
+      "image": {
+        "update": "镜像有新版本",
+        "updateDetail": "{image}"
+      },
+      "power": {
+        "issuedReboot": "已向 {name} 发送重启指令。",
+        "issuedShutdown": "已向 {name} 发送关机指令。"
+      },
+      "service": {
+        "issued": "已请求对服务 {unit} 执行「{verb}」。"
+      },
+      "forward": {
+        "opened": "转发已打开",
+        "stopped": "转发已停止",
+        "detail": "{bind}",
+        "remoteDetail": "{bind}（在服务器上）"
+      },
+      "deepLink": {
+        "missing": "链接指向的桌面不在会话库中（{id}）。"
+      },
+      "editor": {
+        "saved": "已保存",
+        "savedDetail": "{name}",
+        "copy": "已另存副本",
+        "copyDetail": "{name}",
+        "conflict": "保存被拒：文件已改动",
+        "conflictDetail": "{name}"
+      }
+    },
+    "system": {
+      "title": "系统面板",
+      "refresh": "重新读取这台机器",
+      "servicesSummary": {
+        "running": "{count} 个运行中",
+        "failed": "{count} 个失败",
+        "inactive": "{count} 个未运行",
+        "filterHint": "只看失败的单元；再按一次显示全部。",
+        "notRunningHint": "只看未运行的单元；再按一次显示全部。",
+        "notRunning": "{count} 个未运行"
+      },
+      "servicesSearch": {
+        "placeholder": "按单元名或描述筛选",
+        "clear": "清除筛选",
+        "noMatch": "没有单元符合这个筛选。",
+        "matched": "{count} / {total} 个单元"
+      },
+      "sections": {
+        "services": "服务",
+        "disks": "磁盘",
+        "accounts": "账户",
+        "network": "网络",
+        "crontab": "定时任务",
+        "logins": "登录记录",
+        "journal": "日志"
+      },
+      "facts": {
+        "distribution": "发行版",
+        "kernel": "内核",
+        "uptime": "运行时长",
+        "timezone": "时区"
+      },
+      "uptime": {
+        "days": "{days} 天 {hours} 小时",
+        "hours": "{hours} 小时 {minutes} 分",
+        "minutes": "{minutes} 分"
+      },
+      "services": {
+        "name": "单元",
+        "load": "加载",
+        "active": "活动",
+        "sub": "细分",
+        "boot": "开机启动",
+        "description": "描述",
+        "empty": "该主机没有返回任何服务——没有 systemd 的容器在这里什么都不会回答。",
+        "actions": "操作"
+      },
+      "disks": {
+        "name": "设备",
+        "size": "大小",
+        "kind": "类型",
+        "filesystem": "文件系统",
+        "mount": "挂载点",
+        "model": "型号",
+        "empty": "该主机没有返回块设备。"
+      },
+      "accounts": {
+        "user": "账户",
+        "uid": "UID",
+        "gid": "GID",
+        "home": "主目录",
+        "shell": "Shell",
+        "loggedIn": "登录状态",
+        "online": "在线",
+        "empty": "该主机没有返回账户。"
+      },
+      "network": {
+        "interfaces": "网卡",
+        "name": "网卡",
+        "state": "状态",
+        "addresses": "地址",
+        "traffic": "发送 / 接收",
+        "routes": "路由",
+        "direct": "直连",
+        "dns": "DNS 解析器",
+        "noDns": "没有返回解析器。",
+        "empty": "该主机没有返回网卡。",
+        "noRoutes": "该主机没有返回路由。",
+        "firewall": "防火墙",
+        "firewallOn": "已启用",
+        "firewallOff": "未启用",
+        "firewallMissing": "该主机上未找到受支持的防火墙。"
+      },
+      "crontab": {
+        "hint": "该账户的定时任务，按主机上存储的原样显示。",
+        "empty": "该账户没有定时任务。"
+      },
+      "logins": {
+        "user": "账户",
+        "tty": "TTY",
+        "from": "来源",
+        "start": "登录时间",
+        "status": "时长",
+        "empty": "该主机没有返回登录记录。"
+      },
+      "journal": {
+        "tail": "最近 {count} 行",
+        "more": "再读一些",
+        "empty": "日志里没有内容。",
+        "unavailable": "该主机没有可读的日志——没有 systemd 的容器在这里什么都不会回答。",
+        "unitPlaceholder": "单元，例如 sshd.service",
+        "level": "等级",
+        "anyLevel": "全部等级",
+        "apply": "按这些条件读取",
+        "keyword": "在消息中搜索",
+        "matched": "{count} / {total} 行",
+        "noMatch": "这次读到的行里没有匹配搜索的。",
+        "levels": {
+          "err": "错误及更严重",
+          "warn": "警告及更严重",
+          "info": "信息及更严重",
+          "debug": "全部"
+        }
+      },
+      "serviceActions": {
+        "start": "启动",
+        "restart": "重启",
+        "stop": "停止",
+        "enable": "设为开机启动",
+        "disable": "取消开机启动",
+        "issued": "已请求机器对 {unit} 执行「{verb}」。",
+        "stopTitle": "停止 {unit}？",
+        "stopMessage": "该服务会立即停止，它正在提供的内容也会随之中断；本次操作按这台机器的策略裁决执行。",
+        "stopConfirm": "停止服务",
+        "actionFailed": "机器没有接受这次操作。"
+      }
+    },
+    "hosted": {
+      "title": "{name} 已在浏览器标签页中打开。",
+      "urlLabel": "交接链接",
+      "copy": "复制链接",
+      "copied": "链接已复制到剪贴板。",
+      "copyFailed": "链接复制失败。",
+      "explanation": "浏览器标签页承接这个桌面的画面；连接仍归本应用，关闭那个标签页不会断开连接。宿主在最后一个浏览器会话离开后会自动停止——重新拿链接会再次启动它，端口可能变化。",
+      "refresh": "重新拿链接",
+      "takeBack": "收回应用内"
+    }
+  }
+}

@@ -135,6 +135,30 @@ export function internalError(detail: string, operation: string): ShellError {
   });
 }
 
+/**
+ * A delete that was supposed to land in the trash and did not.
+ *
+ * The move answers per path rather than rejecting, because one path on another filesystem fails a
+ * rename the others do not have to be dragged down by. The caller turns that answer into a failure
+ * when every path has been dealt with, and this is the envelope it raises: the same code Rust uses
+ * for a trash operation, with the paths that did not make it named in the detail — a delete that
+ * said it was reversible and silently was not would be the worst answer this code could give.
+ */
+export function trashMoveFailed(paths: readonly string[], detail: string): ShellError {
+  const first = paths[0] ?? "";
+  return new ShellError({
+    version: ENVELOPE_VERSION,
+    code: "TRASH-OPERATION-FAILED",
+    messageKey: messageKeyFor("TRASH-OPERATION-FAILED"),
+    // What did not move is all of it, not the first one: the panel shows the sentence, and a
+    // sentence that named one of four failures would send somebody looking for three results.
+    messageParams: { path: paths.length === 1 ? first : paths.join(", "), detail },
+    origin: { subsystem: "sftp" },
+    outcome: "sent",
+    detail,
+  });
+}
+
 function describeUnknown(value: unknown): string {
   if (typeof value === "string") {
     return value;

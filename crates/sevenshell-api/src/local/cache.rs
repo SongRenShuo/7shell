@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use sevenshell_core::Core;
 use sevenshell_error::{ErrorCode, ShellError};
-use sevenshell_types::{ContainerSummary, K8sMethod, K8sRequest, K8sResponse, Session, SftpListing, SftpOutcome};
+use sevenshell_types::{
+    ContainerActionOutcome, ContainerSummary, K8sMethod, K8sRequest, K8sResponse, Session, SftpListing, SftpOutcome,
+};
 use tokio::sync::Mutex;
 
 /// How long an entry nobody has touched survives. Long enough that a conversation is one connection,
@@ -120,27 +122,38 @@ impl ConnectionCache {
         }
     }
 
+    /// A text file's content, for the agent interface.
+    ///
+    /// The stamp the editor's own read carries is dropped here on purpose: a tool call is one
+    /// request and one answer with nothing held in between, so there is no read for a later write
+    /// to be checked against — see [`write_text`](Self::write_text).
     pub async fn read_text(&self, session_id: &str, path: &str) -> Result<String, ShellError> {
         let (handle, _) = self.files_handle(session_id).await?;
         match self.core.read_text_file(&handle, path).await {
-            Ok(text) => Ok(text),
+            Ok(file) => Ok(file.content),
             Err(error) if gone(&error) => {
                 self.forget_files(session_id).await;
                 let (handle, _) = self.files_handle(session_id).await?;
-                self.core.read_text_file(&handle, path).await
+                self.core.read_text_file(&handle, path).await.map(|file| file.content)
             }
             Err(error) => Err(error),
         }
     }
 
+    /// Writes a text file for the agent interface, with no stamp to check.
+    ///
+    /// The editor's save carries the version it read; a tool call does not, because the read and
+    /// the write are separate requests an agent may put minutes and other calls between. Checking
+    /// against nothing is the honest answer: the tool's own approval gate is what asks a person
+    /// before a file changes underneath them.
     pub async fn write_text(&self, session_id: &str, path: &str, text: &str) -> Result<(), ShellError> {
         let (handle, _) = self.files_handle(session_id).await?;
-        match self.core.write_text_file(&handle, path, text).await {
+        match self.core.write_text_file(&handle, path, text, None).await {
             Ok(()) => Ok(()),
             Err(error) if gone(&error) => {
                 self.forget_files(session_id).await;
                 let (handle, _) = self.files_handle(session_id).await?;
-                self.core.write_text_file(&handle, path, text).await
+                self.core.write_text_file(&handle, path, text, None).await
             }
             Err(error) => Err(error),
         }
@@ -160,21 +173,22 @@ impl ConnectionCache {
     }
 
     /// Runs one container action on the cached connection. The verdict has already been taken by the
-    /// caller; this only carries out what was decided.
+    /// caller; this only carries out what was decided. A race the engine settled first answers
+    /// `AlreadySatisfied` — a success with a name, not an error.
     pub async fn container_action(
         &self,
         session_id: &str,
         container_id: &str,
         action: &str,
         acknowledged: bool,
-    ) -> Result<(), ShellError> {
+    ) -> Result<ContainerActionOutcome, ShellError> {
         let connection = self.connection(Kind::Container, session_id).await?;
         match self
             .core
             .container_action(&connection, container_id, action, acknowledged)
             .await
         {
-            Ok(()) => Ok(()),
+            Ok(outcome) => Ok(outcome),
             Err(error) if gone(&error) => {
                 self.forget(Kind::Container, session_id).await;
                 let connection = self.connection(Kind::Container, session_id).await?;

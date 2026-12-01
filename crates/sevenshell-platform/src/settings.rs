@@ -20,8 +20,8 @@ use sevenshell_error::ShellError;
 use sevenshell_types::{
     AiProviderConfig, AiProviderKind, AppLayout, AppSettings, BACKGROUND_BLUR_MAX, BACKGROUND_TRANSPARENCY_MAX,
     BackgroundDisplayMode, BackgroundImage, CornerStyle, CustomColors, EditorIndentStyle, FILE_BOOKMARK_LABEL_MAX,
-    FILE_BOOKMARK_LIMIT, FILE_BOOKMARK_PATH_MAX, FileBookmark, FilesLayout, HomeLayout, McpScope, McpServerConfig,
-    McpServerTransport, SessionLayout, SessionReopen, SnippetProvider, TERMINAL_CUSTOM_SCHEME_LIMIT,
+    FILE_BOOKMARK_LIMIT, FILE_BOOKMARK_PATH_MAX, FileBookmark, FilesDeleteMode, FilesLayout, HomeLayout, McpScope,
+    McpServerConfig, McpServerTransport, SessionLayout, SessionReopen, SnippetProvider, TERMINAL_CUSTOM_SCHEME_LIMIT,
     TERMINAL_HIGHLIGHT_RULE_LIMIT, TERMINAL_SCHEME_PROFILE_LIMIT, TabGroupMode, TabLayout, TabMaxWidth, TabPlacement,
     TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle, TerminalCustomScheme, TerminalHighlightMode,
     TerminalHighlightRule, TerminalPanelPlacement, TerminalSchemeBackground, TerminalSchemeProfile,
@@ -321,6 +321,10 @@ struct StoredSettings {
     terminal_theme: String,
     #[serde(default)]
     files_layout: String,
+    /// Absent in a file written before a delete could land in the trash, which reads as the trash —
+    /// the default this build ships with.
+    #[serde(default)]
+    files_delete_mode: String,
     #[serde(default = "sevenshell_types::editor_indent_width_default")]
     editor_indent_width: u32,
     #[serde(default)]
@@ -611,6 +615,7 @@ impl StoredSettings {
             theme_palette: settings.theme_palette.as_str().to_owned(),
             terminal_theme: settings.terminal_theme.as_str().to_owned(),
             files_layout: settings.files_layout.as_str().to_owned(),
+            files_delete_mode: settings.files_delete_mode.as_str().to_owned(),
             editor_indent_width: sevenshell_types::normalize_editor_indent_width(settings.editor_indent_width),
             editor_indent_style: settings.editor_indent_style.as_str().to_owned(),
             editor_auto_indent: settings.editor_auto_indent,
@@ -782,6 +787,7 @@ impl StoredSettings {
             theme_palette: ThemePalette::from_id(&self.theme_palette).unwrap_or_default(),
             terminal_theme: ThemeMode::from_id(&self.terminal_theme).unwrap_or_default(),
             files_layout: FilesLayout::from_id(&self.files_layout).unwrap_or_default(),
+            files_delete_mode: FilesDeleteMode::from_id(&self.files_delete_mode).unwrap_or_default(),
             editor_indent_width: sevenshell_types::normalize_editor_indent_width(self.editor_indent_width),
             editor_indent_style: EditorIndentStyle::from_id(&self.editor_indent_style).unwrap_or_default(),
             editor_auto_indent: self.editor_auto_indent,
@@ -1026,6 +1032,7 @@ mod tests {
             theme_mode,
             terminal_theme,
             files_layout: FilesLayout::default(),
+            files_delete_mode: FilesDeleteMode::default(),
             editor_indent_width: sevenshell_types::editor_indent_width_default(),
             editor_indent_style: EditorIndentStyle::default(),
             editor_auto_indent: false,

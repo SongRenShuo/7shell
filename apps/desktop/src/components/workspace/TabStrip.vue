@@ -18,6 +18,7 @@ import {
   Folder,
   List,
   ListChecks,
+  Monitor,
   MonitorCog,
   Network,
   Plus,
@@ -33,6 +34,7 @@ import SystemIcon from "@/components/ui/SystemIcon.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { MENU_TITLES } from "@/lib/menu/titles";
 import { tabMenu } from "@/lib/menu/workspace";
+import { isDesktopRuntime } from "@/lib/runtime";
 import { connectionMark } from "@/lib/sessions/marks";
 import { sessionTabTitle } from "@/lib/sessions/reopen";
 import { cn } from "@/lib/utils";
@@ -44,6 +46,7 @@ import {
   type InspectView,
   type TerminalTab,
   type WorkspaceTab,
+  isWindowedTab,
   sessionOf,
   useTerminalsStore,
 } from "@/stores/terminals";
@@ -95,7 +98,10 @@ const classic = computed(() => !chrome.value && preferences.appLayout === "class
  * interface's own language, because that is the language they are written in.
  */
 const ordered = computed(() => {
-  const tabs = terminals.workspaceTabs;
+  // A terminal a desktop opened in one of its windows is drawn there, not in this strip: the
+  // window is the tab's surface, and a tab in both places would be one connection drawn twice
+  // with two active states to keep in step.
+  const tabs = terminals.workspaceTabs.filter((tab) => !isWindowedTab(tab));
   if (preferences.tabSortMode === "created-asc") {
     const opened = terminals.openedOrder;
     return [...tabs].sort((left, right) => opened.indexOf(left.id) - opened.indexOf(right.id));
@@ -334,6 +340,8 @@ function closeLabel(tab: WorkspaceTab): string {
       return t("settings.tab.close");
     case "batch":
       return t("batch.tab.close");
+    case "workbench":
+      return t("workbench.tab.close");
     case "container":
       return t("container.tab.close");
     case "kubernetes":
@@ -347,6 +355,10 @@ function closeLabel(tab: WorkspaceTab): string {
 function dotClass(tab: WorkspaceTab): string | null {
   if (tab.kind === "files") {
     return tab.status === "failed" ? "bg-destructive" : null;
+  }
+  // A workbench has no stream either: only the failure that left it without a connection shows.
+  if (tab.kind === "workbench") {
+    return tab.failure ? "bg-destructive" : null;
   }
   if (
     tab.kind === "inspect" ||
@@ -396,6 +408,7 @@ function openTabMenu(event: MouseEvent, tab: WorkspaceTab, index: number): void 
           tab.kind === "inspect" ||
           tab.kind === "settings" ||
           tab.kind === "batch" ||
+          tab.kind === "workbench" ||
           tab.kind === "container" ||
           tab.kind === "kubernetes" ||
           tab.kind === "vmware"
@@ -405,6 +418,9 @@ function openTabMenu(event: MouseEvent, tab: WorkspaceTab, index: number): void 
         index,
         total: drawnIds.value.length,
         reconnectable: reconnectable.value,
+        // A desktop handover is the desktop shell's move: in a browser the entry has nothing to
+        // call, so it is not offered there at all.
+        browserOpenable: tab.kind === "workbench" && isDesktopRuntime(),
         canSplit:
           pane !== undefined &&
           protocolSupports(pane.session.protocol, "shell") &&
@@ -420,6 +436,7 @@ function openTabMenu(event: MouseEvent, tab: WorkspaceTab, index: number): void 
         reconnect: () => void terminals.reconnect(tab.id),
         reconnectAll: () => void terminals.reconnectAll(),
         disconnect: () => void terminals.disconnect(tab.id),
+        openInBrowser: () => void terminals.hostInBrowser(tab.id),
         splitRight: () => {
           if (pane) void terminals.splitNewTerminal(pane.id, "right");
         },
@@ -467,6 +484,8 @@ function openNewTab(): void {
         <button
           type="button"
           :class="cn('flex min-w-0 items-center gap-2 text-xs', vertical ? 'flex-1 py-1' : 'py-1.5')"
+          :aria-label="tabLabel(entry.tab)"
+          :aria-current="entry.tab.id === terminals.activeTabId ? 'true' : undefined"
           @click="terminals.activate(entry.tab.id)"
         >
           <span v-if="dotClass(entry.tab)" class="size-1.5 shrink-0 rounded-full" :class="dotClass(entry.tab)"></span>
@@ -483,6 +502,7 @@ function openNewTab(): void {
           <Boxes v-else-if="entry.tab.kind === 'container'" :size="12" class="shrink-0" />
           <ShipWheel v-else-if="entry.tab.kind === 'kubernetes'" :size="12" class="shrink-0" />
           <MonitorCog v-else-if="entry.tab.kind === 'vmware'" :size="12" class="shrink-0" />
+          <Monitor v-else-if="entry.tab.kind === 'workbench'" :size="12" class="shrink-0" />
           <Cpu v-else-if="entry.tab.view === 'system'" :size="12" class="shrink-0" />
           <List v-else-if="entry.tab.view === 'processes'" :size="12" class="shrink-0" />
           <Network v-else :size="12" class="shrink-0" />

@@ -12,6 +12,7 @@ vi.mock("@/lib/backend/tauri", () => ({
   filesCreateFolder: vi.fn(),
   filesRename: vi.fn(),
   filesDelete: vi.fn(),
+  trashMove: vi.fn(),
   filesPaste: vi.fn(),
   filesSetPermissions: vi.fn(),
   filesDownload: vi.fn(),
@@ -49,6 +50,7 @@ import {
   filesSetPermissions,
   filesUpload,
   filesUploadAnswer,
+  trashMove,
   transferClearSettled,
   transferOpen,
   transfersOpen,
@@ -67,6 +69,7 @@ import {
   clipboardFiles,
 } from "@/lib/backend/tauri";
 import { TRANSFER_POLL_MS, useFilesStore } from "@/stores/files";
+import { usePreferencesStore } from "@/stores/preferences";
 import type { SftpEntry, SftpListing, SftpOutcome, TransferInfo } from "@/types/session";
 
 const filesOpenMock = vi.mocked(filesOpen);
@@ -83,6 +86,7 @@ const filesUploadDroppedMock = vi.mocked(droppedUpload);
 const clipboardFilesMock = vi.mocked(clipboardFiles);
 const filesUploadMock = vi.mocked(filesUpload);
 const filesUploadAnswerMock = vi.mocked(filesUploadAnswer);
+const trashMoveMock = vi.mocked(trashMove);
 const filesCloseMock = vi.mocked(filesClose);
 const transfersOpenMock = vi.mocked(transfersOpen);
 const transferPauseMock = vi.mocked(transferPause);
@@ -160,12 +164,17 @@ function denied(): unknown {
 describe("files store", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    // The direct mode is what most of these cases are about: they predate the trash and assert a
+    // delete that removes the entry. The cases that are about the trash set "trash" themselves, so
+    // the default here is the one that keeps every other case meaning what it says.
+    usePreferencesStore().filesDeleteMode = "direct";
     filesOpenMock.mockReset();
     filesOpenContainerMock.mockReset();
     filesListMock.mockReset().mockResolvedValue(listing("/home/user"));
     filesCreateFolderMock.mockReset().mockResolvedValue(undefined);
     filesRenameMock.mockReset().mockResolvedValue(undefined);
     filesDeleteMock.mockReset().mockResolvedValue(undefined);
+    trashMoveMock.mockReset().mockResolvedValue([]);
     filesPasteMock.mockReset().mockResolvedValue({ conflicts: [], results: [] });
     filesSetPermissionsMock.mockReset().mockResolvedValue(undefined);
     filesDownloadMock.mockReset().mockResolvedValue([]);
@@ -456,6 +465,88 @@ describe("files store", () => {
     expect(filesDeleteMock).toHaveBeenCalledTimes(2);
     expect(filesListMock.mock.calls.length).toBe(reads + 1);
     expect(store.browser(handle)?.failure?.code).toBe("SFTP-PERMISSION-DENIED");
+  });
+
+  /**
+   * The one decision a delete makes, asserted where it is made.
+   *
+   * `removeMany` is the only judge; the menu's words and the dialog's tone are views of it. So these
+   * three cases pin the three answers it can give, and each one asserts both sides — what was called
+   * and what was not — because the defect being fixed was a delete that called the wrong one.
+   */
+  it("moves a delete into the trash when the browser has one and the setting says so", async () => {
+    filesOpenMock.mockResolvedValue(opened(listing("/home/user", ["notes.txt"])));
+    trashMoveMock.mockResolvedValue([{ path: "/home/user/notes.txt", ok: true, trashPath: "/home/x" }]);
+    usePreferencesStore().filesDeleteMode = "trash";
+
+    const store = useFilesStore();
+    await store.open(sessionId);
+    const worked = await store.removeMany(handle, [entry("notes.txt")]);
+
+    expect(worked).toBe(true);
+    // A directory is flagged as one: the move back out has to know which shape it is putting back.
+    expect(trashMoveMock).toHaveBeenCalledWith(handle, [{ path: "/home/user/notes.txt", isDir: false }]);
+    expect(filesDeleteMock, "a trash delete must not also remove the entry").not.toHaveBeenCalled();
+  });
+
+  it("removes outright when the setting names the direct delete", async () => {
+    filesOpenMock.mockResolvedValue(opened(listing("/home/user", ["notes.txt"])));
+    usePreferencesStore().filesDeleteMode = "direct";
+
+    const store = useFilesStore();
+    await store.open(sessionId);
+    const worked = await store.removeMany(handle, [entry("notes.txt")]);
+
+    expect(worked).toBe(true);
+    expect(filesDeleteMock).toHaveBeenCalledWith(handle, "/home/user/notes.txt", "file");
+    expect(trashMoveMock, "a direct delete must not reach for a trash").not.toHaveBeenCalled();
+  });
+
+  it("removes outright on a backend with no trash, even while the setting says trash", async () => {
+    // A container's browser: reached through a shell, with no SFTP channel to rename over. The open
+    // answer says the backend packs, which is why the flag has to come from the door rather than
+    // from the answer — and this is the case that proves the door is what decides.
+    filesOpenContainerMock.mockResolvedValue({
+      kind: "opened",
+      handle: "c1",
+      sessionId: "engine-1:abc",
+      listing: listing("/", ["etc"]),
+      packed: true,
+    });
+    usePreferencesStore().filesDeleteMode = "trash";
+
+    const store = useFilesStore();
+    await store.openContainer("engine-1:abc", "engine-1", "etc");
+    const worked = await store.removeMany("c1", [{ ...entry("etc"), kind: "directory" }]);
+
+    expect(worked).toBe(true);
+    expect(filesDeleteMock).toHaveBeenCalledWith("c1", "/home/user/etc", "directory");
+    expect(trashMoveMock, "a container has no trash to move into").not.toHaveBeenCalled();
+  });
+
+  /**
+   * A move that failed on some paths is a failure, not a quiet fallback.
+   *
+   * The trash answers per path, so a batch can half-succeed. What must never happen is the old
+   * behaviour: notice the move did not work and permanently delete the rest instead.
+   */
+  it("reports the paths a trash move left behind, and never deletes them instead", async () => {
+    filesOpenMock.mockResolvedValue(opened(listing("/home/user", ["a.txt", "other/b.txt"])));
+    trashMoveMock.mockResolvedValue([
+      { path: "/home/user/a.txt", ok: true, trashPath: "/home/x/a.txt" },
+      { path: "/home/user/other/b.txt", ok: false, error: "TRASH-OPERATION-FAILED: a rename cannot cross filesystems" },
+    ]);
+    usePreferencesStore().filesDeleteMode = "trash";
+
+    const store = useFilesStore();
+    await store.open(sessionId);
+    const worked = await store.removeMany(handle, [entry("a.txt"), entry("other/b.txt")]);
+
+    expect(worked, "a path that did not move is a failure").toBe(false);
+    expect(store.browser(handle)?.failure?.code).toBe("TRASH-OPERATION-FAILED");
+    // Every path that stayed behind is named, not just the first one.
+    expect(store.browser(handle)?.failure?.detail).toContain("/home/user/other/b.txt");
+    expect(filesDeleteMock, "the failure must not become a permanent delete").not.toHaveBeenCalled();
   });
 
   it("keeps a failed transfer and its reason", async () => {

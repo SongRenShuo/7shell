@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sevenshell_error::ShellError;
-use sevenshell_ssh::{ExecCapture, MAX_OUTPUT_BYTES, SshSession};
+use sevenshell_ssh::{ChannelHolder, ExecCapture, MAX_OUTPUT_BYTES, SshSession};
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
@@ -143,12 +143,29 @@ pub(crate) async fn stream_bytes(session: &Arc<SshSession>, argv: &[String]) -> 
 
 /// Runs a command whose output keeps arriving after it starts.
 ///
-/// One line per item, with the carriage return of a terminal-style line ending removed. A stop
-/// closes the command's channel, which is what ends the process on the far side; the same happens
-/// when the returned [`LineStream`] is dropped, because the task holding the channel ends with it.
-pub(crate) async fn stream(session: &Arc<SshSession>, argv: &[String]) -> Result<LineStream, ShellError> {
+/// One line per item, with the carriage return of a terminal-style line ending removed. A stop —
+/// an explicit [`LineStream::stop`], or the stream simply going away — ends this task, and the
+/// task ends the command's channel with an awaited EOF and Close, which is what ends the process
+/// on the far side. The `holder` names who will hold the channel — a log follow, the engine's
+/// events — so the connection's channel budget can speak of them by name when it refuses or
+/// yields.
+pub(crate) async fn stream(
+    session: &Arc<SshSession>,
+    holder: ChannelHolder,
+    argv: &[String],
+) -> Result<LineStream, ShellError> {
     let command = command_line(argv);
-    let mut source = session.open_exec_stream(&command).await?;
+    // The two follow shapes — the engine's events and a log follow — never end on their own, so
+    // they are the ones whose far-side process has to die with its channel. They ride the
+    // dual-channel watchdog: a data channel that reports its child's PID through a random-token
+    // marker, and a sentinel channel whose end kills that PID on every death shape. Everything
+    // else (a transfer, an attached compose up) ends when its work ends and stays bare.
+    let mut source = match holder {
+        ChannelHolder::Events | ChannelHolder::Logs => session.open_watchdogged_stream(&command, holder).await?,
+        ChannelHolder::Exec | ChannelHolder::Pty | ChannelHolder::Sentinel => {
+            session.open_exec_stream(&command, holder).await?
+        }
+    };
 
     let (line_sender, lines) = mpsc::channel(LINE_BACKLOG);
     let (stop_sender, mut stop) = mpsc::channel::<()>(1);
@@ -162,8 +179,9 @@ pub(crate) async fn stream(session: &Arc<SshSession>, argv: &[String]) -> Result
                 biased;
                 stopped = stop.recv() => {
                     // `None` means the handle that could stop this was dropped, which is the same
-                    // wish expressed by going away. Breaking drops the channel, and dropping the
-                    // channel is what closes the command on the far side.
+                    // wish expressed by going away. Either way the wish is acted on below: the
+                    // loop ends and the channel is closed, and closing the channel is what ends
+                    // the command on the far side.
                     let _ = stopped;
                     break;
                 }
@@ -173,7 +191,9 @@ pub(crate) async fn stream(session: &Arc<SshSession>, argv: &[String]) -> Result
                     Ok(count) => {
                         pending.extend_from_slice(&buffer[..count]);
                         if !emit_lines(&mut pending, &line_sender).await {
-                            return;
+                            // The reader of the lines went away; this task ends the same way a
+                            // stop does, with the close below.
+                            break;
                         }
                     }
                     // A channel that broke is an end, not a line: the caller's stream ends and the
@@ -182,6 +202,12 @@ pub(crate) async fn stream(session: &Arc<SshSession>, argv: &[String]) -> Result
                 },
             }
         }
+        // The stop is this side's to complete. A break that relied on dropping the stream left
+        // the command running on the far side — a `docker events` reparented to PID 1, alive
+        // until the engine restarts, is the shape that was caught in the wild twice. The close
+        // is sent and waited for: EOF ends anything reading the command's output, and the Close
+        // takes the channel, and the command with it, down.
+        source.close().await;
         // A last line without a newline is still a line. Dropping it would hide the last word of
         // every failing command.
         if !pending.is_empty() {
@@ -266,7 +292,15 @@ fn failed(argv: &[String], stderr: &str, stdout: &str, exit_code: Option<u32>) -
             Some(code) => format!("the command exited with status {code}"),
             None => "the command ended without reporting an exit status".to_owned(),
         });
-    ShellError::container_command_failed(&operation(argv), detail)
+    let error = ShellError::container_command_failed(&operation(argv), detail);
+    // A channel that ended before the server said how the command did is a transport ending, not
+    // the runtime's verdict: the same code as a refusal, but marked so a caller that can safely
+    // repeat an idempotent read may ask once more. A genuine refusal carries no marker, and the
+    // marker rides the envelope's diagnostics, which the interface shows separately or not at all.
+    if exit_code.is_none() {
+        return error.with_diagnostic("outcome", "no-status");
+    }
+    error
 }
 
 /// The first useful thing a command said, short enough to show.
@@ -489,6 +523,27 @@ mod tests {
     fn a_failure_that_reported_no_status_says_so() {
         let error = failed(&argv(&["docker", "ps"]), "", "", None);
         assert!(error.detail().unwrap_or_default().contains("without reporting"));
+    }
+
+    #[test]
+    fn a_channel_that_ended_without_a_verdict_is_marked_for_a_safe_retry() {
+        // The transient shape behind a first-open banner: the channel ended before the exit status
+        // arrived, which is the transport's ending, not the runtime's refusal.
+        let error = failed(&argv(&["docker", "ps"]), "", "", None);
+        assert_eq!(error.code(), ErrorCode::ContainerCommandFailed);
+        assert_eq!(
+            error.diagnostics().get("outcome").map(String::as_str),
+            Some("no-status"),
+            "the marker is what lets an idempotent read be asked once more: {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_the_runtime_itself_reported_is_not_marked_as_a_lost_status() {
+        // A non-zero exit is the runtime's own verdict: repeating the command is not this layer's
+        // decision, so no marker travels with the envelope.
+        let error = failed(&argv(&["docker", "ps"]), "no such object", "", Some(1));
+        assert!(error.diagnostics().get("outcome").is_none(), "{error:?}");
     }
 
     #[test]
@@ -744,6 +799,7 @@ mod live_tests {
         // A command that prints and then keeps running: the shape of a log follow.
         let mut lines = stream(
             &session,
+            ChannelHolder::Logs,
             &[
                 "sh".to_owned(),
                 "-c".to_owned(),

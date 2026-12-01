@@ -33,6 +33,7 @@
     "duplicateTab": "复制标签",
     "connectAll": "连接全部",
     "disconnect": "断开",
+    "openInBrowser": "在浏览器中打开",
     "closeOthers": "关闭其他标签页",
     "closeLeft": "关闭左侧标签页",
     "closeRight": "关闭右侧标签页",
@@ -44,6 +45,7 @@
     "downloadItems": "下载 {count} 项",
     "downloadSeveral": "下载 {count} 个文件",
     "deleteItems": "删除 {count} 项",
+    "trashItems": "把 {count} 项移到回收站",
     "copyNames": "复制 {count} 个名称",
     "copyPaths": "复制 {count} 个路径",
     "copyTarget": "复制链接目标",
@@ -54,6 +56,7 @@
     "copyProcess": "复制进程名",
     "copyCommand": "复制命令行",
     "copyExecutable": "复制可执行文件路径",
+    "killProcess": "结束进程",
     "copyWorkingDirectory": "复制工作目录",
     "copyValue": "复制值",
     "copyVariable": "复制“名称=值”",
@@ -66,6 +69,7 @@
     "copied": "已复制",
     "copyFailed": "无法写入剪贴板。",
     "pasteEmpty": "剪贴板中没有文本。",
-    "downloadFolder": "下载整个目录"
+    "downloadFolder": "下载整个目录",
+    "openTerminalHere": "在此打开终端"
   }
 }

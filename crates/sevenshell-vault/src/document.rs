@@ -47,7 +47,9 @@ use crate::credential::{KeyEntry, SecretEntry, SecretKind, ServicePassword};
 /// and write it back — every conversation and every server credential gone in the course of
 /// somebody opening the window. Version 13 added the host locations an agent may name and the
 /// Workstation REST service's credentials, with the same failure if an older build wrote the
-/// document back. Version 14 added whether a session's host comes from this machine's OpenSSH
+/// document back. It also added a workbench session's backdrop choice, which an older build would
+/// drop on its next write — a face the person chose for that machine, gone without a word.
+/// Version 14 added whether a session's host comes from this machine's OpenSSH
 /// configuration: an older build would drop the flag and dial the alias as a host name, which is a
 /// different machine's problem only until DNS answers. Version 15 added the encoding and backspace
 /// byte a terminal session speaks, which an older build would drop on its next write and leave the
@@ -1199,10 +1201,11 @@ pub(crate) fn migrate(mut document: Document) -> Result<Document, ShellError> {
     // kubeconfig document. 10 → 11: the document may now carry an assistant provider's key. 11 → 12:
     // it may now carry the assistant's conversations and an MCP server's credentials, and an older
     // document simply has neither table. 12 → 13: it may now carry the host locations an agent may
-    // name and the Workstation REST service's credentials, which an older document also lacks; the
-    // number moves so an older build refuses the whole file as too new instead of dropping them on
-    // its next write. 13 → 14: a session may now say its host is an OpenSSH alias, which an older
-    // build would drop and then dial as a literal host name.
+    // name and the Workstation REST service's credentials, which an older document also lacks, and a
+    // session may now carry the workbench's backdrop choice. The number moves so an older build
+    // refuses the whole file as too new instead of dropping them on its next write. 13 → 14: a
+    // session may now say its host is an OpenSSH alias, which an older build would drop and then dial
+    // as a literal host name.
     document.schema_version = VAULT_SCHEMA_VERSION;
 
     // Groups and sessions share one order per parent, so a session can sit between two groups.
@@ -1270,6 +1273,7 @@ mod tests {
             auth: SessionAuth::with_password(AuthMethod::Password),
             terminal: TerminalSettings::default(),
             desktop: sevenshell_types::DesktopSettings::default(),
+            workbench: sevenshell_types::WorkbenchSettings::default(),
             telnet: sevenshell_types::TelnetSettings::default(),
             serial: sevenshell_types::SerialSettings::default(),
             local: sevenshell_types::LocalSettings::default(),

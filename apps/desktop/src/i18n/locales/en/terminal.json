@@ -10,6 +10,9 @@
       "endedNoReason": "The connection ended without a reason.",
       "failedTitle": "This terminal could not be opened."
     },
+    "window": {
+      "title": "Terminal"
+    },
     "broadcast": {
       "title": "Broadcast input",
       "configure": "Choose broadcast panes",

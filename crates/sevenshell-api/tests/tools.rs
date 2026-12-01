@@ -253,6 +253,7 @@ fn session(id: &str, protocol: Protocol) -> Session {
         auth: SessionAuth::with_password(AuthMethod::Password),
         terminal: TerminalSettings::default(),
         desktop: DesktopSettings::default(),
+        workbench: sevenshell_types::WorkbenchSettings::default(),
         telnet: TelnetSettings::default(),
         serial: SerialSettings::default(),
         local: LocalSettings::default(),

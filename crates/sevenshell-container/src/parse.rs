@@ -9,11 +9,15 @@
 //! The other direction is bounded. A runtime will happily print tens of megabytes, and the answer
 //! travels to the interface, so input, row count, and every list inside a detail are capped here.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{Map, Value};
 use sevenshell_error::ShellError;
 use sevenshell_types::{
-    ContainerDetail, ContainerImage, ContainerMount, ContainerPort, ContainerRuntime, ContainerRuntimeInfo,
-    ContainerStateCount, ContainerStats, ContainerSummary, ImageLayer,
+    ComposeProject, ComposeServiceRow, ContainerDetail, ContainerDiskUsage, ContainerDiskUsageKind, ContainerEvent,
+    ContainerImage, ContainerMount, ContainerPort, ContainerPruneReport, ContainerRegistrySettings, ContainerRuntime,
+    ContainerRuntimeInfo, ContainerStateCount, ContainerStats, ContainerSummary, ImageLayer, NetworkAttachedContainer,
+    NetworkDetail, NetworkSummary, VolumeSummary,
 };
 
 /// The largest answer that is still parsed. Beyond this the interface would be showing a table
@@ -53,10 +57,10 @@ fn docker_containers(output: &str) -> Vec<ContainerSummary> {
         if line.is_empty() {
             continue;
         }
-        // `splitn` rather than `split`: the last field is a timestamp, and a value containing the
-        // separator would otherwise shift every field after it.
-        let fields: Vec<&str> = line.splitn(7, '|').collect();
-        if fields.len() != 7 {
+        // `splitn` rather than `split`: the last field is the health verdict, and a value
+        // containing the separator would otherwise shift every field after it.
+        let fields: Vec<&str> = line.splitn(8, '|').collect();
+        if fields.len() != 8 {
             log::debug!("[container] skipped a malformed ps line: {line}");
             continue;
         }
@@ -68,12 +72,30 @@ fn docker_containers(output: &str) -> Vec<ContainerSummary> {
             status: fields[4].trim().to_owned(),
             ports: fields[5].trim().to_owned(),
             created_at: normalize_timestamp(fields[6]),
+            // The verdict as the engine spells it; empty when there is no healthcheck. A verdict
+            // the engine qualifies (`(health: starting)`) is reduced to the bare word the badge
+            // names — the status column already carries the sentence.
+            health: normalize_health(fields[7]),
         });
         if list.len() >= MAX_ITEMS {
             break;
         }
     }
     list
+}
+
+/// The health word a row badge names, or nothing when the engine said nothing.
+///
+/// Docker renders `.Health` bare for `ps`; some runtimes qualify it inside the status sentence.
+/// Anything that is not one of the three words is left as it arrived: a verdict nobody named must
+/// not be guessed at a translation.
+fn normalize_health(field: &str) -> String {
+    let field = field.trim();
+    if matches!(field, "healthy" | "unhealthy" | "starting") {
+        field.to_owned()
+    } else {
+        String::new()
+    }
 }
 
 fn container_summary(map: &Map<String, Value>) -> ContainerSummary {
@@ -94,7 +116,50 @@ fn container_summary(map: &Map<String, Value>) -> ContainerSummary {
         status,
         ports,
         created_at: created_at(map),
+        health: normalize_health(&text(map, &["Health", "health"])),
     }
+}
+
+/// One line of an `events` stream, as far as the interface follows it.
+///
+/// The three dialects that speak events name their fields differently: Docker puts the action in
+/// `status` (older) or `Action` and the name inside `Actor.Attributes`; Podman puts `status` and a
+/// top-level `name`. A line that does not parse — a trailing partial line from a closed channel,
+/// a shape this build never met — is dropped rather than reported: an event the list cannot use
+/// has no honest sentence to show.
+pub(crate) fn container_event(line: &str) -> Option<ContainerEvent> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let document: Value = serde_json::from_str(line).ok()?;
+    let map = document.as_object()?;
+    let actor = child(map, &["Actor"]);
+    let attributes = actor.and_then(|actor| child(actor, &["Attributes"]));
+
+    let mut id = text(map, &["id", "ID", "Id"]);
+    seed(
+        &mut id,
+        actor.map_or_else(String::new, |actor| text(actor, &["ID", "id"])),
+    );
+    // An event with no id names nothing the list could follow; dropping it here is the same
+    // decision the parser makes for a malformed row.
+    if id.is_empty() {
+        return None;
+    }
+
+    let mut name = text(map, &["name", "Name"]);
+    seed(
+        &mut name,
+        attributes.map_or_else(String::new, |attrs| text(attrs, &["name", "Name"])),
+    );
+
+    Some(ContainerEvent {
+        event_type: text(map, &["Type", "type"]),
+        action: text(map, &["status", "Status", "Action", "action"]),
+        id,
+        name,
+    })
 }
 
 /// Podman prints ports as objects and WSLC prints them with numeric protocols; both are folded
@@ -286,6 +351,108 @@ pub(crate) fn namespaces(output: &str) -> Vec<String> {
     names
 }
 
+/// Where the engine pulls from: the mirrors its daemon was given and the proxy it was told to use.
+///
+/// Docker prints these at the top level of its `info` JSON — `RegistryConfig.Mirrors` for the
+/// mirrors, `HttpProxy`/`HttpsProxy`/`NoProxy` for the proxy — with an unset proxy as an empty
+/// string and no mirrors as an absent or empty list. Both absences are the honest empty answer
+/// the interface draws its empty sentences from.
+pub(crate) fn registry_settings(output: &str) -> ContainerRegistrySettings {
+    let Some(document) = documents(output).into_iter().next() else {
+        return ContainerRegistrySettings::default();
+    };
+    let mirrors = document
+        .get("RegistryConfig")
+        .or_else(|| document.get("registryConfig"))
+        .and_then(Value::as_object)
+        .and_then(|config| {
+            config
+                .get("Mirrors")
+                .or_else(|| config.get("mirrors"))
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|mirror| !mirror.is_empty())
+                        .take(MAX_ITEMS)
+                        .map(str::to_owned)
+                        .collect::<Vec<String>>()
+                })
+        })
+        .unwrap_or_default();
+    ContainerRegistrySettings {
+        mirrors,
+        http_proxy: text(&document, &["HttpProxy", "httpProxy"]),
+        https_proxy: text(&document, &["HttpsProxy", "httpsProxy"]),
+        no_proxy: text(&document, &["NoProxy", "noProxy"]),
+    }
+}
+
+/// The digests the local engine recorded for an image's pulls, as its `image inspect` answers them.
+///
+/// A pull through a transparent mirror records the digest under the repository it was asked for —
+/// `busybox@sha256:…` — so these are compared by their digest part, not by the name in front of it.
+pub(crate) fn repo_digests(output: &str) -> Vec<String> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(capped(output)) else {
+        return Vec::new();
+    };
+    items
+        .first()
+        .and_then(Value::as_object)
+        .and_then(|map| {
+            map.get("RepoDigests")
+                .or_else(|| map.get("repoDigests"))
+                .and_then(Value::as_array)
+        })
+        .map(|digests| {
+            digests
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|digest| !digest.is_empty())
+                .take(MAX_ITEMS)
+                .map(str::to_owned)
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default()
+}
+
+/// The digest line `buildx imagetools inspect` prints — the one command line that states a tag's
+/// pull digest outright.
+pub(crate) fn imagetools_digest(output: &str) -> Option<String> {
+    for line in capped(output).lines() {
+        let line = line.trim();
+        if let Some(digest) = line.strip_prefix("Digest:") {
+            let digest = digest.trim();
+            if !digest.is_empty() {
+                return Some(digest.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// The digest a `manifest inspect --verbose` answer states, when it states one at all.
+///
+/// A registry that served a bare manifest prints one object whose `Descriptor.digest` is the pull
+/// digest. A registry that served a list prints an array of per-platform manifests, and none of
+/// their digests is the digest a pull records — so the honest answer here is nothing, not a
+/// platform digest dressed up as the tag's.
+pub(crate) fn manifest_inspect_digest(output: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(capped(output).trim()).ok()?;
+    if let Value::Array(_) = value {
+        return None;
+    }
+    let map = value.as_object()?;
+    let digest = map
+        .get("Descriptor")
+        .or_else(|| map.get("descriptor"))
+        .and_then(Value::as_object)
+        .and_then(|descriptor| descriptor.get("digest").or_else(|| descriptor.get("Digest")))
+        .and_then(Value::as_str)?;
+    (!digest.is_empty()).then_some(digest.to_owned())
+}
+
 pub(crate) fn runtime_info(
     runtime: ContainerRuntime,
     info: Option<&str>,
@@ -310,6 +477,13 @@ pub(crate) fn runtime_info(
         images_total: 0,
         images_tagged: 0,
         images_dangling: 0,
+        compose_available: false,
+        network_available: false,
+        manifest_inspect_available: false,
+        // The events bit is decided by the probe at engine open, never parsed from `info`.
+        events_available: false,
+        // The volumes bit is the same kind of fact: probed once at open, never parsed from `info`.
+        volume_available: false,
     };
 
     if let Some(document) = documents(info.unwrap_or_default()).into_iter().next() {
@@ -1055,6 +1229,426 @@ fn malformed(detail: &str) -> ShellError {
     ShellError::container_command_failed("the inspect request", detail)
 }
 
+// -- Networks ----------------------------------------------------------------
+
+/// The network names a `network ls` answer carries, for the one inspect call that follows.
+pub(crate) fn network_names(ls: &str) -> Vec<String> {
+    documents(ls)
+        .into_iter()
+        .take(MAX_ITEMS)
+        .filter_map(|row| {
+            let name = text(&row, &["Name", "name"]);
+            if name.is_empty() { None } else { Some(name) }
+        })
+        .collect()
+}
+
+/// Folds a `network ls` answer and one inspect answer into the list rows the interface draws.
+///
+/// The ls carries what every network has (name, driver, scope); the inspect carries what only the
+/// inspect has (the IPAM addresses and the attached containers). A network whose inspect row is
+/// missing still shows — with empty addresses — rather than taking the whole list down with it.
+pub(crate) fn networks(ls: &str, inspect: &str) -> Vec<NetworkSummary> {
+    let inspected: Vec<Map<String, Value>> = documents(inspect);
+    documents(ls)
+        .into_iter()
+        .take(MAX_ITEMS)
+        .map(|row| {
+            let name = text(&row, &["Name", "name"]);
+            let detail = inspected
+                .iter()
+                .find(|map| text(map, &["Name", "name"]) == name && !name.is_empty());
+            network_summary(&row, detail, &name)
+        })
+        .collect()
+}
+
+fn network_summary(row: &Map<String, Value>, detail: Option<&Map<String, Value>>, name: &str) -> NetworkSummary {
+    let mut subnet = String::new();
+    let mut gateway = String::new();
+    let mut ip_range = String::new();
+    let mut containers = 0u32;
+    if let Some(detail) = detail {
+        if let Some(config) = pick(detail, &["IPAM", "ipam"])
+            .and_then(Value::as_object)
+            .and_then(|ipam| pick(ipam, &["Config", "config"]))
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(Value::as_object)
+        {
+            subnet = text(config, &["Subnet", "subnet"]);
+            gateway = text(config, &["Gateway", "gateway"]);
+            ip_range = text(config, &["IPRange", "ipRange"]);
+        }
+        containers = pick(detail, &["Containers", "containers"])
+            .and_then(Value::as_object)
+            .map(|map| map.len() as u32)
+            .unwrap_or(0);
+    }
+    NetworkSummary {
+        name: name.to_owned(),
+        driver: text(row, &["Driver", "driver"]),
+        scope: text(row, &["Scope", "scope"]),
+        subnet,
+        gateway,
+        ip_range,
+        ipv6: boolean(
+            detail.and_then(|d| pick(d, &["EnableIPv6", "enableIPv6"])),
+            pick(row, &["IPv6", "ipv6"]),
+        ),
+        internal: boolean(
+            detail.and_then(|d| pick(d, &["Internal", "internal"])),
+            pick(row, &["Internal", "internal"]),
+        ),
+        containers,
+    }
+}
+
+/// One boolean from two answers that may each carry it, in either spelling the CLIs print.
+///
+/// The first answer that speaks wins: the inspect's typed `EnableIPv6` outranks the string the
+/// `ls` printed, wherever the engine prints them differently.
+fn boolean(primary: Option<&Value>, secondary: Option<&Value>) -> bool {
+    for candidate in [primary, secondary].into_iter().flatten() {
+        match candidate {
+            Value::Bool(value) => return *value,
+            Value::String(text) => return text.eq_ignore_ascii_case("true"),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// How many containers the engine says are attached to one network, read out of its inspect.
+///
+/// A network that does not answer its own inspect is a refusal the caller sees, not an empty
+/// count: an empty count would let the removal through.
+pub(crate) fn network_container_count(inspect: &str, name: &str) -> Result<u32, ShellError> {
+    for row in documents(inspect) {
+        if text(&row, &["Name", "name"]) == name.trim() {
+            return Ok(pick(&row, &["Containers", "containers"])
+                .and_then(Value::as_object)
+                .map(|map| map.len() as u32)
+                .unwrap_or(0));
+        }
+    }
+    Err(malformed(&format!("the network {name} was not in the inspect answer")))
+}
+
+/// One network's inspect, read in full for the detail drawer.
+///
+/// The address half is the same fold the list row uses — one reader for one answer, so the drawer
+/// and the row can never disagree about a subnet. What the drawer adds is the id and the attached
+/// containers, which the row only counts: a container's name comes from its own entry, and its
+/// address from an entry that may not carry one (a container attached without an address of its own
+/// is listed with an empty one rather than left out).
+///
+/// A name the inspect did not answer is a refusal, the way the guardrail's read is: the drawer was
+/// opened for one network, and showing an empty drawer instead would look like a network with
+/// nothing on it.
+pub(crate) fn network_detail(inspect: &str, name: &str) -> Result<NetworkDetail, ShellError> {
+    let documents = documents(inspect);
+    let Some(row) = documents.iter().find(|map| text(map, &["Name", "name"]) == name.trim()) else {
+        return Err(malformed(&format!("the network {name} was not in the inspect answer")));
+    };
+    let mut detail = NetworkDetail {
+        name: name.trim().to_owned(),
+        id: text(row, &["Id", "ID", "id"]),
+        driver: text(row, &["Driver", "driver"]),
+        scope: text(row, &["Scope", "scope"]),
+        ipv6: boolean(pick(row, &["EnableIPv6", "enableIPv6"]), None),
+        internal: boolean(pick(row, &["Internal", "internal"]), None),
+        ..NetworkDetail::default()
+    };
+    if let Some(config) = pick(row, &["IPAM", "ipam"])
+        .and_then(Value::as_object)
+        .and_then(|ipam| pick(ipam, &["Config", "config"]))
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(Value::as_object)
+    {
+        detail.subnet = text(config, &["Subnet", "subnet"]);
+        detail.gateway = text(config, &["Gateway", "gateway"]);
+        detail.ip_range = text(config, &["IPRange", "ipRange"]);
+    }
+    if let Some(attached) = pick(row, &["Containers", "containers"]).and_then(Value::as_object) {
+        detail.attached = attached
+            .iter()
+            .take(MAX_ITEMS)
+            .map(|(id, entry)| {
+                let entry = entry.as_object();
+                NetworkAttachedContainer {
+                    id: bounded(id, MAX_TEXT_CHARS),
+                    name: entry.map(|entry| text(entry, &["Name", "name"])).unwrap_or_default(),
+                    ipv4_address: entry
+                        .map(|entry| without_prefix_length(&text(entry, &["IPv4Address", "ipv4Address"])))
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+    }
+    Ok(detail)
+}
+
+/// An address with its prefix length taken off (`172.17.0.2/16` → `172.17.0.2`).
+///
+/// Only the length goes: an address that carries none is handed back as printed, and an IPv6 one
+/// keeps its colons — a naive split on the last `:` would eat the address instead of the prefix.
+fn without_prefix_length(address: &str) -> String {
+    match address.rsplit_once('/') {
+        Some((address, length)) if !length.is_empty() && length.chars().all(|c| c.is_ascii_digit()) => {
+            address.to_owned()
+        }
+        _ => address.to_owned(),
+    }
+}
+
+// -- Disk usage, volumes, prune reports ----------------------------------------
+
+/// The engine's own `system df` answer, one row per kind of disk object it counts.
+///
+/// A type word this build does not name — a plugin's own section — is dropped rather than guessed
+/// at: the cleanup page draws four rows, and a fifth row nobody asked for would be a guess about
+/// what the engine meant.
+pub(crate) fn disk_usage(output: &str) -> Vec<ContainerDiskUsage> {
+    documents(output)
+        .into_iter()
+        .take(MAX_ITEMS)
+        .filter_map(|row| {
+            let kind = match text(&row, &["Type", "type"]).as_str() {
+                "Images" => ContainerDiskUsageKind::Images,
+                "Containers" => ContainerDiskUsageKind::Containers,
+                "Local Volumes" => ContainerDiskUsageKind::Volumes,
+                "Build Cache" => ContainerDiskUsageKind::BuildCache,
+                _ => return None,
+            };
+            Some(ContainerDiskUsage {
+                kind,
+                count: count(&row, &["Count", "count"]),
+                size: df_size(&row, &["Size", "size"]),
+                reclaimable: df_size(&row, &["Reclaimable", "reclaimable"]),
+            })
+        })
+        .collect()
+}
+
+/// The human size one `system df` field carries. The table form hangs a share on the reclaimable
+/// number (`1.2GB (74%)`); the JSON form does not, but a reader that takes the parenthesis off
+/// costs nothing and keeps both dialects alive.
+fn df_size(map: &Map<String, Value>, keys: &[&str]) -> u64 {
+    let raw = text(map, keys);
+    let raw = match raw.find(" (") {
+        Some(index) => &raw[..index],
+        None => raw.as_str(),
+    };
+    parse_size(raw)
+}
+
+/// The volumes a `volume ls` answer carries, in the order the engine gave them, with the
+/// containers that mount them folded in from the `ps` mount table beside it.
+///
+/// The listing of an older daemon names no sizes and no creation dates; the row is still shown —
+/// a volume the engine cannot size is a volume the engine holds — and the empty reading draws a
+/// dash rather than a zero, which would read as "nothing stored". The reference list is the one
+/// field the listing never carries, which is why it arrives as a second answer.
+pub(crate) fn volumes(output: &str, mounts: &str) -> Vec<VolumeSummary> {
+    let references = volume_references(mounts);
+    documents(output)
+        .into_iter()
+        .take(MAX_ITEMS)
+        .filter_map(|row| {
+            let name = text(&row, &["Name", "name"]);
+            if name.is_empty() {
+                return None;
+            }
+            let containers = references.get(&name).cloned().unwrap_or_default();
+            Some(VolumeSummary {
+                name,
+                driver: text(&row, &["Driver", "driver"]),
+                mountpoint: text(&row, &["Mountpoint", "mountpoint"]),
+                size: text(&row, &["Size", "size"]),
+                created_at: text(&row, &["CreatedAt", "createdAt"]),
+                containers,
+            })
+        })
+        .collect()
+}
+
+/// Which containers mount which named volumes, read from the `ps` mount table.
+///
+/// The engine prints `.Mounts` as one comma-separated list per container, each entry
+/// `volume:/path` for a named volume or a bare path for a bind. Only the named form names a volume
+/// this page draws; a bind is a host directory and belongs to no volume row. The same volume
+/// mounted twice by one container is one reference, because the question the page asks is "how many
+/// containers", not "how many mounts".
+fn volume_references(mounts: &str) -> HashMap<String, Vec<String>> {
+    let mut references: HashMap<String, Vec<String>> = HashMap::new();
+    for line in capped(mounts).lines().take(MAX_ITEMS) {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // `splitn` rather than `split`: a mount entry may contain the separator in a path, and the
+        // id is the only field on the left.
+        let (id, list) = match line.split_once('|') {
+            Some((id, list)) => (id.trim(), list),
+            None => continue,
+        };
+        if id.is_empty() {
+            continue;
+        }
+        for entry in list.split(',').take(MAX_MOUNTS) {
+            let entry = entry.trim();
+            let Some((source, _)) = entry.split_once(':') else {
+                // A bind mount prints a bare path — a host directory, not a volume row.
+                continue;
+            };
+            let source = source.trim();
+            // A Windows path (`C:\data:/in/container`) would read as the volume "C": the engine
+            // prints it that way, and the volume list never carries a one-letter name.
+            if source.is_empty() || source.len() < 2 {
+                continue;
+            }
+            let named = references.entry(source.to_owned()).or_default();
+            if !named.iter().any(|existing| existing == id) {
+                named.push(id.to_owned());
+            }
+        }
+    }
+    references
+}
+
+/// Reads a `prune -f` answer: the objects the engine said it deleted, and the bytes it said it
+/// gave back.
+///
+/// The three prunes this build runs print the same shape — a `Deleted …:` heading, one object per
+/// line, a blank line, and a closing `Total reclaimed space:` sentence — so one reader serves all.
+/// Lines the engine printed that name no object are prose and are left out; the report is a list
+/// of what went, not a transcript.
+pub(crate) fn prune_report(output: &str) -> ContainerPruneReport {
+    let mut deleted: Vec<String> = Vec::new();
+    let mut reclaimed = 0u64;
+    let mut in_deleted = false;
+    for line in capped(output).lines() {
+        let line = line.trim();
+        if let Some(size) = line.strip_prefix("Total reclaimed space:") {
+            reclaimed = parse_size(size);
+            in_deleted = false;
+            continue;
+        }
+        if line.starts_with("Deleted") && line.ends_with(':') {
+            in_deleted = true;
+            continue;
+        }
+        if line.is_empty() {
+            in_deleted = false;
+            continue;
+        }
+        if in_deleted {
+            let entry = line
+                .strip_prefix("deleted: ")
+                .or_else(|| line.strip_prefix("untagged: "))
+                .unwrap_or(line)
+                .trim();
+            if !entry.is_empty() && deleted.len() < MAX_ITEMS {
+                deleted.push(entry.to_owned());
+            }
+        }
+    }
+    ContainerPruneReport { reclaimed, deleted }
+}
+
+// -- Compose -----------------------------------------------------------------
+
+/// Folds a `compose ls` answer and the labelled `ps` answer into the project rows.
+///
+/// The ls names the projects and where their files live; the labelled ps carries every container
+/// with a project label, from which the service and container counts are folded — one call for
+/// the whole list, not one per project.
+pub(crate) fn compose_projects(ls: &str, labelled_ps: &str) -> Vec<ComposeProject> {
+    let mut services: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut containers: HashMap<String, u32> = HashMap::new();
+    for row in documents(labelled_ps) {
+        // Two shapes for the same field: newer CLIs print the labels as an object, the Compose
+        // plugin's `ps` prints them as the comma-joined `key=value` sentence it shows humans.
+        // Either shape carries the two labels the project list folds.
+        let (project, service) = match pick(&row, &["Labels", "labels"]) {
+            Some(Value::Object(labels)) => (label_text(labels, PROJECT_LABEL), label_text(labels, SERVICE_LABEL)),
+            Some(Value::String(joined)) => string_labels(joined),
+            _ => (String::new(), String::new()),
+        };
+        if project.is_empty() {
+            continue;
+        }
+        *containers.entry(project.clone()).or_insert(0) += 1;
+        if !service.is_empty() {
+            services.entry(project).or_default().insert(service);
+        }
+    }
+    documents(ls)
+        .into_iter()
+        .take(MAX_ITEMS)
+        .map(|row| {
+            let name = text(&row, &["Name", "name"]);
+            ComposeProject {
+                services: services.get(&name).map(|set| set.len() as u32).unwrap_or(0),
+                containers: containers.get(&name).copied().unwrap_or(0),
+                name,
+                status: text(&row, &["Status", "status"]),
+                config_files: text(&row, &["ConfigFiles", "configFiles"]),
+            }
+        })
+        .filter(|row| !row.name.is_empty())
+        .collect()
+}
+
+/// The two labels the project list folds out of every Compose container.
+const PROJECT_LABEL: &str = "com.docker.compose.project";
+const SERVICE_LABEL: &str = "com.docker.compose.service";
+
+fn label_text(labels: &Map<String, Value>, key: &str) -> String {
+    match labels.get(key) {
+        Some(Value::String(value)) => value.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Reads the comma-joined `key=value` sentence. Label values may carry commas, so the two
+/// Compose labels are cut by key rather than trusted to position: each segment is a pair whose
+/// key ends at its first `=`, and only an exact match is taken.
+fn string_labels(joined: &str) -> (String, String) {
+    let mut project = String::new();
+    let mut service = String::new();
+    for pair in joined.split(',') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            PROJECT_LABEL if project.is_empty() => project = value.trim().to_owned(),
+            SERVICE_LABEL if service.is_empty() => service = value.trim().to_owned(),
+            _ => {}
+        }
+    }
+    (project, service)
+}
+
+/// Reads a `compose ps` answer into the service rows of one project.
+pub(crate) fn compose_services(ps: &str) -> Vec<ComposeServiceRow> {
+    documents(ps)
+        .into_iter()
+        .take(MAX_ITEMS)
+        .map(|row| ComposeServiceRow {
+            id: text(&row, &["ID", "Id", "id"]),
+            name: text(&row, &["Name", "name"]),
+            service: text(&row, &["Service", "service"]),
+            state: text(&row, &["State", "state"]),
+            health: text(&row, &["Health", "health"]),
+            status: text(&row, &["Status", "status"]),
+        })
+        .filter(|row| !row.name.is_empty() || !row.service.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1069,6 +1663,8 @@ mod tests {
     const DOCKER_STATS: &str = include_str!("../testdata/docker_stats.jsonl");
     const PODMAN_STATS: &str = include_str!("../testdata/podman_stats.json");
     const DOCKER_INSPECT: &str = include_str!("../testdata/docker_inspect.json");
+    const DOCKER_SYSTEM_DF: &str = include_str!("../testdata/docker_system_df.jsonl");
+    const DOCKER_VOLUMES: &str = include_str!("../testdata/docker_volumes.jsonl");
     const WSLC_INSPECT: &str = include_str!("../testdata/wslc_inspect.json");
     const DOCKER_HISTORY: &str = include_str!("../testdata/docker_history.jsonl");
     const WSLC_IMAGE_INSPECT: &str = include_str!("../testdata/wslc_image_inspect.json");
@@ -1090,6 +1686,51 @@ mod tests {
         assert_eq!(rows[0].ports, "0.0.0.0:8080->80/tcp");
         assert_eq!(rows[0].created_at, "2026-08-24 09:15:00");
         assert_eq!(rows[1].state, "exited");
+    }
+
+    #[test]
+    fn the_health_verdict_travels_with_the_row_and_no_healthcheck_is_no_verdict() {
+        let rows = containers(ContainerRuntime::Docker, DOCKER_PS);
+        assert_eq!(rows[0].health, "healthy", "the engine's own word, as printed");
+        assert_eq!(rows[1].health, "", "a container without a healthcheck draws no badge");
+        assert_eq!(rows[2].health, "starting");
+
+        // A word the engine qualifies inside the status sentence is still reduced to the bare
+        // word, and a word nobody named is left blank rather than guessed at.
+        let line = "abc123|nginx:1.27|web|running|Up 1 minute (health: starting)||2026-08-24 09:15:00 +0800 CST|(health: starting)";
+        let rows = containers(ContainerRuntime::Docker, line);
+        assert_eq!(rows[0].health, "");
+    }
+
+    /// The pipe output a current engine prints for the same template, taken from the server whose
+    /// `ps` JSON carries a health field (a v29 CLI): rows in every state, verdicts healthy,
+    /// unhealthy, starting and absent, and ports in both the IPv4 and the bare-exposure shape.
+    const DOCKER_PS_HEALTH_STATUS: &str = include_str!("../testdata/docker_ps_health_status.txt");
+
+    #[test]
+    fn the_server_shape_ps_including_the_health_column_parses_whole() {
+        let rows = containers(ContainerRuntime::Docker, DOCKER_PS_HEALTH_STATUS);
+        assert_eq!(rows.len(), 8, "every row the engine printed is a row drawn: {rows:?}");
+
+        assert_eq!(rows[0].name, "web-gateway");
+        assert_eq!(rows[0].health, "healthy");
+        assert_eq!(rows[0].status, "Up 3 hours (healthy)");
+        assert_eq!(rows[0].ports, "0.0.0.0:8080->80/tcp, [::]:8080->80/tcp");
+        assert_eq!(rows[0].created_at, "2026-11-21 08:15:04");
+
+        assert_eq!(
+            rows[1].health, "unhealthy",
+            "the verdict travels as the engine spells it"
+        );
+        assert_eq!(rows[2].health, "starting", "a starting healthcheck is its own verdict");
+        assert_eq!(rows[3].health, "", "no healthcheck is no badge, not a guessed word");
+        assert_eq!(rows[3].ports, "", "an empty column between separators stays empty");
+        assert_eq!(rows[4].state, "paused");
+        assert_eq!(rows[5].state, "exited");
+        assert_eq!(rows[5].health, "");
+        assert_eq!(rows[6].state, "created");
+        assert_eq!(rows[7].state, "restarting");
+        assert_eq!(rows[7].status, "Restarting (1) 5 seconds ago");
     }
 
     #[test]
@@ -1390,5 +2031,434 @@ mod tests {
         );
         let detail = detail(&raw).unwrap();
         assert_eq!(detail.env.len(), MAX_ENV_ENTRIES);
+    }
+
+    #[test]
+    fn the_network_list_folds_the_ls_and_the_inspect_answers() {
+        let ls = concat!(
+            "{\"Name\":\"bridge\",\"Driver\":\"bridge\",\"Scope\":\"local\",\"IPv6\":false,\"Internal\":false}\n",
+            "{\"Name\":\"mem-net\",\"Driver\":\"bridge\",\"Scope\":\"local\",\"IPv6\":\"false\",\"Internal\":false}\n"
+        );
+        let inspect = concat!(
+            "[",
+            "{\"Name\":\"bridge\",\"IPAM\":{\"Config\":[{\"Subnet\":\"172.17.0.0/16\",\"Gateway\":\"172.17.0.1\"}]},",
+            "\"Containers\":{\"abc\":{\"Name\":\"web\"},\"def\":{\"Name\":\"api\"}},\"EnableIPv6\":false},",
+            "{\"Name\":\"mem-net\",\"IPAM\":{\"Config\":[{\"Subnet\":\"172.30.0.0/24\",\"Gateway\":\"172.30.0.1\",\"IPRange\":\"172.30.0.0/25\"}]},",
+            "\"Containers\":{},\"EnableIPv6\":true}",
+            "]"
+        );
+        let rows = networks(ls, inspect);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "bridge");
+        assert_eq!(rows[0].subnet, "172.17.0.0/16");
+        assert_eq!(rows[0].gateway, "172.17.0.1");
+        assert_eq!(rows[0].containers, 2);
+        assert!(!rows[0].ipv6);
+        assert_eq!(rows[1].name, "mem-net");
+        assert_eq!(rows[1].subnet, "172.30.0.0/24");
+        assert_eq!(rows[1].ip_range, "172.30.0.0/25");
+        assert_eq!(rows[1].containers, 0);
+        assert!(
+            rows[1].ipv6,
+            "the inspect's EnableIPv6 answers where the ls prints a string"
+        );
+        // A network the inspect never answered still shows, with nothing to draw under it.
+        let degraded = networks(ls, "");
+        assert_eq!(degraded.len(), 2);
+        assert_eq!(degraded[0].containers, 0);
+        assert!(degraded[0].subnet.is_empty());
+        // And the names the inspect call should carry.
+        assert_eq!(network_names(ls), vec!["bridge".to_owned(), "mem-net".to_owned()]);
+    }
+
+    #[test]
+    fn the_removal_guardrail_reads_the_count_and_refuses_a_network_that_did_not_answer() {
+        let inspect = "[{\"Name\":\"mem-net\",\"Containers\":{\"abc\":{\"Name\":\"web\"},\"def\":{\"Name\":\"api\"}}}]";
+        assert_eq!(network_container_count(inspect, "mem-net").unwrap(), 2);
+        assert_eq!(
+            network_container_count(inspect, "mem-net ").unwrap(),
+            2,
+            "the name is compared the way the argv was trimmed"
+        );
+        assert!(network_container_count(inspect, "other-net").is_err());
+    }
+
+    /// The drawer's read: the same fold the row does, plus the id and the containers, whose
+    /// addresses carry a prefix length the row's question never sees.
+    #[test]
+    fn the_network_detail_becomes_the_row_plus_its_containers_by_name_and_address() {
+        let inspect = concat!(
+            "[{\"Name\":\"mem-net\",\"Id\":\"8f2b1c\",\"Driver\":\"bridge\",\"Scope\":\"local\",",
+            "\"IPAM\":{\"Config\":[{\"Subnet\":\"172.30.0.0/24\",\"Gateway\":\"172.30.0.1\",\"IPRange\":\"172.30.0.0/25\"}]},",
+            "\"EnableIPv6\":true,\"Internal\":true,",
+            "\"Containers\":{",
+            "\"aaa111\":{\"Name\":\"web\",\"IPv4Address\":\"172.30.0.2/24\"},",
+            "\"bbb222\":{\"Name\":\"api\",\"IPv4Address\":\"172.30.0.3/24\"}",
+            "}}]"
+        );
+        let detail = network_detail(inspect, "mem-net").unwrap();
+        assert_eq!(detail.name, "mem-net");
+        assert_eq!(detail.id, "8f2b1c");
+        assert_eq!(detail.driver, "bridge");
+        assert_eq!(detail.scope, "local");
+        assert_eq!(detail.subnet, "172.30.0.0/24");
+        assert_eq!(detail.gateway, "172.30.0.1");
+        assert_eq!(detail.ip_range, "172.30.0.0/25");
+        assert!(detail.ipv6);
+        assert!(detail.internal);
+        assert_eq!(detail.attached.len(), 2);
+        assert_eq!(detail.attached[0].id, "aaa111");
+        assert_eq!(detail.attached[0].name, "web");
+        assert_eq!(
+            detail.attached[0].ipv4_address, "172.30.0.2",
+            "the prefix length is the subnet's business, not the row's"
+        );
+        assert_eq!(detail.attached[1].name, "api");
+
+        // A container whose entry carries no address is still listed: it is attached, and leaving
+        // it out would make the drawer's list shorter than the count beside it.
+        let bare = network_detail("[{\"Name\":\"mem-net\",\"Containers\":{\"ccc\":{}}}]", "mem-net").unwrap();
+        assert_eq!(bare.attached.len(), 1);
+        assert_eq!(bare.attached[0].id, "ccc");
+        assert!(bare.attached[0].name.is_empty());
+        assert!(bare.attached[0].ipv4_address.is_empty());
+
+        // A network with nothing on it answers an empty list rather than a refusal.
+        let empty = network_detail("[{\"Name\":\"mem-net\",\"Containers\":{}}]", "mem-net").unwrap();
+        assert!(empty.attached.is_empty());
+
+        // A name the inspect never answered is a refusal: the drawer was opened for one network.
+        assert!(network_detail(inspect, "other-net").is_err());
+    }
+
+    #[test]
+    fn an_address_keeps_its_own_colons_and_loses_only_the_prefix_length() {
+        assert_eq!(without_prefix_length("172.17.0.2/16"), "172.17.0.2");
+        assert_eq!(
+            without_prefix_length("fd00::2/64"),
+            "fd00::2",
+            "a split on ':' would eat the address itself"
+        );
+        assert_eq!(
+            without_prefix_length("172.17.0.2"),
+            "172.17.0.2",
+            "an address that carries no length is handed back as printed"
+        );
+        assert_eq!(
+            without_prefix_length("fd00::2"),
+            "fd00::2",
+            "the last colon is an IPv6 separator, not a length"
+        );
+        assert_eq!(
+            without_prefix_length("172.17.0.2/xx"),
+            "172.17.0.2/xx",
+            "something after the slash that is not a length is not stripped off"
+        );
+    }
+
+    #[test]
+    fn the_disk_reading_becomes_four_rows_and_a_type_word_nobody_names_is_dropped() {
+        let rows = disk_usage(DOCKER_SYSTEM_DF);
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(rows[0].kind, ContainerDiskUsageKind::Images);
+        assert_eq!(rows[0].count, 8);
+        assert_eq!(rows[0].size, 1_634_000_000, "the engine's decimal gigabytes, as bytes");
+        assert_eq!(
+            rows[0].reclaimable, 1_200_000_000,
+            "the percentage share is prose, not part of the number"
+        );
+        assert_eq!(rows[1].kind, ContainerDiskUsageKind::Containers);
+        assert_eq!(rows[2].kind, ContainerDiskUsageKind::Volumes);
+        assert_eq!(rows[3].kind, ContainerDiskUsageKind::BuildCache);
+
+        let unknown = disk_usage(
+            "{\"Type\":\"Containerd Snapshots\",\"Count\":\"1\",\"Size\":\"1B\",\"Reclaimable\":\"0B\",\"Active\":\"1\"}",
+        );
+        assert!(
+            unknown.is_empty(),
+            "a section this build does not draw is dropped, not invented into a row"
+        );
+    }
+
+    #[test]
+    fn volume_rows_carry_what_the_listing_printed_and_no_row_without_a_name() {
+        let rows = volumes(DOCKER_VOLUMES, "");
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        assert_eq!(rows[0].name, "site-data");
+        assert_eq!(rows[0].driver, "local");
+        assert_eq!(rows[0].mountpoint, "/var/lib/docker/volumes/site-data/_data");
+        assert_eq!(rows[0].size, "1.5GB");
+        assert_eq!(rows[0].created_at, "2026-11-10T10:00:00+08:00");
+        // The daemon that answers without sizes and dates still lists its volumes: the absent
+        // reading is empty, and the page draws a dash rather than a zero.
+        assert_eq!(rows[2].name, "legacy");
+        assert!(rows[2].size.is_empty());
+        assert!(rows[2].created_at.is_empty());
+        assert_eq!(rows[3].driver, "nfs");
+        // With no mount table read at all, every row says nothing holds it — which is what lets a
+        // removal through, and what the engine's own refusal corrects if it disagrees.
+        assert!(rows.iter().all(|row| row.containers.is_empty()));
+    }
+
+    /// The reference list: which containers mount which named volumes, read from one mount table.
+    #[test]
+    fn the_mount_table_names_the_containers_holding_each_volume_and_ignores_binds() {
+        let listing = concat!(
+            "{\"Name\":\"site-data\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/site-data/_data\"}\n",
+            "{\"Name\":\"logs\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/logs/_data\"}\n",
+            "{\"Name\":\"spare\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/spare/_data\"}\n"
+        );
+        let mounts = concat!(
+            // Two volumes, one of them twice, plus a bind that must not become a volume row.
+            "aaa111|site-data:/usr/share/nginx/html,/host/code:/app,site-data:/backup\n",
+            // A container with nothing mounted prints an empty table.
+            "bbb222|\n",
+            "ccc333|logs:/var/log/nginx\n"
+        );
+        let rows = volumes(listing, mounts);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows[0].containers,
+            vec!["aaa111".to_owned()],
+            "one container mounting the same volume twice is one reference, and a bind names no volume"
+        );
+        assert_eq!(rows[1].containers, vec!["ccc333".to_owned()]);
+        assert!(
+            rows[2].containers.is_empty(),
+            "a volume nothing mounts says so, which is the remove-able state"
+        );
+
+        // A container id that names nothing mounted, and a Windows-style bind whose drive letter
+        // looks like a source: neither invents a volume reference.
+        let odd = "ddd444|C:\\data:/in/container\n";
+        let rows = volumes(listing, odd);
+        assert!(rows.iter().all(|row| row.containers.is_empty()));
+    }
+
+    #[test]
+    fn a_prune_answer_becomes_the_objects_it_named_and_the_bytes_it_gave_back() {
+        let report = prune_report("Deleted Containers:\n4d1a1d0c8bd0\n6c5d0b5f3e2a\n\nTotal reclaimed space: 57.9MB\n");
+        assert_eq!(report.reclaimed, 57_900_000);
+        assert_eq!(report.deleted, vec!["4d1a1d0c8bd0", "6c5d0b5f3e2a"]);
+
+        let volumes_report = prune_report("Deleted Volumes:\ncache-vol\n\nTotal reclaimed space: 1.5GB\n");
+        assert_eq!(volumes_report.deleted, vec!["cache-vol"]);
+        assert_eq!(volumes_report.reclaimed, 1_500_000_000);
+
+        let cache_report =
+            prune_report("Deleted build cache objects:\nx2nc0zvcigq0\n\nTotal reclaimed space: 209.7MB\n");
+        assert_eq!(cache_report.deleted, vec!["x2nc0zvcigq0"]);
+        assert_eq!(cache_report.reclaimed, 209_700_000);
+
+        // Nothing to delete is an answer, not a failure: zero bytes, no objects, no error.
+        let nothing = prune_report("Total reclaimed space: 0B\n");
+        assert!(nothing.deleted.is_empty());
+        assert_eq!(nothing.reclaimed, 0);
+        // An answer that was cut mid-sentence still reads what it managed to say.
+        assert_eq!(prune_report("").reclaimed, 0);
+    }
+
+    #[test]
+    fn the_compose_list_folds_the_ls_and_the_labelled_ps_answers() {
+        let ls = concat!(
+            "{\"Name\":\"web\",\"Status\":\"running(2)\",\"ConfigFiles\":\"/root/app/compose.yml\"}\n",
+            "{\"Name\":\"stack\",\"Status\":\"exited(1)\",\"ConfigFiles\":\"/root/stack/compose.yml\"}\n"
+        );
+        let ps = concat!(
+            "{\"Labels\":{\"com.docker.compose.project\":\"web\",\"com.docker.compose.service\":\"api\"}}\n",
+            "{\"Labels\":{\"com.docker.compose.project\":\"web\",\"com.docker.compose.service\":\"api\"}}\n",
+            "{\"Labels\":{\"com.docker.compose.project\":\"web\",\"com.docker.compose.service\":\"worker\"}}\n",
+            "{\"Labels\":{\"com.docker.compose.project\":\"stack\",\"com.docker.compose.service\":\"db\"}}\n",
+            "{\"Labels\":{}}\n"
+        );
+        let rows = compose_projects(ls, ps);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "web");
+        assert_eq!(rows[0].status, "running(2)");
+        assert_eq!(rows[0].config_files, "/root/app/compose.yml");
+        assert_eq!(rows[0].services, 2, "the same service twice is one service");
+        assert_eq!(rows[0].containers, 3);
+        assert_eq!(rows[1].name, "stack");
+        assert_eq!(rows[1].services, 1);
+        assert_eq!(rows[1].containers, 1);
+    }
+
+    #[test]
+    fn the_compose_list_reads_the_label_sentence_the_plugin_prints() {
+        // The Compose plugin's `ps` prints `Labels` as the comma-joined sentence, not an object:
+        // this is the shape the real machine printed, trimmed of its unrelated labels.
+        let ls = "{\"Name\":\"mem-compose-test\",\"Status\":\"running(1)\",\"ConfigFiles\":\"/root/mem-compose-test/nginx/docker-compose.yml\"}
+".to_owned();
+        let ps = concat!(
+            "{\"ID\":\"5ecc\",\"Names\":\"mem-compose-test-nginx-1\",\"State\":\"running\",",
+            "\"Labels\":\"com.docker.compose.config-hash=c3902,",
+            "com.docker.compose.project.config_files=/root/mem-compose-test/nginx/docker-compose.yml,",
+            "com.docker.compose.project=mem-compose-test,",
+            "com.docker.compose.service=nginx,",
+            "maintainer=NGINX Docker Maintainers\"}
+"
+        );
+        let rows = compose_projects(&ls, ps);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].services, 1);
+        assert_eq!(rows[0].containers, 1);
+        assert_eq!(rows[0].status, "running(1)");
+    }
+
+    #[test]
+    fn the_compose_ps_answer_becomes_service_rows() {
+        let ps = concat!(
+            "{\"ID\":\"abc\",\"Name\":\"web-api-1\",\"Service\":\"api\",\"State\":\"running\",\"Health\":\"healthy\",\"Status\":\"Up 2 minutes\"}\n",
+            "{\"ID\":\"def\",\"Name\":\"web-db-1\",\"Service\":\"db\",\"State\":\"exited\",\"Status\":\"Exited (0)\"}\n"
+        );
+        let rows = compose_services(ps);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "web-api-1");
+        assert_eq!(rows[0].service, "api");
+        assert_eq!(rows[0].state, "running");
+        assert_eq!(rows[0].health, "healthy");
+        assert_eq!(rows[1].state, "exited");
+        assert!(rows[1].health.is_empty(), "a field the row does not carry stays absent");
+    }
+    #[test]
+    fn the_registry_settings_read_the_real_machines_info_shapes() {
+        // The field names are the ones the machine printed on 2026-11-20: PascalCase proxy keys at
+        // the top level and the mirror list under `RegistryConfig`. An unset proxy is an empty
+        // string, and a daemon with no mirrors answers the empty shape.
+        let info = concat!(
+            "{\"HttpProxy\":\"\",\"HttpsProxy\":\"\",\"NoProxy\":\"\",",
+            "\"RegistryConfig\":{\"InsecureRegistryCIDRs\":[\"127.0.0.0/8\"],",
+            "\"IndexConfigs\":{\"docker.io\":{\"Name\":\"docker.io\",\"Mirrors\":[\"https://docker.gmssh.com/\"]}},",
+            "\"Mirrors\":[\"https://docker.gmssh.com/\",\"https://dockerhub.icu/\"]}}"
+        );
+        let settings = registry_settings(info);
+        assert_eq!(
+            settings.mirrors,
+            vec![
+                "https://docker.gmssh.com/".to_owned(),
+                "https://dockerhub.icu/".to_owned()
+            ]
+        );
+        assert_eq!(settings.http_proxy, "");
+        assert_eq!(settings.https_proxy, "");
+        assert_eq!(settings.no_proxy, "");
+
+        let quiet = registry_settings("{\"Containers\":13}");
+        assert!(quiet.mirrors.is_empty());
+        assert_eq!(quiet, ContainerRegistrySettings::default());
+    }
+
+    #[test]
+    fn the_registry_settings_read_a_proxy_that_is_actually_set() {
+        let info = concat!(
+            "{\"HttpProxy\":\"http://proxy.lan:3128\",\"HttpsProxy\":\"http://proxy.lan:3128\",",
+            "\"NoProxy\":\"localhost,127.0.0.1\",\"RegistryConfig\":{\"Mirrors\":[]}}"
+        );
+        let settings = registry_settings(info);
+        assert_eq!(settings.http_proxy, "http://proxy.lan:3128");
+        assert_eq!(settings.https_proxy, "http://proxy.lan:3128");
+        assert_eq!(settings.no_proxy, "localhost,127.0.0.1");
+        assert!(settings.mirrors.is_empty());
+    }
+
+    #[test]
+    fn the_local_digests_are_the_pull_records_the_inspect_names() {
+        let inspect = concat!(
+            "[{\"Id\":\"sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec\",",
+            "\"RepoTags\":[\"busybox:1.37\"],",
+            "\"RepoDigests\":[\"busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec\"]}]"
+        );
+        assert_eq!(
+            repo_digests(inspect),
+            vec!["busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec".to_owned()]
+        );
+        assert!(
+            repo_digests("not json at all").is_empty(),
+            "an unparseable inspect carries no digests"
+        );
+    }
+
+    #[test]
+    fn the_imagetools_answer_names_the_digest_outright() {
+        let output = concat!(
+            "Name:      docker.gmssh.com/library/busybox:1.37
+",
+            "MediaType: application/vnd.oci.image.index.v1+json
+",
+            "Digest:    sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+",
+            "
+",
+            "Manifests: 
+"
+        );
+        assert_eq!(
+            imagetools_digest(output),
+            Some("sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec".to_owned())
+        );
+        assert_eq!(imagetools_digest("an error from the CLI"), None);
+    }
+
+    #[test]
+    fn the_manifest_answer_names_a_digest_only_for_a_bare_manifest() {
+        // A bare manifest comes as one object whose descriptor names the pull digest.
+        let bare = concat!(
+            "{\"Ref\":\"docker.example/app:1@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4\",",
+            "\"Descriptor\":{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",",
+            "\"digest\":\"sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4\",\"size\":610}}"
+        );
+        assert_eq!(
+            manifest_inspect_digest(bare),
+            Some("sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4".to_owned())
+        );
+
+        // A list comes as an array of per-platform manifests, and none of their digests is the
+        // digest a pull records — the honest answer here is nothing.
+        let list = concat!(
+            "[{\"Ref\":\"docker.example/app:1@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4\",",
+            "\"Descriptor\":{\"digest\":\"sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4\"}}]"
+        );
+        assert_eq!(manifest_inspect_digest(list), None);
+    }
+
+    #[test]
+    fn an_event_line_names_its_kind_action_and_container_whatever_the_dialect() {
+        // Docker's modern shape: the action in `Action`, the ids under `Actor`.
+        let docker = container_event(concat!(
+            "{\"status\":\"start\",\"id\":\"7c1a2b3c4d5e\",\"Type\":\"container\",",
+            "\"Actor\":{\"ID\":\"7c1a2b3c4d5e\",\"Attributes\":{\"name\":\"web\",\"image\":\"nginx:1.27\"}}}"
+        ))
+        .expect("a docker event line parses");
+        assert_eq!(docker.event_type, "container");
+        assert_eq!(docker.action, "start");
+        assert_eq!(docker.id, "7c1a2b3c4d5e");
+        assert_eq!(docker.name, "web");
+
+        // Podman's shape: the name sits at the top level and there is no kind word.
+        let podman = container_event("{\"status\":\"die\",\"id\":\"abc123\",\"name\":\"queue\"}")
+            .expect("a podman event line parses");
+        assert_eq!(podman.event_type, "");
+        assert_eq!(podman.action, "die");
+        assert_eq!(podman.id, "abc123");
+        assert_eq!(podman.name, "queue");
+
+        // A non-container kind is still answered: filtering by kind is the view's decision.
+        let image = container_event(
+            "{\"Type\":\"image\",\"Action\":\"pull\",\"Actor\":{\"ID\":\"sha256:abc\",\"Attributes\":{}}}",
+        )
+        .expect("an image event line parses");
+        assert_eq!(image.event_type, "image");
+        assert_eq!(image.action, "pull");
+    }
+
+    #[test]
+    fn an_event_line_that_names_nothing_is_dropped() {
+        assert_eq!(container_event(""), None, "a trailing partial line");
+        assert_eq!(container_event("not json at all"), None);
+        assert_eq!(
+            container_event("{}"),
+            None,
+            "an event with no id names nothing to follow"
+        );
     }
 }

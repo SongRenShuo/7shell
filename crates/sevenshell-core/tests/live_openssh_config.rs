@@ -102,6 +102,7 @@ fn lab_session_record() -> Session {
         vmware: sevenshell_types::VmwareSettings::default(),
         jump: Vec::new(),
         forwards: Vec::new(),
+        workbench: sevenshell_types::WorkbenchSettings::default(),
         updated_at: 0,
     }
 }
@@ -446,6 +447,7 @@ async fn an_identity_file_in_the_config_authenticates_the_session() {
         vmware: sevenshell_types::VmwareSettings::default(),
         jump: Vec::new(),
         forwards: Vec::new(),
+        workbench: sevenshell_types::WorkbenchSettings::default(),
         updated_at: 0,
     };
     vault.save_session(session, None).expect("save session");

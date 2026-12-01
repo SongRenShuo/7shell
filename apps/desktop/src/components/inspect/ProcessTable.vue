@@ -23,10 +23,13 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import ColumnResizeHandle from "@/components/ui/ColumnResizeHandle.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import SortHeader from "@/components/ui/SortHeader.vue";
 import { useColumnWidths } from "@/composables/useColumnWidths";
 import { useContextMenu } from "@/composables/useContextMenu";
 import { describeShellError } from "@/i18n/errors";
+import { backend } from "@/lib/backend/api";
+import { asShellError } from "@/lib/backend/errors";
 import { NO_CHROME, type ColumnWidth } from "@/lib/columns";
 import { formatSize } from "@/lib/files/format";
 import { environmentMenu, processDetailMenu, processRowMenu } from "@/lib/menu/inspect";
@@ -37,6 +40,7 @@ import { type SortDirection, startsDescending } from "@/lib/sort";
 import { TABLE, rowClass } from "@/lib/table";
 import { cn } from "@/lib/utils";
 import { useMonitorStore } from "@/stores/monitor";
+import { useToast } from "@/composables/useToast";
 import type { EnvironmentEntry, ProcessSample } from "@/types/monitor";
 
 const props = defineProps<{ active: boolean }>();
@@ -71,6 +75,7 @@ const TABLE_LINE = NO_CHROME;
 const { t } = useI18n();
 const monitor = useMonitorStore();
 const { openMenu } = useContextMenu();
+const { toast } = useToast();
 
 /** The table itself, whose width is the room the columns have. */
 const columnsLine = ref<HTMLTableElement | null>(null);
@@ -89,7 +94,60 @@ interface OpenProcess {
 }
 
 const opened = ref<OpenProcess[]>([]);
+
+/**
+ * The process the panel under the table is about. One at a time: the tab strip and the detail
+ * panel are singular, and a table cannot be showing two command lines.
+ */
 const selected = ref<number | null>(null);
+
+/**
+ * The rows somebody has picked out, which is a different question from which one is open.
+ *
+ * A table of processes is read to find one, or to end a handful, and the two are not the same act:
+ * opening reads a command line and an environment, so it is one process and one read, while ending
+ * several is one decision about several rows. Keeping the picks in the table rather than in the
+ * store follows the store's own rule — nothing is kept that is not a reading.
+ *
+ * A plain click both picks the row and opens it, because that is what clicking a row in this table
+ * has always meant. Ctrl (or Cmd) toggles a row without opening it, and Shift extends from the row
+ * last picked to this one in the order on screen — the rows as the table is sorted, not as the host
+ * sent them, since a range is a gesture about what somebody sees.
+ */
+const picked = ref<number[]>([]);
+/** Where a Shift-click range starts: the last row picked on its own, or toggled into the set. */
+let anchor: number | null = null;
+
+function isPicked(pid: number): boolean {
+  return picked.value.includes(pid);
+}
+
+function pick(pid: number, event: MouseEvent): void {
+  if (event.shiftKey && anchor !== null) {
+    const order = rows.value.map((row) => row.sample.pid);
+    const from = order.indexOf(anchor);
+    const to = order.indexOf(pid);
+    if (from >= 0 && to >= 0) {
+      const [low, high] = from <= to ? [from, to] : [to, from];
+      picked.value = order.slice(low, high + 1);
+      return;
+    }
+  }
+
+  if (event.ctrlKey || event.metaKey) {
+    picked.value = isPicked(pid) ? picked.value.filter((entry) => entry !== pid) : [...picked.value, pid];
+    anchor = pid;
+    return;
+  }
+
+  picked.value = [pid];
+  anchor = pid;
+}
+
+function clearPick(): void {
+  picked.value = [];
+  anchor = null;
+}
 
 function translate(key: string, params?: Record<string, string>): string {
   return params ? t(key, params) : t(key);
@@ -111,6 +169,20 @@ function open(pid: number, name: string): void {
     void monitor.readProcessDetail(pid);
   }
   selected.value = pid;
+}
+
+/**
+ * The row's click: pick it, and open it unless a modifier says the click was about the set.
+ *
+ * A modified click is about which rows have been picked — a range, or one row toggled in or out —
+ * and opening a process on it would be reading a command line nobody asked to read, one per row of
+ * a Shift-range.
+ */
+function pickAndOpen(pid: number, name: string, event: MouseEvent): void {
+  pick(pid, event);
+  if (!event.shiftKey && !event.ctrlKey && !event.metaKey) {
+    open(pid, name);
+  }
 }
 
 function close(pid: number): void {
@@ -141,7 +213,141 @@ function cpu(row: (typeof rows.value)[number]): string {
  * `PATH=` would be answering a question nobody asked.
  */
 function openRowMenu(event: MouseEvent, process: ProcessSample): void {
-  openMenu(event, { key: MENU_TITLES.process }, processRowMenu(process, { open }));
+  openMenu(event, { key: MENU_TITLES.process }, processRowMenu(process, { open, kill: askKill }));
+}
+
+/**
+ * The process page's one write, and the questions in front of it.
+ *
+ * Ending a process is `Destructive` in the policy matrix, so the shell would refuse an
+ * unacknowledged attempt anyway; asking here is what turns that refusal into a conversation. The
+ * confirmation names the process rather than its number, because the number is what somebody
+ * copied from a table a minute ago and the name is what they meant.
+ *
+ * A batch is asked about one process at a time and sent one process at a time. That is the gate's
+ * own requirement rather than a preference: the acknowledgement is a person's answer to a question
+ * about a particular subject, and a single `true` covering nine rows would be eight answers nobody
+ * gave. So the question names each process as it comes up — with a count beside it, because a
+ * person who picked twelve rows needs to know this is the third — and a no ends the batch rather
+ * than skipping to the next one, which is what somebody who has changed their mind asked for.
+ *
+ * A failure does not stop the batch. Each kill is its own command with its own outcome, and the
+ * ones that failed are collected and reported once at the end: a row that failed and a row that was
+ * ended are both facts, and a summary that reported nine receipts for eight endings would be the
+ * wrong count about the wrong thing.
+ */
+const askingKill = ref<{ pid: number; name: string } | null>(null);
+
+/** The rows still to be asked about, first to last. The one on screen has already left this list. */
+const killQueue = ref<readonly { pid: number; name: string }[]>([]);
+/** How many targets the batch started with and how many are behind it, for the count on the dialog. */
+const killTotal = ref(0);
+/** What failed, as one line each, kept until the batch ends rather than interrupting it. */
+const killFailures = ref<readonly string[]>([]);
+const killing = ref(false);
+
+/** One row's own question: no batch behind it. */
+function askKill(pid: number, name: string): void {
+  startKill([{ pid, name }]);
+}
+
+/** Puts the picked rows to the question, one at a time, in the order the table shows them. */
+function askKillPicked(): void {
+  const names = new Map(rows.value.map((row) => [row.sample.pid, row.sample.name]));
+  const targets = picked.value.flatMap((pid) => {
+    const name = names.get(pid);
+    return name === undefined ? [] : [{ pid, name }];
+  });
+  startKill(targets);
+}
+
+/**
+ * Begins a run of questions.
+ *
+ * A batch is asked about one process at a time and sent one at a time, which is the gate's own
+ * requirement rather than a preference: the acknowledgement is a person's answer to a question
+ * about a particular subject, and one `true` covering nine rows would be eight answers nobody gave.
+ * Given a queue, each answer is carried out and the next question follows it; a no ends the run,
+ * because somebody who has changed their mind has said so.
+ */
+function startKill(targets: readonly { pid: number; name: string }[]): void {
+  const [first, ...rest] = targets;
+  if (!first) {
+    return;
+  }
+  killQueue.value = rest;
+  killTotal.value = targets.length;
+  killFailures.value = [];
+  askingKill.value = first;
+}
+
+/** The dialog's yes: end the one on screen, then ask about the next, or finish. */
+async function confirmKill(): Promise<void> {
+  const target = askingKill.value;
+  askingKill.value = null;
+  if (!target) {
+    return;
+  }
+  killing.value = true;
+  try {
+    await killOne(target);
+  } finally {
+    killing.value = false;
+  }
+  advanceKill();
+}
+
+/** The dialog's no: end the run here, and say what failed before the person changed their mind. */
+function cancelKill(): void {
+  askingKill.value = null;
+  killQueue.value = [];
+  finishKill();
+}
+
+/** Moves to the next question, or reports the run's outcome when there is none. */
+function advanceKill(): void {
+  const [next, ...rest] = killQueue.value;
+  if (next) {
+    killQueue.value = rest;
+    askingKill.value = next;
+    return;
+  }
+  finishKill();
+}
+
+/** One kill, its receipt or its failure collected rather than thrown. */
+async function killOne(target: { pid: number; name: string }): Promise<void> {
+  const connection = monitor.target;
+  if (!connection) {
+    return;
+  }
+  try {
+    await backend.processKill(connection.sessionId, connection.handle, target.pid, true);
+    toast(t("inspect.process.killIssued", { name: target.name }), "receipt");
+  } catch (error) {
+    const described = describeShellError(translate, asShellError(error, "process_kill"));
+    killFailures.value = [...killFailures.value, `${target.pid} ${target.name}: ${described.message}`];
+  }
+}
+
+/**
+ * The run's end: one line when something failed, nothing when every row was ended.
+ *
+ * A failure does not stop the batch — each kill is its own command with its own outcome — and the
+ * ones that failed are reported together, because a receipt per row would leave the count of
+ * failures to be assembled by reading nine toasts.
+ */
+function finishKill(): void {
+  killQueue.value = [];
+  killTotal.value = 0;
+  const failures = killFailures.value;
+  killFailures.value = [];
+  // The table is a poll, not an event stream: ask for the next reading now rather than waiting for
+  // the clock, so the rows that were ended stop being drawn as if they were still running.
+  void monitor.readProcesses();
+  if (failures.length > 0) {
+    toast(t("inspect.process.killBatchFailed", { count: failures.length, detail: failures.join("; ") }), "failure");
+  }
 }
 
 function openDetailMenu(event: MouseEvent): void {
@@ -188,7 +394,14 @@ watch(rows, (current) => {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-1 flex-col gap-2">
+  <!--
+    The page is its own container: the process table is drawn in the workspace's tab beside whatever
+    the sidebar, the monitor panel and the assistant have already taken, and that width is never the
+    window's. The one place that answers to it is the detail view, whose two-column split becomes a
+    stack below this page's own wide width — five `rem` columns and the environment beside them is a
+    split that needs room, and a split given none draws two slivers.
+  -->
+  <div class="@container/processes flex min-h-0 flex-1 flex-col gap-2">
     <p
       v-if="monitor.processFailure"
       class="shrink-0 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2"
@@ -308,13 +521,26 @@ watch(rows, (current) => {
           </tr>
         </thead>
         <tbody>
+          <!--
+            A plain click opens the process and picks it; Ctrl (or Cmd) toggles a row into the set
+            without opening it; Shift extends the set from the row last picked. The three keys are
+            the three gestures a list of rows has, and they are kept apart because opening a row
+            costs a read of that process and picking a row costs nothing.
+          -->
           <tr
             v-for="row in rows"
             :key="row.sample.pid"
-            :class="rowClass('page', { clickable: true, selected: selected === row.sample.pid })"
+            :class="
+              rowClass('page', {
+                clickable: true,
+                selected: selected === row.sample.pid || isPicked(row.sample.pid),
+              })
+            "
             tabindex="0"
-            :aria-selected="selected === row.sample.pid"
-            @click="open(row.sample.pid, row.sample.name)"
+            :aria-selected="isPicked(row.sample.pid)"
+            :data-process-pid="row.sample.pid"
+            :data-process-picked="isPicked(row.sample.pid) ? 'true' : undefined"
+            @click="pickAndOpen(row.sample.pid, row.sample.name, $event)"
             @contextmenu="openRowMenu($event, row.sample)"
             @keydown.enter.prevent="open(row.sample.pid, row.sample.name)"
             @keydown.space.prevent="open(row.sample.pid, row.sample.name)"
@@ -342,6 +568,36 @@ watch(rows, (current) => {
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <!--
+      What the picks are, and the one verb a set of them has. Below the table rather than in a
+      toolbar because the set is a moment — picked to be ended, then gone — and a bar that took a
+      row of the page for the whole visit would be furniture for the one visit in twenty.
+    -->
+    <div
+      v-if="picked.length > 0"
+      class="flex shrink-0 flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2 py-1 text-[11px]"
+      data-process-selection
+    >
+      <span class="nums text-muted-foreground">{{ t("inspect.process.picked", { count: picked.length }) }}</span>
+      <span class="flex-1" />
+      <button
+        type="button"
+        class="rounded-md px-1.5 py-0.5 transition-colors hover:bg-accent"
+        data-process-clear-picks
+        @click="clearPick()"
+      >
+        {{ t("inspect.process.clearPicks") }}
+      </button>
+      <button
+        type="button"
+        class="rounded-md px-1.5 py-0.5 text-destructive transition-colors hover:bg-destructive/10"
+        data-process-kill-picked
+        @click="askKillPicked()"
+      >
+        {{ t("inspect.process.killPicked", { count: picked.length }) }}
+      </button>
     </div>
 
     <!--
@@ -395,7 +651,7 @@ watch(rows, (current) => {
 
         <p v-else-if="opening || !detail" class="text-xs text-muted-foreground">{{ t("common.status.loading") }}</p>
 
-        <div v-else class="flex flex-col gap-4 lg:flex-row" @contextmenu="openDetailMenu">
+        <div v-else class="flex flex-col gap-4 @[56rem]/processes:flex-row" @contextmenu="openDetailMenu">
           <dl class="grid min-w-0 flex-1 grid-cols-[7rem_1fr] gap-x-4 gap-y-1 text-xs">
             <dt class="text-muted-foreground">PID</dt>
             <dd class="font-mono">{{ detail.pid }}</dd>
@@ -450,4 +706,23 @@ watch(rows, (current) => {
       </div>
     </section>
   </div>
+
+  <!--
+    One question per process, never one for a set. The message changes when there is a batch behind
+    this one, because the count is what tells the person how much further the run goes — and the
+    dialog's no ends the run rather than skipping to the next row.
+  -->
+  <ConfirmDialog
+    :open="askingKill !== null"
+    :title="t('inspect.process.killTitle', { name: askingKill?.name ?? '' })"
+    :message="
+      killQueue.length > 0
+        ? t('inspect.process.killMessageBatch', { remaining: killQueue.length, total: killTotal })
+        : t('inspect.process.killMessage')
+    "
+    :confirm-label="t('inspect.process.killConfirm')"
+    danger
+    @confirm="confirmKill()"
+    @update:open="(open: boolean) => (open ? undefined : cancelKill())"
+  />
 </template>

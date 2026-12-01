@@ -70,6 +70,30 @@ The workspace lists this computer's Workstation machines, shows their state and 
 - **Sync** — sessions and commands to a WebDAV server, or to a snippet on GitHub, Gitee or GitLab.
 - **RDP** — Windows desktops through the system Remote Desktop client.
 
+### Linux desktop workbench
+
+A session saved as **Linux desktop** opens on a desktop instead of a terminal. It is still an
+ordinary SSH session underneath — same keys, same vault, nothing installed on the far side — and
+what the desktop draws is built from the commands that connection already answers.
+
+- **A desktop shell** — wallpaper, an icon grid, a launcher, a taskbar that mirrors the session's
+  open windows, widgets, and per-session memory for icon positions, wallpaper and window geometry.
+  Icons open on a double-click or Enter and answer a right-click; system icons (home, trash) stay
+  and cannot be hidden, shortcuts you add can be.
+- **Windows over the connection** — terminal, file browser, host monitor, system info, system panel,
+  Docker manager, transfers, trash, port forwards, services, log tail and batch execution all open
+  as windows inside the desktop, on the connection it was opened with.
+- **Docker manager** — containers, images, logs, an exec terminal, volumes, networks, Compose
+  services and a cleanup centre, event-fed rather than polled: rows update as the engine reports,
+  a pull or a remove shows its own progress word, and every window that changes something says so
+  through the same risk rules and audit line as the rest of the application.
+- **Power actions** — the taskbar carries restart and shut down, each behind its own confirmation
+  that says what goes down with the machine and under the policy matrix, never issued silently.
+- **Hand a desktop to a browser** — the tab's own action moves the open desktop into your system
+  browser. The address is loopback only, the token is minted per application run and travels in the
+  URL fragment, and the application tab collapses into a card that can copy the link again or take
+  the desktop back. Closing the browser tab ends the handover, not the connection.
+
 ### Assistant and MCP
 
 - **Assistant** — Anthropic, OpenAI-compatible endpoints and local models.
@@ -98,6 +122,7 @@ The workspace lists this computer's Workstation machines, shows their state and 
 | Containers | WSLC | Windows containers, Windows only |
 | Cluster | Kubernetes | Contexts, resources, logs, exec, files, metrics, YAML |
 | Virtual machine | VMware Workstation | Windows and Linux; inventory, power, snapshots, guest files and commands, console |
+| Desktop | Linux desktop | SSH session whose front page is a desktop workbench |
 | Remote desktop | RDP | Windows only, through the system client |
 
 ## Screenshots

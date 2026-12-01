@@ -29,7 +29,7 @@ use sevenshell_ssh::{ExecOutcome, ShellListing, SshSession, TransferOptions};
 use sevenshell_sync::{DavEntry, WebDavFiles, normalize_dav_path};
 use sevenshell_types::{
     ContainerRuntime, EntryKind, K8sExecRequest, Protocol, Session, SftpEntry, SftpListing, SftpOutcome, SftpPasteItem,
-    SftpPasteOutcome, TransferDirection, TransferInfo, TransferState,
+    SftpPasteOutcome, TextFile, TransferDirection, TransferInfo, TransferState,
 };
 use sevenshell_vault::ServicePassword;
 use tokio::sync::mpsc;
@@ -69,7 +69,7 @@ enum FileBackend {
 }
 
 impl FileSession {
-    fn sftp(&self) -> Result<&Arc<SftpSession>, ShellError> {
+    pub(crate) fn sftp(&self) -> Result<&Arc<SftpSession>, ShellError> {
         match &self.backend {
             FileBackend::Sftp { sftp, .. } => Ok(sftp),
             FileBackend::WebDav(_) | FileBackend::Ftp(_) | FileBackend::Scp { .. } | FileBackend::Container(_) => {
@@ -90,7 +90,7 @@ impl FileSession {
         }
     }
 
-    fn session_id(&self) -> String {
+    pub(crate) fn session_id(&self) -> String {
         self.session_id.clone()
     }
 
@@ -240,32 +240,71 @@ impl FileSession {
         }
     }
 
-    async fn read_text(&self, path: &str) -> Result<String, ShellError> {
+    async fn read_text(&self, path: &str) -> Result<TextFile, ShellError> {
         match &self.backend {
             FileBackend::Sftp { sftp, .. } => sftp.read_text(path).await,
             FileBackend::WebDav(dav) => {
-                String::from_utf8(dav.read(path).await?).map_err(|_| ShellError::file_not_text(Subsystem::Net, path))
+                let bytes = dav.read(path).await?;
+                let modified_at = dav.stat(path).await?.and_then(|entry| entry.modified_at);
+                text_file(bytes, modified_at, Subsystem::Net, path)
             }
             FileBackend::Ftp(ftp) => {
+                let mut session = ftp.lock().await;
+                let modified_at = match session.stat(path).await? {
+                    Some(entry) => entry
+                        .modified
+                        .filter(|seconds| *seconds > 0)
+                        .map(|seconds| seconds as u64),
+                    None => None,
+                };
                 let mut writer = VecWriter::default();
-                ftp.lock().await.download(path, &mut writer).await?;
-                String::from_utf8(writer.bytes).map_err(|_| ShellError::file_not_text(Subsystem::Net, path))
+                session.download(path, &mut writer).await?;
+                drop(session);
+                text_file(writer.bytes, modified_at, Subsystem::Net, path)
             }
             FileBackend::Scp { connection } => scp_read_text(connection, path).await,
             FileBackend::Container(container) => container.read_text(path).await,
         }
     }
 
-    async fn write_text(&self, path: &str, text: &str) -> Result<(), ShellError> {
+    async fn write_text(&self, path: &str, text: &str, expected: Option<u64>) -> Result<(), ShellError> {
         match &self.backend {
-            FileBackend::Sftp { sftp, .. } => sftp.write_text(path, text).await,
-            FileBackend::WebDav(dav) => dav.write(path, text.as_bytes().to_vec()).await,
-            FileBackend::Ftp(ftp) => {
-                let mut input = text.as_bytes();
-                ftp.lock().await.upload(path, &mut input).await.map(|_| ())
+            FileBackend::Sftp { sftp, .. } => sftp.write_text(path, text, expected).await,
+            FileBackend::WebDav(dav) => {
+                // `stat` before the `PUT`, because WebDAV has no conditional write this build can
+                // rely on: `If-Unmodified-Since` takes an HTTP date and a server that ignores it
+                // would answer "written" over somebody else's change, which is the failure this
+                // check exists to prevent.
+                if let Some(expected) = expected {
+                    let current = dav.stat(path).await?.and_then(|entry| entry.modified_at);
+                    if let Some(current) = current
+                        && current != expected
+                    {
+                        return Err(ShellError::file_modified_since_read(Subsystem::Net, path));
+                    }
+                }
+                dav.write(path, text.as_bytes().to_vec()).await
             }
-            FileBackend::Scp { connection } => scp_write_text(connection, path, text).await,
-            FileBackend::Container(container) => container.write_text(path, text).await,
+            FileBackend::Ftp(ftp) => {
+                let mut session = ftp.lock().await;
+                if let Some(expected) = expected {
+                    let current = session
+                        .stat(path)
+                        .await?
+                        .and_then(|entry| entry.modified)
+                        .filter(|seconds| *seconds > 0)
+                        .map(|seconds| seconds as u64);
+                    if let Some(current) = current
+                        && current != expected
+                    {
+                        return Err(ShellError::file_modified_since_read(Subsystem::Net, path));
+                    }
+                }
+                let mut input = text.as_bytes();
+                session.upload(path, &mut input).await.map(|_| ())
+            }
+            FileBackend::Scp { connection } => scp_write_text(connection, path, text, expected).await,
+            FileBackend::Container(container) => container.write_text(path, text, expected).await,
         }
     }
 
@@ -925,12 +964,23 @@ impl Core {
         self.file_session(handle).await?.remove(path, kind).await
     }
 
-    pub async fn read_text_file(&self, handle: &str, path: &str) -> Result<String, ShellError> {
+    /// A text file and the version it was, for the editor.
+    pub async fn read_text_file(&self, handle: &str, path: &str) -> Result<TextFile, ShellError> {
         self.file_session(handle).await?.read_text(path).await
     }
 
-    pub async fn write_text_file(&self, handle: &str, path: &str, text: &str) -> Result<(), ShellError> {
-        self.file_session(handle).await?.write_text(path, text).await
+    /// Writes text back, refusing when the file changed since `expected` was read.
+    ///
+    /// `expected` being `None` is the ordinary save a caller with no stamp makes — a first write,
+    /// or a transport whose read carried none — and it is checked against nothing on purpose.
+    pub async fn write_text_file(
+        &self,
+        handle: &str,
+        path: &str,
+        text: &str,
+        expected: Option<u64>,
+    ) -> Result<(), ShellError> {
+        self.file_session(handle).await?.write_text(path, text, expected).await
     }
 
     /// Starts copying a remote file to a local path, and returns the transfer's id.
@@ -1859,13 +1909,50 @@ impl Core {
         Ok(())
     }
 
-    async fn file_session(&self, handle: &str) -> Result<Arc<FileSession>, ShellError> {
+    pub(crate) async fn file_session(&self, handle: &str) -> Result<Arc<FileSession>, ShellError> {
         self.files
             .lock()
             .await
             .get(handle)
             .cloned()
             .ok_or_else(|| ShellError::app_internal(format!("the file browser {handle} is no longer open")))
+    }
+
+    /// An SFTP channel for a handle that may be a browser's or a terminal's.
+    ///
+    /// The surfaces that ask for this are the ones a *session* owns rather than a browser — the
+    /// trash a desktop opens, most of all — and they are handed whichever handle the caller has:
+    /// a file browser's when one is open, a terminal's otherwise. A browser's channel is used
+    /// directly (it is already open and counted in the budget); a terminal's handle means the
+    /// session is open, so a carrier is taken the way a browser's open would take one — shared
+    /// with the terminal when it has room, a connection of its own when it does not.
+    pub(crate) async fn sftp_for_handle(&self, handle: &str) -> Result<Arc<SftpSession>, ShellError> {
+        if let Ok(browser) = self.file_session(handle).await {
+            return Ok(Arc::clone(browser.sftp()?));
+        }
+
+        let session_id = self
+            .registry
+            .open_sessions()
+            .await
+            .into_iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| entry.session_id)
+            .ok_or_else(|| ShellError::session_not_found(handle))?;
+        let session = self.session(&session_id)?;
+
+        let connection = match self.open_file_carrier(&session, Some(handle)).await? {
+            ConnectionOutcome::Ready(carrier) => carrier.connection,
+            // A decision cannot arise from a session that is already authenticated; if the carrier
+            // was refused for any other reason, that reason is the answer.
+            ConnectionOutcome::Decision(_) => {
+                return Err(ShellError::app_internal(
+                    "the session's file channel could not be opened",
+                ));
+            }
+        };
+        let stream = connection.open_subsystem_stream("sftp").await?;
+        Ok(Arc::new(SftpSession::new(stream).await?))
     }
 
     /// The next transfer's id, taken now rather than when the task starts.
@@ -2308,7 +2395,48 @@ fn finished(output: RunOutput) -> Result<String, ShellError> {
     }
 }
 
-async fn scp_read_text(connection: &SshSession, path: &str) -> Result<String, ShellError> {
+/// Bytes a backend handed back, as the editor's text answer.
+///
+/// The transports that read a body without a header to go with it — WebDAV's `GET`, FTP's data
+/// connection — meet the rest of the editor's contract here, in one place, so the "valid UTF-8 or a
+/// refusal" rule and the size that goes with it are stated once.
+fn text_file(
+    bytes: Vec<u8>,
+    modified_at: Option<u64>,
+    subsystem: Subsystem,
+    path: &str,
+) -> Result<TextFile, ShellError> {
+    let size = bytes.len() as u64;
+    let content = String::from_utf8(bytes).map_err(|_| ShellError::file_not_text(subsystem, path))?;
+    Ok(TextFile {
+        content,
+        modified_at,
+        size,
+    })
+}
+
+/// The command that says how big a shell-backed file is and when it last changed.
+///
+/// `stat -c` is GNU's; `stat -f` is BSD's and macOS's. Both are asked in one command whose exit code
+/// is ignored by the caller: a shell with neither is a shell whose reads carry no stamp, which is
+/// the behaviour this had before there was one.
+fn scp_stamp_command(path: &str) -> String {
+    let quoted = archive::shell_quote(path);
+    format!("stat -c '%Y %s' -- {quoted} 2>/dev/null || stat -f '%m %z' -- {quoted} 2>/dev/null || true")
+}
+
+/// The stamp a [`scp_stamp_command`] printed, as seconds and bytes.
+///
+/// Anything this cannot read is `None` rather than an error: a stamp is an extra, and a shell that
+/// will not produce one must not make reading a file fail.
+fn parse_scp_stamp(stdout: &str) -> Option<(u64, u64)> {
+    let mut fields = stdout.split_whitespace();
+    let seconds: u64 = fields.next()?.parse().ok()?;
+    let size: u64 = fields.next()?.parse().ok()?;
+    (seconds > 0).then_some((seconds, size))
+}
+
+async fn scp_read_text(connection: &SshSession, path: &str) -> Result<TextFile, ShellError> {
     let command = format!("cat -- {}", archive::shell_quote(path));
     let captured = connection
         .exec_capture(&command, SHELL_TIMEOUT, SHELL_TEXT_LIMIT)
@@ -2326,10 +2454,40 @@ async fn scp_read_text(connection: &SshSession, path: &str) -> Result<String, Sh
             format!("exit {:?}: {}", captured.exit_code, captured.stderr.trim()),
         ));
     }
-    Ok(captured.stdout)
+    // Asked after the read, so a file that changed between the two answers with the version that
+    // was *not* read rather than with one that was: the stamp is only ever used to refuse a later
+    // save, and a stale stamp is a conflict nobody has to lose work over.
+    let modified_at = match connection
+        .exec_capture(&scp_stamp_command(path), SHELL_TIMEOUT, 1024)
+        .await
+    {
+        Ok(stamp) if stamp.exit_code == Some(0) => parse_scp_stamp(&stamp.stdout).map(|(seconds, _)| seconds),
+        _ => None,
+    };
+    let size = captured.stdout.len() as u64;
+    Ok(TextFile {
+        content: captured.stdout,
+        modified_at,
+        size,
+    })
 }
 
-async fn scp_write_text(connection: &SshSession, path: &str, text: &str) -> Result<(), ShellError> {
+async fn scp_write_text(
+    connection: &SshSession,
+    path: &str,
+    text: &str,
+    expected: Option<u64>,
+) -> Result<(), ShellError> {
+    if let Some(expected) = expected
+        && let Ok(stamp) = connection
+            .exec_capture(&scp_stamp_command(path), SHELL_TIMEOUT, 1024)
+            .await
+        && stamp.exit_code == Some(0)
+        && let Some((current, _)) = parse_scp_stamp(&stamp.stdout)
+        && current != expected
+    {
+        return Err(ShellError::file_modified_since_read(Subsystem::Ssh, path));
+    }
     let temporary = std::env::temp_dir().join(format!("7shell-write-{}.tmp", uuid::Uuid::new_v4()));
     tokio::fs::write(&temporary, text.as_bytes())
         .await

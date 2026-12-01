@@ -19,6 +19,7 @@ mod tray;
 mod update_portable;
 mod uploads;
 mod vault_keychain;
+mod webhost;
 mod window_chrome;
 
 use std::sync::Arc;
@@ -77,7 +78,17 @@ pub fn run() {
             }
 
             let (shell_state, events) = state::ShellState::new(app.handle());
-            commands::terminal::pump_events(app.handle().clone(), shell_state.core_arc(), events);
+            // The browser host's tap rides along: the pump is the only consumer of the core's
+            // events, and the tap is how the embedded host's pump sees them while it serves. The
+            // host rides along as well, because while it is serving a tab the terminal's ZMODEM
+            // detector is the host's one and this pump stands down rather than feeding a second.
+            commands::terminal::pump_events(
+                app.handle().clone(),
+                shell_state.core_arc(),
+                shell_state.webhost_arc(),
+                shell_state.webhost().core_event_tap(),
+                events,
+            );
             app.manage(shell_state);
 
             // After the state is managed rather than before: what the settings say about closing is
@@ -138,6 +149,7 @@ pub fn run() {
                 let mcp = shell_state.mcp_arc();
                 let mcp_client = shell_state.mcp_client_arc();
                 let ai = shell_state.ai_arc();
+                let webhost = shell_state.webhost_arc();
                 tauri::async_runtime::spawn(async move {
                     // First, because it is the one thing that might still be producing: a run whose
                     // window is gone is cancelled here rather than left to finish against a
@@ -147,6 +159,9 @@ pub fn run() {
                     // bridge that found it after the window was gone would report a desktop that is
                     // not answering. Removed before the last connection is closed.
                     mcp.stop().await;
+                    // The embedded browser host is a socket somebody's browser may still be holding;
+                    // an application that is gone does not serve a page that outlived it.
+                    webhost.stop().await;
                     // The external servers were opened with this window's vault; nothing is left to
                     // read their answers, so the sessions go too.
                     mcp_client.shutdown();
@@ -250,7 +265,21 @@ pub fn run() {
             commands::terminal::terminal_serial_ports,
             commands::terminal::tunnels_open,
             commands::terminal::tunnel_close,
+            commands::terminal::tunnel_runtime_open,
+            commands::terminal::tunnel_runtime_stop,
             commands::desktop::desktop_open,
+            commands::desktop::desktop_browser_open,
+            commands::desktop::desktop_browser_url,
+            commands::workbench::workbench_power,
+            commands::process::process_kill,
+            commands::trash::trash_list,
+            commands::trash::trash_restore,
+            commands::trash::trash_remove,
+            commands::trash::trash_empty,
+            commands::trash::trash_move,
+            commands::system::system_overview,
+            commands::system::system_service_action,
+            commands::system::system_journal,
             commands::monitor::monitor_sample,
             commands::monitor::monitor_processes,
             commands::monitor::monitor_process_detail,
@@ -290,6 +319,7 @@ pub fn run() {
             commands::files::clipboard_files,
             commands::clipboard::clipboard_text,
             commands::container::container_connect,
+            commands::container::desktop_engine_open,
             commands::container::container_disconnect,
             commands::container::container_list,
             commands::container::container_inspect,
@@ -301,19 +331,43 @@ pub fn run() {
             commands::container::container_set_namespace,
             commands::container::container_runtime_info,
             commands::container::container_logs_start,
+            commands::container::container_events_start,
+            commands::container::container_channels,
             commands::container::container_stream_stop,
+            commands::tail::file_tail_open,
+            commands::tail::file_tail_close,
             commands::container::container_exec_open,
             commands::container::container_images,
             commands::container::container_image_inspect,
             commands::container::container_image_history,
+            commands::container::container_image_tags,
             commands::container::container_image_pull,
             commands::container::container_image_push,
             commands::container::container_image_remove,
             commands::container::container_image_prune,
             commands::container::container_image_tag,
+            commands::container::system_df,
+            commands::container::container_prune,
+            commands::container::volume_list,
+            commands::container::volume_remove,
+            commands::container::volume_prune,
+            commands::container::build_cache_prune,
             commands::container::container_image_load,
             commands::container::container_image_commit,
             commands::container::container_registry_login,
+            commands::container::docker_info,
+            commands::container::image_remote_digest,
+            commands::network::network_list,
+            commands::network::network_detail,
+            commands::network::network_create,
+            commands::network::network_remove,
+            commands::compose::compose_ls,
+            commands::compose::compose_ps,
+            commands::compose::compose_up,
+            commands::compose::compose_down,
+            commands::compose::compose_restart,
+            commands::compose::compose_logs_start,
+            commands::compose::compose_write_yaml,
             commands::k8s::k8s_contexts,
             commands::host_locations::host_location_choose,
             commands::host_locations::host_locations_list,

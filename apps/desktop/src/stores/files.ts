@@ -26,10 +26,11 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import { backend } from "@/lib/backend/api";
-import { type ShellError, asShellError, normalizeShellError } from "@/lib/backend/errors";
+import { type ShellError, asShellError, normalizeShellError, trashMoveFailed } from "@/lib/backend/errors";
 import { parentPath } from "@/lib/files/format";
 import { isDesktopRuntime } from "@/lib/runtime";
 import { resolveDirectory } from "@/lib/terminal/follow";
+import { usePreferencesStore } from "@/stores/preferences";
 import type {
   DownloadFolderView,
   SftpEntry,
@@ -97,6 +98,21 @@ export interface FileBrowser {
   entries: readonly SftpEntry[];
   /** True while a listing is being read. The entries from the last read stay on screen. */
   loading: boolean;
+  /**
+   * Whether this browser's backend has a trash a delete can move into.
+   *
+   * Set where the browser is opened, because that is the only place the answer is known: the trash
+   * is a set of renames over SFTP, so it exists exactly for the backend that opened over that
+   * protocol. A container's or a pod's files are reached through a shell and have no trash, and the
+   * SCP fallback and the WebDAV and FTP backends have no SFTP channel to rename over — every one of
+   * them deletes directly.
+   *
+   * The signal is the open answer's `packed`, which Rust documents as "SFTP does; the others do
+   * not": at the `open` door that field is true for an SFTP channel and false for the SCP fallback,
+   * WebDAV and FTP. The container and pod doors answer `packed` true as well but are not what this
+   * flag asks about, so they set it themselves rather than inheriting it.
+   */
+  readonly trash: boolean;
   /** The envelope of the last read or change that failed. The panel shows it over the list. */
   failure: ShellError | null;
 }
@@ -193,7 +209,7 @@ export const useFilesStore = defineStore("files", () => {
   async function open(sessionId: string, terminalHandle?: string): Promise<SftpOutcome> {
     const outcome = await backend.files.open(sessionId, terminalHandle);
     if (outcome.kind === "opened") {
-      remember(sessionId, outcome);
+      remember(sessionId, outcome, outcome.packed);
     }
     return outcome;
   }
@@ -208,6 +224,9 @@ export const useFilesStore = defineStore("files", () => {
    *
    * Nothing here can raise a host key question: the engine connection answered that when it was
    * opened, and this rides on it.
+   *
+   * A container has no trash: its files are reached through a shell, not an SFTP channel, which is
+   * what the false here says. Choosing "move to trash" in the settings does not change that.
    */
   async function openContainer(
     sessionId: string,
@@ -217,7 +236,7 @@ export const useFilesStore = defineStore("files", () => {
   ): Promise<SftpOutcome> {
     const outcome = await backend.files.openContainer(connectionId, containerId, path);
     if (outcome.kind === "opened") {
-      remember(sessionId, outcome);
+      remember(sessionId, outcome, false);
     }
     return outcome;
   }
@@ -230,6 +249,8 @@ export const useFilesStore = defineStore("files", () => {
    * handle: listing, writing and the rest take it exactly as they take a container's or an SFTP
    * browser's. `sessionId` is the tab's pseudo-session, which is what the clipboard and the
    * transfers are scoped to.
+   *
+   * A pod's container is the container backend over another transport, so it has no trash either.
    */
   async function openPod(
     sessionId: string,
@@ -241,13 +262,20 @@ export const useFilesStore = defineStore("files", () => {
   ): Promise<SftpOutcome> {
     const outcome = await backend.files.openPod(connectionId, namespace, pod, container, path);
     if (outcome.kind === "opened") {
-      remember(sessionId, outcome);
+      remember(sessionId, outcome, false);
     }
     return outcome;
   }
 
-  /** Keeps the browser an open answer describes, with the first listing as its own starting place. */
-  function remember(sessionId: string, opened: Extract<SftpOutcome, { kind: "opened" }>): void {
+  /**
+   * Keeps the browser an open answer describes, with the first listing as its own starting place.
+   *
+   * `trash` is the door's answer rather than the open answer's: see {@link FileBrowser.trash}. The
+   * session door is the only one whose backend can be an SFTP channel, so it is the only caller that
+   * passes `true`, and it passes it only when Rust said this backend packs — which is the field that
+   * separates an SFTP channel from the SCP fallback, WebDAV and FTP.
+   */
+  function remember(sessionId: string, opened: Extract<SftpOutcome, { kind: "opened" }>, trash: boolean): void {
     browsers.value[opened.handle] = {
       handle: opened.handle,
       sessionId,
@@ -256,6 +284,7 @@ export const useFilesStore = defineStore("files", () => {
       shellPath: opened.listing.path,
       entries: [...opened.listing.entries],
       loading: false,
+      trash,
       failure: null,
     };
   }
@@ -467,7 +496,15 @@ export const useFilesStore = defineStore("files", () => {
   }
 
   /**
-   * Deletes every entry in the list, one ask per entry and one read of the directory at the end.
+   * Deletes every entry in the list, by whichever way the two switches say it travels.
+   *
+   * **This is the one place a delete decides between the trash and the direct delete.** The menu's
+   * wording, the question's tone and the icon are all cosmetic views of the same decision made here;
+   * a second judge anywhere else would be a second answer to it.
+   *
+   * The trash needs a rename over SFTP, so it exists exactly for a browser that opened over that
+   * protocol — every other backend (WebDAV, FTP, the SCP fallback, a container, a pod) deletes
+   * directly whatever the setting says, and {@link FileBrowser.trash} is what says which one this is.
    *
    * One `run` rather than one per entry, and that is not tidiness: `run` is what re-reads the
    * directory, bumps the tree's revision and holds the failure for the panel to show — so a loop of
@@ -476,13 +513,51 @@ export const useFilesStore = defineStore("files", () => {
    *
    * A refusal stops the rest. What was already deleted stays deleted, which is the honest outcome of
    * a batch that failed part-way, and the re-read shows exactly what is left.
+   *
+   * A failed move is never retried as a direct delete. The trash answers per path instead of
+   * rejecting, so a batch can half-succeed; what did not move is raised as one failure naming every
+   * path that stayed behind, and the previous code's silent downgrade to a permanent delete is
+   * precisely the lie this branch exists to remove.
    */
   function removeMany(handle: string, entries: readonly SftpEntry[]): Promise<boolean> {
-    return run(handle, "files_delete", async () => {
-      for (const entry of entries) {
-        await backend.files.remove(handle, entry.path, entry.kind);
+    const movingToTrash = usesTrash(handle);
+    const operation = movingToTrash ? "trash_move" : "files_delete";
+
+    return run(handle, operation, async () => {
+      if (!movingToTrash) {
+        for (const entry of entries) {
+          await backend.files.remove(handle, entry.path, entry.kind);
+        }
+        return;
+      }
+
+      const outcomes = await backend.files.trashMove(
+        handle,
+        entries.map((entry) => ({ path: entry.path, isDir: entry.kind === "directory" })),
+      );
+      const failed = outcomes.filter((outcome) => !outcome.ok);
+      if (failed.length > 0) {
+        // Every path is answered, so one failure does not mean the rest did not go. What the panel
+        // is told is the whole of what stayed: the paths, and what the backend said about each.
+        const detail = failed.map((outcome) => `${outcome.path}: ${outcome.error ?? ""}`).join("; ");
+        throw trashMoveFailed(
+          failed.map((outcome) => outcome.path),
+          detail,
+        );
       }
     });
+  }
+
+  /**
+   * Whether a delete in this browser lands in the trash.
+   *
+   * Both halves have to agree: the browser has to be one the trash exists for, and the setting has
+   * to name it. A backend with no trash deletes directly even while the setting says "trash" — the
+   * setting says where a delete goes when there is a choice, and the alternative there is not a
+   * worse delete but no delete at all.
+   */
+  function usesTrash(handle: string): boolean {
+    return (browsers.value[handle]?.trash ?? false) && usePreferencesStore().filesDeleteMode === "trash";
   }
 
   /**
@@ -1020,6 +1095,7 @@ export const useFilesStore = defineStore("files", () => {
     clearClipboard,
     paste,
     removeMany,
+    usesTrash,
     download,
     upload,
     close,

@@ -12,13 +12,17 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use sevenshell_error::ShellError;
+use sevenshell_error::{ErrorCode, ShellError};
+use sevenshell_ssh::ChannelHolder;
 use sevenshell_types::{
-    ContainerCommitRequest, ContainerCreateRequest, ContainerDetail, ContainerImage, ContainerImageTransfer,
-    ContainerRegistryLogin, ContainerRuntime, ContainerRuntimeInfo, ContainerStats, ContainerSummary, ImageLayer,
+    ComposeProject, ComposeServiceRow, ContainerActionOutcome, ContainerCommitRequest, ContainerCreateRequest,
+    ContainerDetail, ContainerDiskUsage, ContainerImage, ContainerImageRemoteDigest, ContainerImageTransfer,
+    ContainerPruneReport, ContainerRegistryLogin, ContainerRegistrySettings, ContainerRuntime, ContainerRuntimeInfo,
+    ContainerStats, ContainerSummary, ImageLayer, NetworkCreateRequest, NetworkDetail, NetworkSummary, VolumeSummary,
 };
 
 use crate::commands::{self, ImageTransfer};
@@ -42,7 +46,7 @@ trait CommandRunner: Send + Sync {
     async fn run(&self, argv: &[String]) -> Result<String, ShellError>;
     async fn run_stdin(&self, argv: &[String], input: Vec<u8>) -> Result<String, ShellError>;
     async fn stream_stdin(&self, argv: &[String], input: InputStream) -> Result<String, ShellError>;
-    async fn stream(&self, argv: &[String]) -> Result<LineStream, ShellError>;
+    async fn stream(&self, holder: ChannelHolder, argv: &[String]) -> Result<LineStream, ShellError>;
     async fn open_pty(&self, argv: &[String], columns: u32, rows: u32) -> Result<PtySession, ShellError>;
 }
 
@@ -60,8 +64,8 @@ impl CommandRunner for Runner {
         Runner::run_stream_stdin(self, argv, input).await
     }
 
-    async fn stream(&self, argv: &[String]) -> Result<LineStream, ShellError> {
-        Runner::stream(self, argv).await
+    async fn stream(&self, holder: ChannelHolder, argv: &[String]) -> Result<LineStream, ShellError> {
+        Runner::stream(self, holder, argv).await
     }
 
     async fn open_pty(&self, argv: &[String], columns: u32, rows: u32) -> Result<PtySession, ShellError> {
@@ -78,6 +82,9 @@ pub struct Provider {
     /// runs its own commands on the same connection, and a trait object cannot be turned back into
     /// the handle that knows where it runs; a provider built around a recorder therefore has none.
     handle: Option<Runner>,
+    /// Docker v29 renamed the ps table's health column; a provider whose engine refused `.Health`
+    /// asks for `.HealthStatus` from then on, so the session pays for the refusal once.
+    health_status_field: AtomicBool,
 }
 
 // The runner is a process handle or a session; printing it would print neither anything a log can
@@ -111,6 +118,7 @@ impl Provider {
             namespace: namespace_for(runtime, namespace)?,
             runner,
             handle: None,
+            health_status_field: AtomicBool::new(false),
         })
     }
 
@@ -120,6 +128,28 @@ impl Provider {
 
     pub fn namespace(&self) -> &str {
         &self.namespace
+    }
+
+    /// Runs one read, asking a second time when the first attempt ended without a verdict.
+    ///
+    /// The remote runner marks the shape where the SSH channel ended before the server said how
+    /// the command did — a transport ending, not the runtime's refusal. A read whose argv only asks
+    /// ([`commands::is_idempotent_read`]) may be repeated as it is: the same words on the same
+    /// connection, once. This is the transient behind a Docker window that opens to a banner and an
+    /// empty list while the same command a moment later answers fine. A verb that changes the
+    /// engine is never repeated — the first run may have taken effect, and a lost status is not this
+    /// layer's permission to run it again.
+    async fn read(&self, argv: &[String]) -> Result<String, ShellError> {
+        match self.runner.run(argv).await {
+            Ok(output) => Ok(output),
+            Err(error) => {
+                if commands::is_idempotent_read(argv) && lost_status(&error) {
+                    log::info!("[container] the read ended without a verdict; asking again once: {error}");
+                    return self.runner.run(argv).await;
+                }
+                Err(error)
+            }
+        }
     }
 
     /// The runner this provider was built from, for a caller that has to keep using the same
@@ -134,19 +164,55 @@ impl Provider {
     }
 
     pub async fn list(&self) -> Result<Vec<ContainerSummary>, ShellError> {
-        let output = self.runner.run(&commands::list(self.runtime, &self.namespace)).await?;
-        Ok(parse::containers(self.runtime, &output))
+        let argv = if self.health_status_field.load(Ordering::Relaxed) {
+            commands::list_with_health_status(self.runtime, &self.namespace)
+        } else {
+            commands::list(self.runtime, &self.namespace)
+        };
+        match self.read(&argv).await {
+            Ok(output) => Ok(parse::containers(self.runtime, &output)),
+            Err(error) => {
+                if commands::is_health_template_refusal(&error) {
+                    // Docker v29 answered the health column with a rename. One retry asks for the
+                    // renamed column and the provider remembers the engine's taste, so the refusal
+                    // costs the session a single extra round-trip and never a banner.
+                    let output = self
+                        .read(&commands::list_with_health_status(self.runtime, &self.namespace))
+                        .await?;
+                    self.health_status_field.store(true, Ordering::Relaxed);
+                    return Ok(parse::containers(self.runtime, &output));
+                }
+                Err(error)
+            }
+        }
     }
 
     pub async fn inspect(&self, id: &str) -> Result<ContainerDetail, ShellError> {
         let argv = commands::inspect(self.runtime, &self.namespace, id)?;
-        let output = self.runner.run(&argv).await?;
+        let output = self.read(&argv).await?;
         parse::detail(&output)
     }
 
-    pub async fn action(&self, id: &str, action: &str) -> Result<(), ShellError> {
+    /// Runs one action and answers what it came back as.
+    ///
+    /// A race the engine settled first — the container already stopped when the stop arrived, the
+    /// removal another tab made before ours — is [`ContainerActionOutcome::AlreadySatisfied`], a
+    /// success with a name. What the interface must never do with these is error: the person asked
+    /// for a state, and the state is what they have.
+    pub async fn action(&self, id: &str, action: &str) -> Result<ContainerActionOutcome, ShellError> {
         let argv = commands::action(self.runtime, &self.namespace, action, id)?;
-        self.runner.run(&argv).await.map(|_| ())
+        match self.runner.run(&argv).await {
+            Ok(_) => Ok(ContainerActionOutcome::Done),
+            Err(error) => {
+                if already_satisfied(action, &error) {
+                    log::info!(
+                        "[container] the {action} on {id} arrived after the engine had already settled it: {error}"
+                    );
+                    return Ok(ContainerActionOutcome::AlreadySatisfied);
+                }
+                Err(error)
+            }
+        }
     }
 
     pub async fn rename(&self, id: &str, name: &str) -> Result<(), ShellError> {
@@ -160,15 +226,12 @@ impl Provider {
     }
 
     pub async fn stats(&self) -> Result<Vec<ContainerStats>, ShellError> {
-        let output = self.runner.run(&commands::stats(self.runtime, &self.namespace)).await?;
+        let output = self.read(&commands::stats(self.runtime, &self.namespace)).await?;
         Ok(parse::stats(&output))
     }
 
     pub async fn images(&self) -> Result<Vec<ContainerImage>, ShellError> {
-        let output = self
-            .runner
-            .run(&commands::images(self.runtime, &self.namespace))
-            .await?;
+        let output = self.read(&commands::images(self.runtime, &self.namespace)).await?;
         Ok(parse::images(&output))
     }
 
@@ -176,19 +239,28 @@ impl Provider {
     /// the inspection tab shows it as printed.
     pub async fn image_inspect(&self, image: &str) -> Result<String, ShellError> {
         let argv = commands::image_inspect(self.runtime, &self.namespace, image)?;
-        self.runner.run(&argv).await
+        self.read(&argv).await
     }
 
     pub async fn image_history(&self, image: &str) -> Result<Vec<ImageLayer>, ShellError> {
         if self.runtime == ContainerRuntime::Wslc {
             // No `history` subcommand; the layer digests are all its inspect carries.
             let argv = commands::wslc_image_inspect(&self.namespace, image)?;
-            let output = self.runner.run(&argv).await?;
+            let output = self.read(&argv).await?;
             return parse::image_layers_from_inspect(&output);
         }
         let argv = commands::image_history(self.runtime, &self.namespace, image)?;
-        let output = self.runner.run(&argv).await?;
+        let output = self.read(&argv).await?;
         Ok(parse::image_history(&output))
+    }
+
+    /// Every tag one repository has on this engine, as the images list carries rows: the same
+    /// shape, asked of a narrower question. The registry half — whether a tag has moved — is
+    /// [`Self::image_remote_digest`]'s to answer, one tag at a time.
+    pub async fn image_tags(&self, repository: &str) -> Result<Vec<ContainerImage>, ShellError> {
+        let argv = commands::image_tags(self.runtime, &self.namespace, repository)?;
+        let output = self.read(&argv).await?;
+        Ok(parse::images(&output))
     }
 
     /// A pull or a push, line by line, stoppable by the caller.
@@ -198,7 +270,7 @@ impl Provider {
         request: &ContainerImageTransfer,
     ) -> Result<LineStream, ShellError> {
         let argv = commands::transfer(self.runtime, &self.namespace, direction, request)?;
-        self.runner.stream(&argv).await
+        self.runner.stream(ChannelHolder::Exec, &argv).await
     }
 
     /// The two host commands are two calls, so they get two names; the argv is the same builder.
@@ -302,7 +374,7 @@ impl Provider {
         if self.runtime != ContainerRuntime::Nerdctl {
             return Err(ShellError::app_unsupported("container namespaces on this runtime"));
         }
-        let output = self.runner.run(&commands::namespaces(self.runtime)).await?;
+        let output = self.read(&commands::namespaces(self.runtime)).await?;
         Ok(parse::namespaces(&output))
     }
 
@@ -312,7 +384,7 @@ impl Provider {
     pub async fn runtime_info(&self) -> Result<ContainerRuntimeInfo, ShellError> {
         let info = commands::info(self.runtime, &self.namespace);
         let version = commands::version(self.runtime, &self.namespace);
-        let (info, version) = tokio::join!(self.runner.run(&info), self.runner.run(&version));
+        let (info, version) = tokio::join!(self.read(&info), self.read(&version));
         let (info, version) = match (info, version) {
             (Ok(info), Ok(version)) => (Some(info), Some(version)),
             (Ok(info), Err(_)) => (Some(info), None),
@@ -322,10 +394,350 @@ impl Provider {
         Ok(parse::runtime_info(self.runtime, info.as_deref(), version.as_deref()))
     }
 
+    /// Where the engine pulls from: the mirrors its daemon was given and the proxy it was told to
+    /// use, read from the same `info` the overview draws its vital signs from. Read-only, and the
+    /// one surface that reports rather than changes them — writing a daemon's registry settings is
+    /// not this build's business.
+    pub async fn registry_settings(&self) -> Result<ContainerRegistrySettings, ShellError> {
+        let argv = commands::info(self.runtime, &self.namespace);
+        let output = self.read(&argv).await?;
+        Ok(parse::registry_settings(&output))
+    }
+
+    /// Whether this engine's command line can answer a remote-digest question at all.
+    ///
+    /// Two probes, both network-free: `buildx imagetools` (which states the digest outright) and
+    /// `manifest inspect` (which states it for a registry that served a bare manifest). Either
+    /// answering means the image page may offer the check; neither answering means the page offers
+    /// the manual pull only. A probe that fails is a capability bit turning off, never an error
+    /// that would refuse an engine the person can otherwise use.
+    pub async fn remote_digest_available(&self) -> bool {
+        let Ok(probes) = commands::remote_digest_probes(self.runtime) else {
+            return false;
+        };
+        for argv in probes {
+            if self.read(&argv).await.is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Asks the registry what digest a tag names now, beside the digests the local engine recorded
+    /// for the same image.
+    ///
+    /// Two commands can answer the remote half, tried as a chain: `buildx imagetools inspect`
+    /// states the pull digest outright, and `manifest inspect --verbose` states it only for a
+    /// registry that served a bare manifest. Neither answering is its own code — the honest
+    /// sentence is "no registry answered", not a guess about a newer image. A pull through a
+    /// transparent mirror happens via the daemon's own resolution, so the query asks the first
+    /// usable mirror directly for an image that lives on Docker's own index; an image that names
+    /// another registry is asked there, where a mirror has no say.
+    pub async fn image_remote_digest(&self, reference: &str) -> Result<ContainerImageRemoteDigest, ShellError> {
+        let reference = commands::image_reference("the image update check", reference)?.to_owned();
+
+        // The local half and the mirror list are two reads of the engine; the remote half needs
+        // the second one to know where to ask, but the first is independent of both.
+        let local_argv = commands::image_inspect(self.runtime, &self.namespace, &reference)?;
+        let info_argv = commands::info(self.runtime, &self.namespace);
+        let (local, info) = tokio::join!(self.read(&local_argv), self.read(&info_argv));
+        let local_digests = local.map(|output| parse::repo_digests(&output)).unwrap_or_default();
+        let mirrors = match info {
+            Ok(output) => parse::registry_settings(&output).mirrors,
+            Err(error) => {
+                log::warn!("[container] the info behind an update check failed: {error}");
+                Vec::new()
+            }
+        };
+
+        let (query_reference, source) = remote_query_reference(&reference, &mirrors);
+        let mut remote_digest = None;
+        if let Ok(argv) = commands::imagetools_inspect(self.runtime, &query_reference) {
+            remote_digest = self
+                .read(&argv)
+                .await
+                .ok()
+                .as_deref()
+                .and_then(parse::imagetools_digest);
+        }
+        if remote_digest.is_none()
+            && let Ok(argv) = commands::manifest_inspect(self.runtime, &query_reference)
+        {
+            remote_digest = self
+                .read(&argv)
+                .await
+                .ok()
+                .as_deref()
+                .and_then(parse::manifest_inspect_digest);
+        }
+        let Some(remote_digest) = remote_digest else {
+            return Err(ShellError::image_manifest_unavailable(&reference));
+        };
+
+        // An image loaded from an archive has no recorded pull digest to compare against, and an
+        // engine that never pulled it says the same thing: "same" would be a guess, so the answer
+        // carries the digests and lets the comparison be absent.
+        let up_to_date = (!local_digests.is_empty()).then(|| {
+            local_digests
+                .iter()
+                .any(|local| digest_part(local) == Some(remote_digest.as_str()))
+        });
+        Ok(ContainerImageRemoteDigest {
+            reference,
+            remote_digest: Some(remote_digest),
+            local_digests,
+            up_to_date,
+            source,
+        })
+    }
+
     /// Follows a container's log from now on. The caller owns the stream and stops it.
     pub async fn logs(&self, id: &str, tail: u32, timestamps: bool) -> Result<LineStream, ShellError> {
         let argv = commands::logs(self.runtime, &self.namespace, id, tail, true, timestamps)?;
-        self.runner.stream(&argv).await
+        self.runner.stream(ChannelHolder::Logs, &argv).await
+    }
+
+    /// Follows the engine's event stream from now on, one wire-shaped JSON document per line.
+    ///
+    /// The caller owns the stream and stops it; a stream that ends is a reconnection the interface
+    /// schedules, not an error it reports. Each raw line is reduced to the wire shape
+    /// ([`ContainerEvent`]) here, where the dialects live — a line that names nothing reaches
+    /// nobody, which is the parser's usual answer to a row it cannot use.
+    pub async fn events(&self) -> Result<LineStream, ShellError> {
+        let argv = commands::events(self.runtime, &self.namespace)?;
+        let stream = self.runner.stream(ChannelHolder::Events, &argv).await?;
+        Ok(stream.mapped(|line| parse::container_event(&line).and_then(|event| serde_json::to_string(&event).ok())))
+    }
+
+    /// Whether this engine's command line has an events stream to follow at all.
+    ///
+    /// One network-free probe, the way the Compose and remote-digest bits are answered: a CLI that
+    /// refuses is a capability bit turning off, never an error that would refuse an engine the
+    /// person can otherwise use — the list keeps its manual refresh and draws nothing that would
+    /// fail.
+    pub async fn events_available(&self) -> bool {
+        match commands::events_probe(self.runtime) {
+            Ok(argv) => self.read(&argv).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    // -- Networks ------------------------------------------------------------
+    //
+    // The network surface belongs to the desktop's Docker engine. Listing folds two calls: the
+    // `ls` names the networks, one inspect answers the addresses and attached containers for all
+    // of them at once.
+
+    pub async fn network_list(&self) -> Result<Vec<NetworkSummary>, ShellError> {
+        let ls_output = self.read(&commands::network_ls(self.runtime)?).await?;
+        let names = parse::network_names(&ls_output);
+        let inspect_output = if names.is_empty() {
+            String::new()
+        } else {
+            // A network that vanished between the two calls makes the whole inspect exit non-zero
+            // while still answering the ones it found. The list degrades to rows without
+            // addresses rather than failing: the removal guardrail inspects again on its own.
+            match self.read(&commands::network_inspect(self.runtime, &names)?).await {
+                Ok(output) => output,
+                Err(error) => {
+                    log::warn!("[container] the network inspect behind a list failed: {error}");
+                    String::new()
+                }
+            }
+        };
+        Ok(parse::networks(&ls_output, &inspect_output))
+    }
+
+    /// The removal guardrail's evidence: how many containers the engine says are attached.
+    pub async fn network_container_count(&self, name: &str) -> Result<u32, ShellError> {
+        let argv = commands::network_inspect(self.runtime, &[name.to_owned()])?;
+        let output = self.read(&argv).await?;
+        parse::network_container_count(&output, name)
+    }
+
+    /// One network in full: the addresses the list row carries, plus the id and the containers
+    /// attached to it — the detail drawer's read.
+    ///
+    /// One inspect, on its own: the drawer is opened for one name, so there is no `ls` to fold in.
+    /// Read-only, and the same argv the guardrail builds, because it is the same question asked for
+    /// more of the answer.
+    pub async fn network_detail(&self, name: &str) -> Result<NetworkDetail, ShellError> {
+        let argv = commands::network_inspect(self.runtime, &[name.to_owned()])?;
+        let output = self.read(&argv).await?;
+        parse::network_detail(&output, name)
+    }
+
+    pub async fn network_create(&self, request: &NetworkCreateRequest) -> Result<(), ShellError> {
+        let argv = commands::network_create(self.runtime, request)?;
+        self.runner.run(&argv).await.map(|_| ())
+    }
+
+    pub async fn network_remove(&self, name: &str) -> Result<(), ShellError> {
+        let argv = commands::network_rm(self.runtime, name)?;
+        self.runner.run(&argv).await.map(|_| ())
+    }
+
+    /// Removes a network, but only when the engine says nothing is attached to it.
+    ///
+    /// This is the removal guardrail, and it lives here rather than in the interface: the count
+    /// is the engine's own inspect answer, and a `rm` that would strand running containers never
+    /// reaches the command line at all.
+    pub async fn network_remove_guarded(&self, name: &str) -> Result<(), ShellError> {
+        let attached = self.network_container_count(name).await?;
+        if attached > 0 {
+            return Err(ShellError::container_network_in_use(name, attached));
+        }
+        self.network_remove(name).await
+    }
+
+    // -- Disk usage, volumes, prunes -------------------------------------------
+    //
+    // The cleanup page's readings and the volumes page's rows. The prunes are reported verbs: what
+    // came back names what the engine took and what it says it gave back, so the page can put a
+    // number beside the reading it just changed.
+
+    /// The engine's own disk-usage reading: how much each kind of object occupies and how much of
+    /// it the engine says it could give back. Read-only, and the reading that comes before any
+    /// prune — the page shows the numbers first, and the prunes are offered beside the numbers.
+    pub async fn system_df(&self) -> Result<Vec<ContainerDiskUsage>, ShellError> {
+        let argv = commands::system_df(self.runtime)?;
+        let output = self.read(&argv).await?;
+        Ok(parse::disk_usage(&output))
+    }
+
+    /// Removes the stopped containers, and answers what went with them.
+    pub async fn container_prune(&self) -> Result<ContainerPruneReport, ShellError> {
+        let argv = commands::container_prune(self.runtime)?;
+        let output = self.runner.run(&argv).await?;
+        Ok(parse::prune_report(&output))
+    }
+
+    /// The volumes the engine holds. Read-only; the removal's guardrail is the engine's own
+    /// refusal, which the removal answers with unchanged.
+    ///
+    /// Two reads, folded: the listing names the volumes, and one `ps -a` over every container names
+    /// who mounts what. The listing alone cannot answer "can I delete this" — the engine only says
+    /// so when the `rm` is refused — and a page that had to guess would be guessing about data.
+    /// The mount read degrades: a listing that answered is a page that draws, and a reference list
+    /// nobody could read leaves the counts at zero, which is the remove-able state the engine's own
+    /// refusal corrects if it disagrees.
+    pub async fn volume_list(&self) -> Result<Vec<VolumeSummary>, ShellError> {
+        let argv = commands::volume_list(self.runtime)?;
+        let output = self.read(&argv).await?;
+        let mounts = match commands::container_mounts(self.runtime, &self.namespace) {
+            Ok(argv) => match self.read(&argv).await {
+                Ok(output) => output,
+                Err(error) => {
+                    log::warn!("[container] the mount table behind a volume list failed: {error}");
+                    String::new()
+                }
+            },
+            Err(error) => {
+                log::warn!("[container] the mount table is not available on this runtime: {error}");
+                String::new()
+            }
+        };
+        Ok(parse::volumes(&output, &mounts))
+    }
+
+    /// Removes one named volume. A volume a container still mounts is refused by the engine
+    /// itself — the CLI's own sentence, passed on unchanged, because it names the volume and the
+    /// reason in the daemon's own words.
+    pub async fn volume_remove(&self, name: &str) -> Result<(), ShellError> {
+        let argv = commands::volume_remove(self.runtime, name)?;
+        self.runner.run(&argv).await.map(|_| ())
+    }
+
+    /// Removes the volumes nothing is mounted from — and never the named ones somebody keeps,
+    /// because the bare prune has no `--all` on its command line.
+    pub async fn volume_prune(&self) -> Result<ContainerPruneReport, ShellError> {
+        let argv = commands::volume_prune(self.runtime)?;
+        let output = self.runner.run(&argv).await?;
+        Ok(parse::prune_report(&output))
+    }
+
+    /// Drops the build cache, and answers what it gave back.
+    pub async fn build_cache_prune(&self) -> Result<ContainerPruneReport, ShellError> {
+        let argv = commands::build_cache_prune(self.runtime)?;
+        let output = self.runner.run(&argv).await?;
+        Ok(parse::prune_report(&output))
+    }
+
+    /// Whether this engine's command line can answer a volume request at all — the bit behind the
+    /// volumes page. One network-free probe, the way the events and Compose bits are answered: a
+    /// CLI that refuses is a capability bit turning off, never an error that would refuse an
+    /// engine the person can otherwise use.
+    pub async fn volumes_available(&self) -> bool {
+        match commands::volume_probe(self.runtime) {
+            Ok(argv) => self.read(&argv).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    // -- Compose -------------------------------------------------------------
+    //
+    // The Compose plugin rides the same engine; whether it is installed is one cheap probe whose
+    // failure is a capability bit, not an error.
+
+    /// Whether the Compose plugin answers on this engine.
+    pub async fn compose_available(&self) -> bool {
+        match commands::compose_version(self.runtime) {
+            Ok(argv) => self.read(&argv).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    pub async fn compose_ls(&self) -> Result<Vec<ComposeProject>, ShellError> {
+        let ls_output = self.read(&commands::compose_ls(self.runtime)?).await?;
+        let ps_output = match self.read(&commands::compose_labelled_ps(self.runtime)?).await {
+            Ok(output) => output,
+            Err(error) => {
+                log::warn!("[container] the labelled ps behind a compose list failed: {error}");
+                String::new()
+            }
+        };
+        Ok(parse::compose_projects(&ls_output, &ps_output))
+    }
+
+    pub async fn compose_ps(&self, project: &str) -> Result<Vec<ComposeServiceRow>, ShellError> {
+        let argv = commands::compose_ps(self.runtime, project)?;
+        let output = self.read(&argv).await?;
+        Ok(parse::compose_services(&output))
+    }
+
+    /// Brings one project up from the Compose file already on the engine's disk.
+    ///
+    /// Detached answers once the containers have started. Attached hands back the engine's own
+    /// progress lines as a stream the caller owns and stops — pulling, building and starting are
+    /// exactly the sentences a person wants to watch.
+    pub async fn compose_up(
+        &self,
+        project: &str,
+        yml_path: &str,
+        detach: bool,
+    ) -> Result<Option<LineStream>, ShellError> {
+        let argv = commands::compose_up(self.runtime, project, yml_path, detach)?;
+        if detach {
+            self.runner.run(&argv).await.map(|_| None)
+        } else {
+            self.runner.stream(ChannelHolder::Exec, &argv).await.map(Some)
+        }
+    }
+
+    pub async fn compose_down(&self, project: &str) -> Result<(), ShellError> {
+        let argv = commands::compose_down(self.runtime, project)?;
+        self.runner.run(&argv).await.map(|_| ())
+    }
+
+    pub async fn compose_restart(&self, project: &str) -> Result<(), ShellError> {
+        let argv = commands::compose_restart(self.runtime, project)?;
+        self.runner.run(&argv).await.map(|_| ())
+    }
+
+    /// Follows one project's logs, newest tail first, from now on. The caller owns the stream.
+    pub async fn compose_logs(&self, project: &str, tail: u32) -> Result<LineStream, ShellError> {
+        let argv = commands::compose_logs(self.runtime, project, tail)?;
+        self.runner.stream(ChannelHolder::Logs, &argv).await
     }
 
     /// The argv of an interactive `exec`, for callers that need to see it before running it.
@@ -344,6 +756,7 @@ impl Provider {
             namespace: namespace_for(self.runtime, namespace)?,
             runner: Arc::clone(&self.runner),
             handle: self.handle.clone(),
+            health_status_field: AtomicBool::new(self.health_status_field.load(Ordering::Relaxed)),
         })
     }
 }
@@ -357,6 +770,63 @@ fn namespace_for(runtime: ContainerRuntime, namespace: &str) -> Result<String, S
         return Ok("default".to_owned());
     }
     Ok(namespace.to_owned())
+}
+
+/// The reference the remote-digest question is asked at, and the name of who answers it.
+///
+/// A daemon consults its mirrors only for Docker's own index, so a short name or a `docker.io`
+/// name is asked of the first usable mirror — `busybox:1.37` becomes `mirror.example/library/busybox:1.37`,
+/// with the `library/` prefix the official repositories carry. An image that names another
+/// registry is asked there: a mirror has no say about it. With no mirror the question goes
+/// upstream unchanged, and a registry that does not answer leaves the verb to say so.
+///
+/// A mirror is usable when its URL is a scheme and a bare host: a mirror behind a path prefix
+/// cannot be spelled as an image reference, and guessing at its layout would be asking the wrong
+/// machine.
+fn remote_query_reference(reference: &str, mirrors: &[String]) -> (String, String) {
+    let (repo_path, host) = match reference.split_once('/') {
+        Some(("docker.io", rest)) => (rest, Some("docker.io")),
+        Some((first, _)) if first.contains('.') || first.contains(':') || first == "localhost" => {
+            (reference, Some(first))
+        }
+        Some(_) => (reference, None),
+        None => (reference, None),
+    };
+
+    let docker_index = matches!(host, None | Some("docker.io"));
+    if !docker_index {
+        return (reference.to_owned(), host.unwrap_or("upstream").to_owned());
+    }
+
+    let path = if reference.contains('/') {
+        repo_path.to_owned()
+    } else {
+        format!("library/{reference}")
+    };
+    for mirror in mirrors {
+        let Some(mirror_host) = mirror_host(mirror) else {
+            continue;
+        };
+        return (format!("{mirror_host}/{path}"), mirror_host.to_owned());
+    }
+    (reference.to_owned(), "upstream".to_owned())
+}
+
+/// The `host[:port]` of a mirror URL, when the URL is a scheme and a bare host and nothing more.
+fn mirror_host(mirror: &str) -> Option<&str> {
+    let authority = mirror.split_once("://")?.1;
+    let host = match authority.split_once('/') {
+        Some((host, "")) => host,
+        Some(_) => return None,
+        None => authority,
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+/// The digest part of a recorded pull (`busybox@sha256:…` names its digest after the `@`).
+fn digest_part(recorded: &str) -> Option<&str> {
+    let digest = recorded.split_once('@')?.1.trim();
+    (!digest.is_empty()).then_some(digest)
 }
 
 /// Refuses an image archive this build will not hand to a runtime.
@@ -408,6 +878,41 @@ fn read_archive(
 
 fn mebibytes(bytes: u64) -> u64 {
     bytes.div_ceil(1024 * 1024)
+}
+
+/// Whether this failure is the transport's ending rather than the runtime's verdict: the channel
+/// closed before the exit status arrived, which the remote runner marks on the envelope. Only that
+/// marked shape may trigger a repeat, and only for a read — a runtime that refused is answering,
+/// and an unmarked ending is treated as its answer too.
+fn lost_status(error: &ShellError) -> bool {
+    error.code() == ErrorCode::ContainerCommandFailed
+        && error.diagnostics().get("outcome").map(String::as_str) == Some("no-status")
+}
+
+/// Whether a failed action is the race it reads as: the engine settled the state before our
+/// command arrived, and its refusal is the CLI's way of saying so.
+///
+/// The verdicts, and what they mean:
+/// - **the container is gone** — `rm` and `stop` asked for a state ("no longer there", "not
+///   running") that being gone satisfies. `start` and `restart` asked for a running container,
+///   which being gone does not deliver, so those stay errors.
+/// - **already paused / not paused** — `pause` and `unpause` asked for exactly that state.
+///
+/// The words are matched the way the engines print them, case-insensitively and anywhere in the
+/// detail, because the sentence arrives with a daemon prefix and a container name around it.
+fn already_satisfied(action: &str, error: &ShellError) -> bool {
+    let detail = error.detail().unwrap_or_default().to_ascii_lowercase();
+    if detail.is_empty() {
+        return false;
+    }
+    let missing = detail.contains("no such container") || detail.contains("no container with name or id");
+    match action.trim().to_ascii_lowercase().as_str() {
+        "rm" | "remove" => missing,
+        "stop" => missing,
+        "pause" => detail.contains("is already paused"),
+        "unpause" => detail.contains("is not paused"),
+        _ => false,
+    }
 }
 
 /// The container manager.
@@ -508,9 +1013,11 @@ impl Default for ContainerManager {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::Mutex;
 
     use sevenshell_error::ErrorCode;
+    use sevenshell_types::ContainerDiskUsageKind;
 
     use super::*;
 
@@ -519,7 +1026,20 @@ mod tests {
         calls: Mutex<Vec<Vec<String>>>,
         inputs: Mutex<Vec<Vec<u8>>>,
         output: String,
+        /// Answers handed out one per run, when a test needs two calls to answer differently
+        /// (a `ls` and the inspect that follows it). Empty means `output` every time.
+        queue: Mutex<VecDeque<String>>,
         fail: bool,
+        /// With `fail`, the first call that fails. `0` fails every call, which is what the
+        /// plain `fail: true` tests mean.
+        fail_from_call: usize,
+        /// With `fail`, the detail the failure carries — a runtime's own refusal, which is what
+        /// an idempotency verdict reads.
+        fail_detail: String,
+        /// Failures handed out one per call, in order, until the script runs out: `no-status` is
+        /// the lost-status shape the remote runner marks, `exit-1` a refusal the runtime itself
+        /// reported. After the script, every call answers `output`.
+        script: Mutex<VecDeque<&'static str>>,
     }
 
     impl RecordingRunner {
@@ -536,16 +1056,82 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone()
         }
+
+        fn with_answers(answers: &[&str]) -> Self {
+            Self {
+                queue: Mutex::new(answers.iter().map(|answer| (*answer).to_owned()).collect()),
+                ..Self::default()
+            }
+        }
+
+        /// The first calls fail with the scripted shapes, in order; the rest answer `output`.
+        fn with_script(script: &[&'static str]) -> Self {
+            Self {
+                script: Mutex::new(script.iter().copied().collect()),
+                ..Self::default()
+            }
+        }
+
+        /// The scripted failure for this call, if one is queued.
+        fn next_scripted(&self) -> Option<&'static str> {
+            self.script
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop_front()
+        }
+
+        fn next_output(&self) -> String {
+            if let Some(answer) = self
+                .queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop_front()
+            {
+                return answer;
+            }
+            self.output.clone()
+        }
     }
 
     #[async_trait]
     impl CommandRunner for RecordingRunner {
         async fn run(&self, argv: &[String]) -> Result<String, ShellError> {
-            self.record(argv);
-            if self.fail {
-                return Err(ShellError::container_unavailable("docker", "the engine is not running"));
+            let index = {
+                let mut calls = self.calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                calls.push(argv.to_vec());
+                calls.len() - 1
+            };
+            match self.next_scripted() {
+                Some("no-status") => {
+                    return Err(ShellError::container_command_failed(
+                        "the command",
+                        "the command ended without reporting an exit status",
+                    )
+                    .with_diagnostic("outcome", "no-status"));
+                }
+                Some("exit-1") => {
+                    return Err(ShellError::container_command_failed("the command", "no such object"));
+                }
+                Some("health-rename") => {
+                    return Err(ShellError::container_command_failed(
+                        "the command",
+                        "failed to execute template: template: :1:61: executing \"\" at <.Health>: \
+                         can't evaluate field Health in type *formatter.ContainerContext",
+                    ));
+                }
+                Some(other) => panic!("a script shape the tests do not know: {other}"),
+                None => {}
             }
-            Ok(self.output.clone())
+            if self.fail && index >= self.fail_from_call {
+                if self.fail_detail.is_empty() {
+                    return Err(ShellError::container_unavailable("docker", "the engine is not running"));
+                }
+                return Err(ShellError::container_command_failed(
+                    "the command",
+                    self.fail_detail.clone(),
+                ));
+            }
+            Ok(self.next_output())
         }
 
         async fn run_stdin(&self, argv: &[String], input: Vec<u8>) -> Result<String, ShellError> {
@@ -576,7 +1162,7 @@ mod tests {
             Ok(self.output.clone())
         }
 
-        async fn stream(&self, argv: &[String]) -> Result<LineStream, ShellError> {
+        async fn stream(&self, _holder: ChannelHolder, argv: &[String]) -> Result<LineStream, ShellError> {
             self.record(argv);
             let (_sender, receiver) = tokio::sync::mpsc::channel(1);
             Ok(LineStream::new(receiver, || {}))
@@ -622,6 +1208,113 @@ mod tests {
         );
     }
 
+    /// One ps row in the eight fields the Docker template prints, as the engine receives it.
+    fn ps_row() -> String {
+        "7c1a2b3c4d5e|nginx:1.27|web|running|Up 12 minutes|0.0.0.0:8080->80/tcp|2026-08-24 09:15:00 +0800 CST|healthy\n"
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_read_that_ended_without_a_status_is_asked_once_more() {
+        // The first-open shape behind the banner: the channel ended before the exit status arrived,
+        // and the same command a moment later answers. The list loads instead of erroring.
+        let recorder = Arc::new(RecordingRunner {
+            output: ps_row(),
+            ..RecordingRunner::with_script(&["no-status"])
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let rows = provider.list().await.expect("the repeated read answers");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "web");
+
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2, "one repeat, not more: {calls:?}");
+        assert_eq!(calls[0], calls[1], "the repeat is the same command line");
+    }
+
+    #[tokio::test]
+    async fn a_read_the_runtime_refused_is_not_asked_again() {
+        // A non-zero exit is the runtime's own verdict; the detail travels and nothing repeats it.
+        let recorder = Arc::new(RecordingRunner {
+            output: ps_row(),
+            ..RecordingRunner::with_script(&["exit-1"])
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let error = provider.list().await.expect_err("a refusal is not an answer");
+        assert_eq!(error.code(), ErrorCode::ContainerCommandFailed);
+        assert!(error.detail().unwrap_or_default().contains("no such object"));
+        assert_eq!(recorder.calls().len(), 1, "{:?}", recorder.calls());
+    }
+
+    #[tokio::test]
+    async fn a_renamed_health_column_is_asked_for_once_and_remembered() {
+        // Docker v29 answered the ps table's health column with a rename: the first list fails with
+        // the template refusal, one retry asks for the renamed column, and the provider remembers —
+        // the second list goes straight to the new name, never showing the refusal again.
+        let recorder = Arc::new(RecordingRunner {
+            output: ps_row(),
+            ..RecordingRunner::with_script(&["health-rename"])
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let rows = provider.list().await.expect("the renamed template answers");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "web");
+
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2, "one retry, not more: {calls:?}");
+        assert!(
+            calls[1].iter().any(|word| word.contains(".HealthStatus")),
+            "the retry asks for the renamed column: {:?}",
+            calls[1]
+        );
+
+        provider
+            .list()
+            .await
+            .expect("the remembered taste answers without a refusal");
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(
+            calls[2].iter().any(|word| word.contains(".HealthStatus")),
+            "the remembered form is used from the second list on: {:?}",
+            calls[2]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mutation_that_ended_without_a_status_is_never_repeated() {
+        // A create whose status went missing may have created the container: running it again would
+        // make a second one. The lost status is an error, not this layer's permission.
+        let recorder = Arc::new(RecordingRunner::with_script(&["no-status"]));
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let request = ContainerCreateRequest {
+            image: "nginx:1.27".to_owned(),
+            name: "web".to_owned(),
+            ..ContainerCreateRequest::default()
+        };
+
+        let error = provider.create(&request).await.expect_err("a lost status is an error");
+        assert_eq!(error.code(), ErrorCode::ContainerCommandFailed);
+        assert_eq!(recorder.calls().len(), 1, "{:?}", recorder.calls());
+    }
+
+    #[tokio::test]
+    async fn a_capability_probe_that_lost_its_status_is_asked_again_instead_of_turning_off() {
+        // A probe that answers with a transport ending would otherwise switch a capability bit off
+        // for the whole life of the connection.
+        let recorder = Arc::new(RecordingRunner::with_script(&["no-status"]));
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        assert!(
+            provider.compose_available().await,
+            "a transient ending does not switch the bit off"
+        );
+        assert_eq!(recorder.calls().len(), 2, "{:?}", recorder.calls());
+    }
+
     #[tokio::test]
     async fn a_rejected_image_reference_never_reaches_the_runner() {
         let recorder = Arc::new(RecordingRunner::default());
@@ -636,6 +1329,7 @@ mod tests {
         assert!(provider.image_push(&request).await.is_err());
         assert!(provider.image_inspect(&request.image).await.is_err());
         assert!(provider.image_history(&request.image).await.is_err());
+        assert!(provider.image_tags(&request.image).await.is_err());
         assert!(provider.image_remove(&request.image).await.is_err());
         assert!(provider.image_tag(&request.image, "repo:tag").await.is_err());
         assert!(recorder.calls().is_empty(), "{:?}", recorder.calls());
@@ -711,8 +1405,9 @@ mod tests {
     #[tokio::test]
     async fn the_list_field_of_a_split_answer_reaches_the_wire_type() {
         let recorder = Arc::new(RecordingRunner {
-            output: "abc123|nginx:1.27|web|running|Up 1 minute|0.0.0.0:80->80/tcp|2026-08-24 09:15:00 +0800 CST\n"
-                .to_owned(),
+            output:
+                "abc123|nginx:1.27|web|running|Up 1 minute|0.0.0.0:8080->80/tcp|2026-08-24 09:15:00 +0800 CST|healthy\n"
+                    .to_owned(),
             ..RecordingRunner::default()
         });
         let rows = build_provider(ContainerRuntime::Docker, "", &recorder)
@@ -722,6 +1417,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "web");
         assert_eq!(rows[0].state, "running");
+        assert_eq!(rows[0].health, "healthy");
     }
 
     #[tokio::test]
@@ -991,6 +1687,371 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_tags_list_asks_the_images_list_for_one_repository() {
+        // The answer is what the engine prints for the filtered question — the narrowing happens
+        // on the engine's side of the positional filter, so only the asked repository's rows come
+        // back, whatever else the engine holds.
+        let listing = concat!(
+            "{\"ID\":\"sha256:a1\",\"Repository\":\"nginx\",\"Tag\":\"1.27\",\"Size\":\"192MB\",\"CreatedAt\":\"2026-08-24 09:00:00\"}\n",
+            "{\"ID\":\"sha256:a1\",\"Repository\":\"nginx\",\"Tag\":\"latest\",\"Size\":\"192MB\",\"CreatedAt\":\"2026-08-24 09:00:00\"}\n",
+        );
+        let recorder = Arc::new(RecordingRunner {
+            output: listing.to_owned(),
+            ..RecordingRunner::default()
+        });
+        let tags = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .image_tags("nginx")
+            .await
+            .unwrap();
+        assert_eq!(tags.len(), 2, "{tags:?}");
+        assert_eq!(tags[0].repository, "nginx");
+        assert_eq!(tags[0].tag, "1.27");
+        assert_eq!(tags[0].size, "192MB");
+        assert_eq!(tags[1].tag, "latest");
+        assert_eq!(
+            recorder.calls(),
+            vec![vec!["docker", "images", "--format", "{{json .}}", "nginx"]]
+        );
+    }
+
+    #[tokio::test]
+    async fn network_listing_asks_two_questions_and_folds_the_answers() {
+        let ls = "{\"Name\":\"bridge\",\"Driver\":\"bridge\",\"Scope\":\"local\"}\n".to_owned();
+        let inspect =
+            "[{\"Name\":\"bridge\",\"IPAM\":{\"Config\":[{\"Subnet\":\"172.17.0.0/16\"}]},\"Containers\":{\"a\":{}}}]"
+                .to_owned();
+        let recorder = Arc::new(RecordingRunner::with_answers(&[&ls, &inspect]));
+        let rows = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .network_list()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "bridge");
+        assert_eq!(rows[0].subnet, "172.17.0.0/16");
+        assert_eq!(rows[0].containers, 1);
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2, "one ls and one inspect for every network at once");
+        assert_eq!(calls[0], vec!["docker", "network", "ls", "--format", "{{json .}}"]);
+        assert_eq!(calls[1], vec!["docker", "network", "inspect", "bridge"]);
+    }
+
+    /// The drawer's verb: one inspect on its own, no `ls` in front of it, and the names it is
+    /// attached to come back with their addresses.
+    #[tokio::test]
+    async fn the_network_detail_asks_one_inspect_and_answers_the_containers_it_names() {
+        let inspect = concat!(
+            "[{\"Name\":\"mem-net\",\"Id\":\"8f2b1c\",\"Driver\":\"bridge\",",
+            "\"IPAM\":{\"Config\":[{\"Subnet\":\"172.30.0.0/24\",\"Gateway\":\"172.30.0.1\"}]},",
+            "\"Containers\":{\"aaa111\":{\"Name\":\"web\",\"IPv4Address\":\"172.30.0.2/24\"}}}]"
+        );
+        let recorder = Arc::new(RecordingRunner {
+            output: inspect.to_owned(),
+            ..RecordingRunner::default()
+        });
+        let detail = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .network_detail("mem-net")
+            .await
+            .unwrap();
+        assert_eq!(detail.name, "mem-net");
+        assert_eq!(detail.subnet, "172.30.0.0/24");
+        assert_eq!(detail.attached.len(), 1);
+        assert_eq!(detail.attached[0].name, "web");
+        assert_eq!(detail.attached[0].ipv4_address, "172.30.0.2");
+        assert_eq!(
+            recorder.calls(),
+            vec![vec!["docker", "network", "inspect", "mem-net"]],
+            "one inspect: the drawer is opened for one name, so there is no ls to fold"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_inspect_failure_behind_a_network_list_degrades_instead_of_failing() {
+        let recorder = Arc::new(RecordingRunner {
+            output: "{\"Name\":\"bridge\",\"Driver\":\"bridge\"}\n".to_owned(),
+            fail: true,
+            // The `ls` answers, the inspect that follows it does not.
+            fail_from_call: 1,
+            ..RecordingRunner::default()
+        });
+        let rows = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .network_list()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "bridge");
+        assert!(rows[0].subnet.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_removal_guardrail_refuses_a_network_that_still_holds_containers_and_passes_an_empty_one() {
+        // A network with two containers attached: the inspect answers, the `rm` never runs.
+        let recorder = Arc::new(RecordingRunner {
+            output: "[{\"Name\":\"mem-net\",\"Containers\":{\"a\":{\"Name\":\"web\"},\"b\":{\"Name\":\"api\"}}}]"
+                .to_owned(),
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let error = provider.network_remove_guarded("mem-net").await.unwrap_err();
+        assert_eq!(error.code(), ErrorCode::ContainerNetworkInUse);
+        assert_eq!(
+            recorder.calls(),
+            vec![vec!["docker", "network", "inspect", "mem-net"]],
+            "the refusal is the guardrail's, so there is no rm on the trail"
+        );
+
+        // The same network with nothing attached: the inspect answers, then the rm goes out.
+        let recorder = Arc::new(RecordingRunner {
+            output: "[{\"Name\":\"mem-net\",\"Containers\":{}}]".to_owned(),
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        provider.network_remove_guarded("mem-net").await.unwrap();
+        assert_eq!(
+            recorder.calls(),
+            vec![
+                vec!["docker", "network", "inspect", "mem-net"],
+                vec!["docker", "network", "rm", "mem-net"]
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_disk_reading_volumes_and_prune_reports_reach_the_wire_types() {
+        let df = "{\"Type\":\"Images\",\"Count\":\"8\",\"Size\":\"1.634GB\",\"Reclaimable\":\"1.2GB (74%)\",\"Active\":\"3\"}\n\
+                  {\"Type\":\"Local Volumes\",\"Count\":\"4\",\"Size\":\"1.571GB\",\"Reclaimable\":\"1.547GB (98%)\",\"Active\":\"1\"}\n"
+            .to_owned();
+        let recorder = Arc::new(RecordingRunner {
+            output: df,
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let rows = provider.system_df().await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].kind, ContainerDiskUsageKind::Images);
+        assert_eq!(rows[0].reclaimable, 1_200_000_000);
+        assert_eq!(
+            recorder.calls().last().unwrap(),
+            &vec!["docker", "system", "df", "--format", "{{json .}}"]
+        );
+
+        let listing = "{\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/docker/volumes/site-data/_data\",\"Name\":\"site-data\",\"Scope\":\"local\"}\n"
+            .to_owned();
+        // Two answers now: the listing, then the mount table that says who holds what.
+        let mounts =
+            "aaa111|site-data:/usr/share/nginx/html,aaa111|logs:/var/log/nginx\nbbb222|site-data:/data\n".to_owned();
+        let recorder = Arc::new(RecordingRunner::with_answers(&[&listing, &mounts]));
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let volumes = provider.volume_list().await.unwrap();
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].name, "site-data");
+        assert_eq!(
+            volumes[0].containers,
+            vec!["aaa111".to_owned(), "bbb222".to_owned()],
+            "both containers mount it, and the same container twice counts once"
+        );
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2, "one listing and one mount table");
+        assert_eq!(calls[0], vec!["docker", "volume", "ls", "--format", "{{json .}}"]);
+        assert_eq!(
+            calls[1],
+            vec!["docker", "ps", "-a", "--format", "{{.ID}}|{{.Mounts}}"],
+            "the reference read is the container list asked for its mounts"
+        );
+
+        let recorder = Arc::new(RecordingRunner {
+            output: "Deleted Volumes:\ncache-vol\n\nTotal reclaimed space: 1.5GB\n".to_owned(),
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let report = provider.volume_prune().await.unwrap();
+        assert_eq!(report.reclaimed, 1_500_000_000);
+        assert_eq!(report.deleted, vec!["cache-vol"]);
+        assert_eq!(
+            recorder.calls().last().unwrap(),
+            &vec!["docker", "volume", "prune", "-f"]
+        );
+
+        let recorder = Arc::new(RecordingRunner::default());
+        build_provider(ContainerRuntime::Docker, "", &recorder)
+            .volume_remove("site-data")
+            .await
+            .unwrap();
+        assert_eq!(recorder.calls(), vec![vec!["docker", "volume", "rm", "site-data"]]);
+        // An option-shaped name is refused while it is still a string: no rm ever runs.
+        build_provider(ContainerRuntime::Docker, "", &recorder)
+            .volume_remove("--force")
+            .await
+            .unwrap_err();
+        assert_eq!(recorder.calls(), vec![vec!["docker", "volume", "rm", "site-data"]]);
+    }
+
+    #[tokio::test]
+    async fn the_volume_probe_is_the_bit_and_a_refusal_turns_it_off() {
+        let recorder = Arc::new(RecordingRunner::default());
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        assert!(provider.volumes_available().await);
+        assert_eq!(
+            recorder.calls().last().unwrap(),
+            &vec!["docker", "volume", "ls", "--help"],
+            "the probe is network-free: a help read, not a listing"
+        );
+
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        assert!(
+            !provider.volumes_available().await,
+            "a CLI that refuses is a bit turning off"
+        );
+
+        let provider = build_provider(ContainerRuntime::Podman, "", &Arc::new(RecordingRunner::default()));
+        assert!(!provider.volumes_available().await);
+        assert!(
+            build_provider(ContainerRuntime::Podman, "", &Arc::new(RecordingRunner::default()))
+                .volume_list()
+                .await
+                .unwrap_err()
+                .code()
+                == ErrorCode::AppUnsupported
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_network_or_compose_argument_never_reaches_the_runner() {
+        let recorder = Arc::new(RecordingRunner::default());
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        for name in ["", "  ", "--help", "-x"] {
+            assert!(
+                provider.network_remove(name).await.is_err(),
+                "network rm accepted {name:?}"
+            );
+            assert!(
+                provider.network_container_count(name).await.is_err(),
+                "inspect accepted {name:?}"
+            );
+            assert!(
+                provider.compose_down(name).await.is_err(),
+                "compose down accepted {name:?}"
+            );
+            assert!(provider.compose_ps(name).await.is_err(), "compose ps accepted {name:?}");
+            assert!(
+                provider.compose_up(name, "/root/app/compose.yml", true).await.is_err(),
+                "compose up accepted {name:?}"
+            );
+        }
+        for path in ["relative.yml", "/root//x.yml", "/root/dir/", "", "-f"] {
+            assert!(
+                provider.compose_up("web", path, true).await.is_err(),
+                "compose up accepted the path {path:?}"
+            );
+        }
+        assert!(
+            recorder.calls().is_empty(),
+            "a rejected argument still reached the runner: {:?}",
+            recorder.calls()
+        );
+    }
+
+    #[tokio::test]
+    async fn compose_availability_is_the_probe_succeeding_and_nothing_else() {
+        let recorder = Arc::new(RecordingRunner::default());
+        assert!(
+            build_provider(ContainerRuntime::Docker, "", &recorder)
+                .compose_available()
+                .await,
+            "the probe ran and answered"
+        );
+        assert_eq!(recorder.calls(), vec![vec!["docker", "compose", "version"]]);
+
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            ..RecordingRunner::default()
+        });
+        assert!(
+            !build_provider(ContainerRuntime::Docker, "", &recorder)
+                .compose_available()
+                .await,
+            "a probe that failed is a capability bit that is off, not an error"
+        );
+    }
+
+    #[tokio::test]
+    async fn compose_up_detached_answers_and_attached_streams() {
+        let recorder = Arc::new(RecordingRunner::default());
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let detached = provider.compose_up("web", "/root/app/compose.yml", true).await.unwrap();
+        assert!(detached.is_none(), "a detached up has no stream to follow");
+        let attached = provider
+            .compose_up("web", "/root/app/compose.yml", false)
+            .await
+            .unwrap();
+        assert!(attached.is_some(), "an attached up is a stream the caller stops");
+        assert_eq!(
+            recorder.calls()[0],
+            vec![
+                "docker",
+                "compose",
+                "--project-name",
+                "web",
+                "--file",
+                "/root/app/compose.yml",
+                "up",
+                "--detach"
+            ]
+        );
+        assert_eq!(
+            recorder.calls()[1],
+            vec![
+                "docker",
+                "compose",
+                "--project-name",
+                "web",
+                "--file",
+                "/root/app/compose.yml",
+                "up"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_compose_list_asks_two_questions_and_compose_logs_follows() {
+        let ls = "{\"Name\":\"web\",\"Status\":\"running(2)\",\"ConfigFiles\":\"/root/app/compose.yml\"}\n".to_owned();
+        let ps =
+            "{\"Labels\":{\"com.docker.compose.project\":\"web\",\"com.docker.compose.service\":\"api\"}}\n".to_owned();
+        let recorder = Arc::new(RecordingRunner::with_answers(&[&ls, &ps]));
+        let rows = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .compose_ls()
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].services, 1);
+        assert_eq!(rows[0].containers, 1);
+
+        let recorder = Arc::new(RecordingRunner::default());
+        let stream = build_provider(ContainerRuntime::Docker, "", &recorder)
+            .compose_logs("web", 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            recorder.calls().last().unwrap(),
+            &vec![
+                "docker",
+                "compose",
+                "--project-name",
+                "web",
+                "logs",
+                "--tail",
+                "100",
+                "--follow"
+            ],
+            "a compose log stream follows, like a container's does"
+        );
+        stream.stop();
+    }
+
+    #[tokio::test]
     async fn a_connection_with_an_impossible_namespace_is_refused_before_it_is_registered() {
         let manager = ContainerManager::new();
         let error = manager
@@ -1224,5 +2285,267 @@ mod tests {
         );
         let _ = std::fs::remove_file(&saved);
         let _ = std::fs::remove_file(&compressed);
+    }
+    #[tokio::test]
+    async fn an_update_check_asks_the_mirror_for_a_docker_index_image() {
+        // The machine's own shape: a local pull recorded under `busybox@sha256:…`, a daemon with
+        // one mirror, and an imagetools answer stating the same digest — the "up to date" path.
+        let recorder = Arc::new(RecordingRunner::with_answers(&[
+            "[{\"RepoDigests\":[\"busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec\"]}]",
+            "{\"RegistryConfig\":{\"Mirrors\":[\"https://docker.gmssh.com/\"]}}",
+            "Name:      docker.gmssh.com/library/busybox:1.37
+Digest:    sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+",
+        ]));
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let answer = provider
+            .image_remote_digest("busybox:1.37")
+            .await
+            .expect("the registry answered");
+        assert_eq!(answer.reference, "busybox:1.37");
+        assert_eq!(
+            answer.remote_digest.as_deref(),
+            Some("sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec")
+        );
+        assert_eq!(answer.up_to_date, Some(true));
+        assert_eq!(answer.source, "docker.gmssh.com");
+        // The question went to the mirror, with the official repository's `library/` prefix.
+        let asked = &recorder.calls()[2];
+        assert!(
+            asked.contains(&"docker.gmssh.com/library/busybox:1.37".to_owned()),
+            "{asked:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_check_falls_back_to_manifest_inspect_and_reports_a_newer_tag() {
+        // imagetools answers without a digest line (a build without it, or a refusal that prints
+        // prose), so the chain falls to manifest inspect — whose bare manifest names a digest the
+        // local engine never recorded: a newer image is there.
+        let recorder = Arc::new(RecordingRunner::with_answers(&[
+            "[{\"RepoDigests\":[\"busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec\"]}]",
+            "{}",
+            "command not found: buildx",
+            "{\"Descriptor\":{\"digest\":\"sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4\"}}",
+        ]));
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let answer = provider
+            .image_remote_digest("busybox:1.37")
+            .await
+            .expect("the fallback answered");
+        assert_eq!(answer.up_to_date, Some(false));
+        assert_eq!(
+            answer.remote_digest.as_deref(),
+            Some("sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_check_no_registry_answered_is_its_own_code_not_a_guess() {
+        // Every remote command fails; the honest sentence is that the question went unanswered.
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            fail_from_call: 2,
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let error = provider
+            .image_remote_digest("busybox:1.37")
+            .await
+            .expect_err("no registry answered");
+        assert_eq!(error.code(), ErrorCode::ImageManifestUnavailable);
+    }
+
+    #[tokio::test]
+    async fn an_update_check_of_an_image_loaded_without_a_pull_digest_answers_an_honest_comparison() {
+        // An archive load leaves no RepoDigests: the digests are carried and the comparison is
+        // absent, because calling it "same" would be a guess.
+        let recorder = Arc::new(RecordingRunner::with_answers(&[
+            "[{\"RepoTags\":[\"app:1\"]}]",
+            "{}",
+            "Name:      docker.example/app:1
+Digest:    sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
+",
+        ]));
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let answer = provider
+            .image_remote_digest("app:1")
+            .await
+            .expect("the registry answered");
+        assert!(answer.local_digests.is_empty());
+        assert_eq!(answer.up_to_date, None);
+        assert_eq!(answer.source, "upstream");
+    }
+
+    #[test]
+    fn the_remote_question_is_asked_where_the_daemon_would_pull() {
+        let mirrors = vec!["https://docker.gmssh.com/".to_owned()];
+
+        // Docker's own index: the short name gains the `library/` prefix at the mirror.
+        let (query, source) = remote_query_reference("busybox:1.37", &mirrors);
+        assert_eq!(query, "docker.gmssh.com/library/busybox:1.37");
+        assert_eq!(source, "docker.gmssh.com");
+
+        // An explicit docker.io name is the same question.
+        let (query, source) = remote_query_reference("docker.io/library/busybox:1.37", &mirrors);
+        assert_eq!(query, "docker.gmssh.com/library/busybox:1.37");
+        assert_eq!(source, "docker.gmssh.com");
+
+        // A user repository keeps its own path.
+        let (query, _) = remote_query_reference("someone/app:2", &mirrors);
+        assert_eq!(query, "docker.gmssh.com/someone/app:2");
+
+        // Another registry is asked there; a mirror has no say about it.
+        let (query, source) = remote_query_reference("ghcr.io/owner/app:1", &mirrors);
+        assert_eq!(query, "ghcr.io/owner/app:1");
+        assert_eq!(source, "ghcr.io");
+
+        // No mirror: the question goes upstream unchanged.
+        let (query, source) = remote_query_reference("busybox:1.37", &[]);
+        assert_eq!(query, "busybox:1.37");
+        assert_eq!(source, "upstream");
+
+        // A mirror behind a path prefix cannot be spelled as a reference host, so it is skipped
+        // rather than guessed at.
+        let prefixed = vec![
+            "https://mirror.example/hub/".to_owned(),
+            "https://docker.gmssh.com/".to_owned(),
+        ];
+        let (query, source) = remote_query_reference("busybox:1.37", &prefixed);
+        assert_eq!(query, "docker.gmssh.com/library/busybox:1.37");
+        assert_eq!(source, "docker.gmssh.com");
+    }
+
+    #[test]
+    fn a_recorded_pull_is_compared_by_its_digest_part() {
+        assert_eq!(
+            digest_part("busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"),
+            Some("sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec")
+        );
+        assert_eq!(digest_part("busybox"), None, "a record without an @ names no digest");
+    }
+
+    #[tokio::test]
+    async fn a_stop_or_remove_that_raced_the_engine_is_a_success_with_a_name() {
+        // Docker's own refusal when the container went away before the command arrived.
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            fail_detail: "Error response from daemon: No such container: web".to_owned(),
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        let outcome = provider
+            .action("web", "remove")
+            .await
+            .expect("the removal is already satisfied");
+        assert_eq!(outcome, ContainerActionOutcome::AlreadySatisfied);
+        let outcome = provider
+            .action("web", "stop")
+            .await
+            .expect("the stop is already satisfied");
+        assert_eq!(outcome, ContainerActionOutcome::AlreadySatisfied);
+
+        // Podman words the same refusal differently; the verdict is the same one.
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            fail_detail: "Error: no container with name or ID \"web\" found".to_owned(),
+            ..RecordingRunner::default()
+        });
+        let outcome = build_provider(ContainerRuntime::Podman, "", &recorder)
+            .action("web", "remove")
+            .await
+            .expect("the removal is already satisfied");
+        assert_eq!(outcome, ContainerActionOutcome::AlreadySatisfied);
+    }
+
+    #[tokio::test]
+    async fn an_action_that_cannot_reach_its_target_state_still_fails() {
+        // Start and restart of a container that no longer exists cannot deliver what was asked;
+        // the honest answer is the error, not a success with nothing behind it.
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            fail_detail: "Error response from daemon: No such container: web".to_owned(),
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        assert!(provider.action("web", "start").await.is_err());
+        assert!(provider.action("web", "restart").await.is_err());
+
+        // A failure that is not a race is never rewritten into a success.
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            fail_detail: "the daemon is not running".to_owned(),
+            ..RecordingRunner::default()
+        });
+        assert!(
+            build_provider(ContainerRuntime::Docker, "", &recorder)
+                .action("web", "remove")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pause_that_raced_the_engine_is_already_in_its_target_state() {
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            fail_detail: "Error response from daemon: Container web is already paused".to_owned(),
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let outcome = provider
+            .action("web", "pause")
+            .await
+            .expect("already paused is the target state");
+        assert_eq!(outcome, ContainerActionOutcome::AlreadySatisfied);
+
+        let recorder = Arc::new(RecordingRunner {
+            fail: true,
+            fail_detail: "Error response from daemon: Container web is not paused".to_owned(),
+            ..RecordingRunner::default()
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        let outcome = provider
+            .action("web", "unpause")
+            .await
+            .expect("already running is the target state");
+        assert_eq!(outcome, ContainerActionOutcome::AlreadySatisfied);
+    }
+
+    #[tokio::test]
+    async fn the_events_stream_follows_the_engine_and_the_probe_answers_its_capability() {
+        let recorder = Arc::new(RecordingRunner::default());
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        assert!(provider.events_available().await, "the probe ran and answered");
+        assert_eq!(
+            recorder.calls()[0],
+            vec!["docker", "events", "--help"],
+            "the probe is network-free"
+        );
+
+        provider.events().await.expect("docker has an events stream");
+        assert_eq!(
+            recorder.calls().last().unwrap(),
+            &vec!["docker", "events", "--format", "{{json .}}"],
+            "the stream is one long-lived events call"
+        );
+
+        // WSLC is refused before any process: the capability bit turns off, nothing errors.
+        let recorder = Arc::new(RecordingRunner::default());
+        let provider = build_provider(ContainerRuntime::Wslc, "", &recorder);
+        let Err(error) = provider.events().await else {
+            panic!("an untested events surface is refused, not guessed at");
+        };
+        assert_eq!(error.code(), ErrorCode::AppUnsupported);
+        assert!(!provider.events_available().await);
+        assert!(
+            recorder.calls().is_empty(),
+            "the refusal happened before the runner was reached"
+        );
     }
 }

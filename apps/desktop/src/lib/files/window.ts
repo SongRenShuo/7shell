@@ -89,6 +89,84 @@ export function rowWindow({ scrolled, viewport, pitch, count, overscan }: RowWin
   return { first, last, before: first * pitch, after: (count - last) * pitch };
 }
 
+/**
+ * Where every tile of a grid sits, from the measured rows it flows into.
+ *
+ * The grid is the same listing read across rather than down: item `index` is at column
+ * `index % columns` of row `floor(index / columns)`. The horizontal extent is carried because a
+ * rectangle dragged over a grid takes the tiles it passes over, not the whole row it crosses.
+ */
+export interface GridGeometry {
+  /** The y of the first row's top, in the listing's content coordinates. */
+  readonly start: number;
+  /** How tall a row of tiles is, gap included. */
+  readonly pitch: number;
+  readonly columns: number;
+  /** How far apart two tiles of a row are, gap included. */
+  readonly columnPitch: number;
+  readonly tileWidth: number;
+  /** The x of the first tile of a row. */
+  readonly left: number;
+}
+
+export function gridBands(paths: readonly string[], geometry: GridGeometry): RowBand[] {
+  const { start, pitch, columns, columnPitch, tileWidth, left } = geometry;
+  if (pitch <= 0 || columns <= 0) {
+    return [];
+  }
+
+  return paths.map((path, index) => {
+    const row = Math.floor(index / columns);
+    const column = index % columns;
+    const top = start + row * pitch;
+    const x = left + column * columnPitch;
+    return { path, top, bottom: top + pitch, left: x, right: x + Math.max(tileWidth, 1) };
+  });
+}
+
+export interface GridWindowRequest {
+  /** How far the container is scrolled, in content coordinates. */
+  readonly scrolled: number;
+  /** How tall the container is, in pixels. */
+  readonly viewport: number;
+  /** How tall a row of tiles is, gap included. `0` means no row has been measured yet. */
+  readonly pitch: number;
+  /** How many tiles fit across. `0` means the grid has not been measured yet. */
+  readonly columns: number;
+  /** How many entries there are. */
+  readonly count: number;
+  /** How many rows beyond the visible ones to draw. */
+  readonly overscan: number;
+}
+
+/**
+ * How many tiles of a grid to draw, worked out a whole row at a time.
+ *
+ * Whole rows rather than single items: a window that started in the middle of a row would place
+ * its first tiles in the columns the ones above it used, and the grid would draw a ragged line
+ * where the scroll position happened to land. The spacers are therefore always a whole number of
+ * rows tall, which is what lets them stand in the flow above and below the drawn tiles.
+ */
+export function gridWindow({ scrolled, viewport, pitch, columns, count, overscan }: GridWindowRequest): RowWindow {
+  if (count <= 0) {
+    return { first: 0, last: 0, before: 0, after: 0 };
+  }
+  if (pitch <= 0 || columns <= 0) {
+    // Unmeasured: a screenful across and down, which is either right or about to be corrected.
+    return { first: 0, last: Math.min(count, UNMEASURED_ROWS), before: 0, after: 0 };
+  }
+
+  const rows = Math.ceil(count / columns);
+  const height = viewport > 0 ? viewport : pitch;
+
+  const firstRow = clamp(Math.floor(Math.max(0, scrolled) / pitch) - overscan, 0, rows);
+  const lastRow = clamp(Math.ceil((Math.max(0, scrolled) + height) / pitch) + overscan, firstRow, rows);
+  const first = firstRow * columns;
+  const last = Math.min(count, lastRow * columns);
+
+  return { first, last, before: firstRow * pitch, after: (rows - lastRow) * pitch };
+}
+
 function clamp(value: number, lowest: number, highest: number): number {
   return Math.min(Math.max(value, lowest), highest);
 }

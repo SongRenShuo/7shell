@@ -86,7 +86,10 @@ async fn a_stream_yields_one_line_at_a_time_and_then_ends() {
     #[cfg(not(windows))]
     let command = shell("printf 'one\\ntwo\\n'");
 
-    let mut stream = Runner::Local.stream(&command).await.expect("stream should start");
+    let mut stream = Runner::Local
+        .stream(sevenshell_ssh::ChannelHolder::Logs, &command)
+        .await
+        .expect("stream should start");
     let mut lines = Vec::new();
     loop {
         let line = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -109,7 +112,10 @@ async fn stopping_a_stream_ends_it_and_its_reader() {
     #[cfg(not(windows))]
     let command = argv(&["sh", "-c", "while true; do echo tick; sleep 0.2; done"]);
 
-    let mut stream = Runner::Local.stream(&command).await.expect("stream should start");
+    let mut stream = Runner::Local
+        .stream(sevenshell_ssh::ChannelHolder::Logs, &command)
+        .await
+        .expect("stream should start");
     let first = tokio::time::timeout(Duration::from_secs(20), stream.next())
         .await
         .expect("the stream should produce a line");
@@ -139,6 +145,10 @@ async fn a_terminal_carries_bytes_in_both_directions() {
     terminal.write(line.as_bytes()).await.expect("write should be accepted");
 
     let mut seen = Vec::new();
+    // The other end of this terminal is the test itself, and a real terminal client answers the
+    // cursor-position query a host writes into the stream — xterm.js does it for the actual
+    // interface, which is why the product never sees this. A newer conhost waits on the answer
+    // before it shows the prompt, so the loop below replies once, the way a terminal would.
     let mut answered_cursor_query = false;
     let found = tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(chunk) = terminal.next_output().await {
