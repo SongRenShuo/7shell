@@ -26,10 +26,7 @@ import CodeEditor from "@/components/files/CodeEditor.vue";
 import EditorTools from "@/components/files/EditorTools.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { describeShellError } from "@/i18n/errors";
-import { backend } from "@/lib/backend/api";
-import { asShellError } from "@/lib/backend/errors";
-import { lineSeparatorOf } from "@/lib/editor/commands";
-import { READ_ONLY_BYTES, useEditorFile } from "@/lib/files/editorFile";
+import { useEditorFile } from "@/lib/files/editorFile";
 import { baseName, formatSize } from "@/lib/files/format";
 import { matchesShortcut } from "@/lib/shortcuts/binding";
 import { resolveBindings } from "@/lib/shortcuts/registry";
@@ -56,7 +53,7 @@ const file = useEditorFile(
 );
 const {
   text,
-  original,
+  editorText,
   dirty,
   loaded,
   loading,
@@ -66,8 +63,7 @@ const {
   readOnly,
   tooLargeToEdit,
   size,
-  stamp,
-  reset,
+  load,
   save,
   overwrite,
   saveCopy,
@@ -119,71 +115,15 @@ function translate(key: string, params?: Record<string, string>): string {
   return params ? t(key, params) : t(key);
 }
 
-/**
- * The file's own line ending, taken from what was read.
- *
- * The editor speaks LF, as CodeMirror does, and a file read over SFTP need not: a buffer that came
- * back with CRLF is written back with CRLF, so opening a Windows file and saving one character does
- * not rewrite every line in it. The separator is read off `original` rather than off `text` because
- * `original` is what the far side holds — typing must not change how the file is joined.
- */
-const separator = computed(() => lineSeparatorOf(original.value));
-
-/** The buffer as the editor sees it: LF in, the file's own separator out. */
-const editorText = computed({
-  get: () => text.value.replace(/\r\n|\r/g, "\n"),
-  set: (value: string) => {
-    text.value = value.split("\n").join(separator.value);
-  },
-});
-
-/**
- * The read, with one answer the shared hook cannot give: whether this reply is still about the file
- * in front.
- *
- * A dialog outlives the file it was opened on — the browser can open another one into the same
- * instance — and a read that started first can land last. `useEditorFile.load` keeps one buffer and
- * writes whatever came back; the generation taken here is what drops the older answer, so the
- * document on screen is always the file the dialog is naming.
- */
-let readGeneration = 0;
-
-async function readInto(handle: string, path: string): Promise<void> {
-  const generation = ++readGeneration;
-  reset();
-  loading.value = true;
-  try {
-    const read = await backend.files.readText(handle, path);
-    if (generation !== readGeneration) {
-      return;
-    }
-    text.value = read.content;
-    original.value = read.content;
-    stamp.value = read.modifiedAt ?? null;
-    size.value = read.size;
-    tooLargeToEdit.value = read.size > READ_ONLY_BYTES;
-    loaded.value = true;
-  } catch (error) {
-    if (generation !== readGeneration) {
-      return;
-    }
-    failure.value = asShellError(error, "files_read_text");
-  } finally {
-    if (generation === readGeneration) {
-      loading.value = false;
-    }
-  }
-}
-
 watch(
   () => [props.open, props.handle, props.path] as const,
-  async ([open, handle, path]) => {
+  async ([open]) => {
     if (!open) {
       return;
     }
     asking.value = false;
     copiedTo.value = null;
-    await readInto(handle, path);
+    await load();
     await nextTick();
     refreshMeasure();
     if (loaded.value && !readOnly.value) {
@@ -208,37 +148,19 @@ function refreshMeasure(): void {
 watch(text, () => refreshMeasure());
 
 /**
- * One save at a time, and only for the file that is still in front.
- *
- * The shared hook writes whatever buffer it holds; the guard belongs here because "a save is
- * already in flight" and "the dialog was pointed at another file while this one was writing" are
- * both facts about the dialog. A second request would be a second write of the same bytes, and a
- * close that landed after the file changed would close a document nobody asked about.
- */
-async function saveCurrent(): Promise<boolean> {
-  if (!loaded.value || loading.value || saving.value) {
-    return false;
-  }
-  const { handle, path } = props;
-  const wrote = await save();
-  if (!props.open || props.handle !== handle || props.path !== path) {
-    return false;
-  }
-  return wrote;
-}
-
-/**
  * Ctrl/Cmd+S: the one key that saves without closing.
  *
  * It goes through the same save the footer button uses, so a conflict raised here is the same
- * question a conflict raised there is.
+ * question a conflict raised there is. The one-save-at-a-time and still-the-same-file guards live
+ * in the shared hook, where the buffer is: a save that landed after the dialog moved on is refused
+ * there, so a close built on this answer cannot close a document nobody asked about.
  */
 async function saveNow(): Promise<void> {
   if (asking.value) {
     return;
   }
   copiedTo.value = null;
-  await saveCurrent();
+  await save();
 }
 
 /** The keys in force, so a save-and-close is whatever the settings page says it is. */
@@ -284,7 +206,7 @@ function discardAndClose(): void {
 
 /** "Save and close": a write that failed keeps the editor, with the reason in it. */
 async function saveAndClose(): Promise<void> {
-  if (await saveCurrent()) {
+  if (await save()) {
     asking.value = false;
     emit("update:open", false);
     return;

@@ -495,6 +495,58 @@ describe("a stale save in a tab", () => {
 });
 
 /**
+ * The line endings a pane speaks, which the dialog also speaks: the editor works in LF and the file
+ * keeps what it was read with. Before the rules moved into the shared hook, only the dialog kept
+ * them, and a Windows file opened in the window was rewritten as LF by the first save.
+ */
+describe("the line endings a pane writes", () => {
+  it("keeps the CRLF the file was read with", async () => {
+    readText.mockImplementation(async (_handle: string, path: string) =>
+      answer(path === CONF ? "one\r\ntwo\r\n" : "services: {}\r\n"),
+    );
+    await render();
+    useEditorDocumentsStore().activate(`browser-1:${CONF}`);
+    await settle();
+
+    expect(view(visiblePane()).state.doc.toString(), "the editor speaks LF").toBe("one\ntwo\n");
+
+    await type("one\ntwo\nthree\n");
+    visiblePane().querySelector<HTMLButtonElement>("[data-editor-tab-save]")?.click();
+    await settle();
+
+    expect(writeText).toHaveBeenCalledWith("browser-1", CONF, "one\r\ntwo\r\nthree\r\n", STAMP);
+  });
+});
+
+describe("a save in flight in a pane", () => {
+  it("is not started a second time by the keyboard", async () => {
+    let finish: (() => void) | undefined;
+    writeText.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await render();
+    useEditorDocumentsStore().activate(`browser-1:${CONF}`);
+    await settle();
+    await type("changed\n");
+
+    visiblePane().querySelector<HTMLButtonElement>("[data-editor-tab-save]")?.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledTimes(1);
+
+    pressEditorKey(visiblePane(), "s", { ctrlKey: true });
+    await settle();
+    expect(writeText, "the second request is refused while the first is pending").toHaveBeenCalledTimes(1);
+
+    finish?.();
+    await settle();
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
  * The settings page's indent choice reaching a pane in the window. The dialog reads the same three
  * fields from the same store, so the two surfaces are asserted on either side of the style choice.
  */

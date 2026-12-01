@@ -49,7 +49,21 @@ const file = useEditorFile(
   () => props.handle,
   () => props.path,
 );
-const { text, dirty, loaded, loading, saving, failure, conflict, readOnly, tooLargeToEdit, size, load, save } = file;
+const {
+  text,
+  editorText,
+  dirty,
+  loaded,
+  loading,
+  saving,
+  failure,
+  conflict,
+  readOnly,
+  tooLargeToEdit,
+  size,
+  load,
+  save,
+} = file;
 
 const editor = ref<InstanceType<typeof CodeEditor> | null>(null);
 
@@ -283,7 +297,7 @@ export interface EditorPaneSurface {
 
       <CodeEditor
         ref="editor"
-        v-model="text"
+        v-model="editorText"
         :name="props.path"
         :readonly="readOnly"
         :busy="saving"
