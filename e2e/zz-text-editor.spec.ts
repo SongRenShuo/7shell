@@ -166,7 +166,7 @@ test("the text editor keeps Tab, undo and native paste in the SFTP buffer and sa
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.locator("[data-file-name]").dblclick();
     const dialog = page.getByRole("dialog");
-    const field = dialog.locator("[data-text-editor] .cm-content");
+    const field = dialog.locator("[data-code-editor] .cm-content");
     await expect(field).toHaveAttribute("aria-readonly", "false");
     await expect.poll(() => buffer(field)).toBe(original);
     await field.focus();

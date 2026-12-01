@@ -286,6 +286,7 @@ export interface EditorPaneSurface {
         v-model="text"
         :name="props.path"
         :readonly="readOnly"
+        :busy="saving"
         :wrap="wrap"
         :show-whitespace="showWhitespace"
         :font-size="fontSize"

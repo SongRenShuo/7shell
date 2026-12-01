@@ -235,6 +235,32 @@ describe("the dirty marks", () => {
     expect(writeText).toHaveBeenCalledWith("browser-1", CONF, "changed\n", STAMP);
     expect(useEditorDocumentsStore().anyUnsaved).toBe(false);
   });
+
+  it("locks the buffer while a save is in flight", async () => {
+    let finish: (() => void) | undefined;
+    writeText.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await render();
+    useEditorDocumentsStore().activate(`browser-1:${CONF}`);
+    await settle();
+    await type("changed\n");
+
+    visiblePane().querySelector<HTMLButtonElement>("[data-editor-tab-save]")?.click();
+    await settle();
+    expect(view(visiblePane()).state.readOnly, "the buffer is locked while it is being written").toBe(true);
+    expect(
+      visiblePane().querySelector(".cm-content")?.getAttribute("contenteditable"),
+      "and nothing can be typed into it",
+    ).not.toBe("true");
+
+    finish?.();
+    await settle();
+    expect(view(visiblePane()).state.readOnly).toBe(false);
+  });
 });
 
 describe("closing a tab", () => {

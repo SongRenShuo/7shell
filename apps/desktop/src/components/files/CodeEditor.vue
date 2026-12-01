@@ -49,6 +49,11 @@ const props = withDefaults(
     name: string;
     /** Whether the text may be typed into. A file that could not be read is drawn locked. */
     readonly?: boolean;
+    /**
+     * Whether the buffer is mid-write. A save in flight locks the document exactly as a read-only
+     * file does, so the bytes being written cannot change under the write.
+     */
+    busy?: boolean;
     /** Whether long lines wrap. */
     wrap?: boolean;
     /** Whether spaces and tabs are drawn as marks. */
@@ -68,6 +73,7 @@ const props = withDefaults(
   }>(),
   {
     readonly: false,
+    busy: false,
     wrap: true,
     showWhitespace: false,
     showGutter: true,
@@ -122,8 +128,19 @@ function whitespaceExtension(): Extension {
   return props.showWhitespace ? highlightWhitespace() : [];
 }
 
+/**
+ * Whether the document may be typed into.
+ *
+ * A read-only file and a save in flight are two reasons for the same answer: one says the text is
+ * not ours to change, the other says it is being written right now. Keeping them one predicate is
+ * what stops a caller from having to spell `readonly || busy` at every use site.
+ */
+function locked(): boolean {
+  return props.readonly || props.busy;
+}
+
 function editableExtension(): Extension {
-  return [EditorState.readOnly.of(props.readonly), EditorView.editable.of(!props.readonly)];
+  return [EditorState.readOnly.of(locked()), EditorView.editable.of(!locked())];
 }
 
 function guttersExtension(): Extension {
@@ -281,11 +298,13 @@ watch(
   () => view?.dispatch({ effects: whitespace.reconfigure(whitespaceExtension()) }),
 );
 watch(
-  () => props.readonly,
-  () => {
+  () => [props.readonly, props.busy] as const,
+  ([readonly, busy], previous) => {
     view?.dispatch({ effects: editable.reconfigure(editableExtension()) });
-    // A document that became editable is one somebody just re-read, and the caret belongs in it.
-    if (!props.readonly) {
+    const wasLocked = previous?.[0] === true || previous?.[1] === true;
+    // A document that became editable is one somebody just re-read (or finished writing), and the
+    // caret belongs in it.
+    if (wasLocked && !readonly && !busy) {
       view?.focus();
     }
   },

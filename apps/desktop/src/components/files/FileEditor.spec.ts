@@ -252,6 +252,7 @@ describe("opening and saving", () => {
     pressEditorKey(editor(), "s", { ctrlKey: true });
     await settle();
     expect(view().state.readOnly, "the buffer is locked while it is being written").toBe(true);
+    expect(content().getAttribute("contenteditable"), "and nothing can be typed into it").not.toBe("true");
     pressEditorKey(editor(), "s", { ctrlKey: true });
     pressEditorKey(editor(), "Enter", { ctrlKey: true });
     pressEditorKey(editor(), "Escape");
