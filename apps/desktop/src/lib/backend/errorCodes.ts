@@ -58,6 +58,8 @@ export const ERROR_CATALOG = {
   "FILE-NOT-TEXT": "errors.file.notText",
   "FILE-TOO-LARGE": "errors.file.tooLarge",
   "FILE-MODIFIED-SINCE-READ": "errors.file.modifiedSinceRead",
+  // Bringing a colour scheme in
+  "SCHEME-IMPORT-UNREADABLE": "errors.scheme.importUnreadable",
   // Local file grants
   "FS-GRANT-UNKNOWN": "errors.fs.grantUnknown",
   "FS-GRANT-EXPIRED": "errors.fs.grantExpired",
@@ -133,6 +135,7 @@ export const ERROR_CATALOG = {
   // Updates
   "UPDATE-CHECK-FAILED": "errors.update.checkFailed",
   "UPDATE-NOT-AVAILABLE": "errors.update.notAvailable",
+  "UPDATE-DOWNLOAD-FAILED": "errors.update.downloadFailed",
   "UPDATE-INSTALL-FAILED": "errors.update.installFailed",
   "UPDATE-RELEASE-PAGE-FAILED": "errors.update.releasePageFailed",
   "UPDATE-PORTABLE-UNAVAILABLE": "errors.update.portableUnavailable",

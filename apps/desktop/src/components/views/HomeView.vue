@@ -22,6 +22,7 @@ import {
   FolderTree,
   ListChecks,
   LoaderCircle,
+  MonitorCog,
   Plus,
   Server,
   Settings,
@@ -35,12 +36,16 @@ import { computed, markRaw } from "vue";
 import { useI18n } from "vue-i18n";
 
 import SessionFailure from "@/components/sessions/SessionFailure.vue";
+import SystemIcon from "@/components/ui/SystemIcon.vue";
 import { useToast } from "@/composables/useToast";
 import { describeShellError } from "@/i18n/errors";
 import type { ShellError } from "@/lib/backend/errors";
 import { claimedCapabilities, unclaimedCapabilities } from "@/lib/descriptors/claims";
 import { sessionEndpoint } from "@/lib/menu/sessions";
+import { connectionMark } from "@/lib/sessions/marks";
 import { importReceipt } from "@/lib/sessions/receipt";
+import { systemLabel, systemMark } from "@/lib/system/icons";
+import { useAppStore } from "@/stores/app";
 import { usePreferencesStore } from "@/stores/preferences";
 import { useRecentSessionsStore } from "@/stores/recentSessions";
 import { useSessionEditorStore } from "@/stores/sessionEditor";
@@ -49,6 +54,7 @@ import { useTerminalsStore } from "@/stores/terminals";
 import type { Session } from "@/types/session";
 
 const { t } = useI18n();
+const app = useAppStore();
 const editor = useSessionEditorStore();
 const library = useSessionsStore();
 const preferences = usePreferencesStore();
@@ -164,6 +170,22 @@ function failureOf(session: Session): ShellError | undefined {
   return terminals.failures[session.id];
 }
 
+/**
+ * Whether this session's host said something this build has a mark for.
+ *
+ * The same test the session list's rows make, because these rows are the same rows: a host with no
+ * mark keeps the plain terminal rather than borrowing another system's.
+ */
+function hasMark(session: Session): boolean {
+  return systemMark(terminals.systemOf(session)) !== null;
+}
+
+/** What to call that mark out loud, for the row a reader meets with a screen reader. */
+function markTitle(session: Session): string | null {
+  const name = systemLabel(terminals.systemOf(session));
+  return name ? t("sessions.list.system", { name }) : null;
+}
+
 const working = computed(() => preferences.homeLayout === "workspace");
 
 function translate(key: string, params?: Record<string, string>): string {
@@ -188,7 +210,7 @@ function translate(key: string, params?: Record<string, string>): string {
           v-for="tile in tiles"
           :key="tile.key"
           :data-tile="tile.key"
-          class="min-w-0 overflow-hidden rounded-lg border border-border bg-card px-4 py-3"
+          class="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/20 px-4 py-3"
         >
           <div class="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
             <component :is="tile.icon" :size="14" class="shrink-0" />
@@ -203,7 +225,7 @@ function translate(key: string, params?: Record<string, string>): string {
         sharing a row with another is a card that has to be measured against it.
       -->
       <div class="grid min-w-0 grid-cols-1 gap-4">
-        <section class="min-w-0 overflow-hidden rounded-lg border border-border bg-card">
+        <section class="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/20">
           <div class="border-b border-border px-4 py-3">
             <h2 class="text-sm font-medium">{{ t("home.actions.title") }}</h2>
           </div>
@@ -226,7 +248,7 @@ function translate(key: string, params?: Record<string, string>): string {
           the same store action, so a host key still to be decided, a cancelled attempt and a failed
           one all behave the same way wherever the click was made.
         -->
-        <section class="min-w-0 overflow-hidden rounded-lg border border-border bg-card">
+        <section class="min-w-0 overflow-hidden rounded-lg border border-border bg-muted/20">
           <div class="flex items-center justify-between border-b border-border px-4 py-3">
             <h2 class="text-sm font-medium">{{ t("home.quick.title") }}</h2>
           </div>
@@ -243,14 +265,28 @@ function translate(key: string, params?: Record<string, string>): string {
                 :title="t('sessions.list.openHint', { name: session.name })"
                 @click="terminals.goTo(session)"
               >
-                <Server :size="14" class="shrink-0 text-muted-foreground" />
+                <SystemIcon
+                  v-if="connectionMark(session, app.info?.os)"
+                  :system="null"
+                  :mark="connectionMark(session, app.info?.os)"
+                />
+                <SystemIcon
+                  v-else-if="hasMark(session)"
+                  :system="terminals.systemOf(session)"
+                  :label="markTitle(session)"
+                />
+                <MonitorCog
+                  v-else-if="session.protocol === 'vmware'"
+                  :size="13"
+                  class="shrink-0 text-muted-foreground"
+                />
+                <Terminal v-else :size="13" class="shrink-0 text-muted-foreground" />
                 <span class="min-w-0 flex-1">
                   <span class="block truncate text-sm">{{ session.name }}</span>
                   <span class="block truncate font-mono text-[11px] text-muted-foreground">{{
                     sessionEndpoint(session, t)
                   }}</span>
                 </span>
-                <SquareTerminal :size="15" class="shrink-0 text-muted-foreground" />
               </button>
 
               <!-- What did not connect leaves its mark here too: nothing came up, so there is no tab
@@ -294,7 +330,7 @@ function translate(key: string, params?: Record<string, string>): string {
       names a host or counts one.
     -->
     <template v-else>
-      <section class="min-w-0 rounded-lg border border-border bg-card px-8 py-9">
+      <section class="min-w-0 rounded-lg border border-border bg-muted/20 px-8 py-9">
         <span
           class="inline-flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1 text-xs text-muted-foreground"
         >
@@ -325,7 +361,11 @@ function translate(key: string, params?: Record<string, string>): string {
       </section>
 
       <section class="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div v-for="feature in features" :key="feature.key" class="min-w-0 rounded-lg border border-border bg-card p-4">
+        <div
+          v-for="feature in features"
+          :key="feature.key"
+          class="min-w-0 rounded-lg border border-border bg-muted/20 p-4"
+        >
           <component :is="feature.icon" :size="16" class="text-muted-foreground" />
           <h2 class="mt-3 text-sm font-medium">{{ feature.title }}</h2>
           <p class="mt-1 text-xs leading-5 text-muted-foreground">{{ feature.body }}</p>
@@ -337,7 +377,7 @@ function translate(key: string, params?: Record<string, string>): string {
         moved into a manual: the second step is the one nobody expects, and it is the one this
         application will stop a connection over.
       -->
-      <section class="min-w-0 rounded-lg border border-border bg-card p-5">
+      <section class="min-w-0 rounded-lg border border-border bg-muted/20 p-5">
         <h2 class="flex items-center gap-2 text-sm font-medium">
           <Terminal :size="15" class="text-muted-foreground" />
           {{ t("home.start.title") }}
@@ -367,7 +407,7 @@ function translate(key: string, params?: Record<string, string>): string {
         </p>
       </section>
 
-      <section class="min-w-0 rounded-lg border border-border bg-card p-4">
+      <section class="min-w-0 rounded-lg border border-border bg-muted/20 p-4">
         <h2 class="flex items-center gap-2 text-sm font-medium">
           <Sparkles :size="15" class="text-muted-foreground" />
           {{ t("home.status.title") }}

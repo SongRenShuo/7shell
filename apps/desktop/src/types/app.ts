@@ -349,6 +349,17 @@ export interface TerminalSchemeProfile {
 /** How many saved scheme choices this build keeps. */
 export const TERMINAL_SCHEME_PROFILE_LIMIT = 30;
 
+/**
+ * What the native file picker answered, from `sevenshell_types::SchemeImportFile`.
+ *
+ * The picker ran in Rust, so what arrives is the file's name — without its extension, ready to
+ * be the scheme's name where the file carries none — and its text. Never a path.
+ */
+export interface SchemeImportFile {
+  readonly name: string;
+  readonly contents: string;
+}
+
 /** One word or pattern the terminal marks, from `sevenshell_types::TerminalHighlightRule`. */
 export interface TerminalHighlightRule {
   readonly id: string;
@@ -449,6 +460,18 @@ export type FilesLayout = "tree" | "list";
 
 /** Where a delete in the file browser lands, from `sevenshell_types::FilesDeleteMode`. */
 export type FilesDeleteMode = "trash" | "direct";
+
+/** What the text editor indents with, from `sevenshell_types::EditorIndentStyle`. */
+export type EditorIndentStyle = "spaces" | "tabs";
+export const DEFAULT_EDITOR_INDENT_WIDTH = 4;
+export const EDITOR_INDENT_WIDTH_MIN = 1;
+export const EDITOR_INDENT_WIDTH_MAX = 8;
+
+export function normalizeEditorIndentWidth(width: number): number {
+  return Number.isFinite(width)
+    ? Math.min(EDITOR_INDENT_WIDTH_MAX, Math.max(EDITOR_INDENT_WIDTH_MIN, Math.round(width)))
+    : DEFAULT_EDITOR_INDENT_WIDTH;
+}
 
 /**
  * A named remote directory the file browser offers as a quick jump, from
@@ -647,6 +670,10 @@ export interface AppSettings {
   readonly filesLayout: FilesLayout;
   /** Where a delete in the file browser lands: the trash by default, or gone where it stood. */
   readonly filesDeleteMode: FilesDeleteMode;
+  /** What the text editor indents with, and how wide one step is. */
+  readonly editorIndentWidth: number;
+  readonly editorIndentStyle: EditorIndentStyle;
+  readonly editorAutoIndent: boolean;
   /** Whether the directory tree is drawn beside a file listing. */
   readonly filesTreeVisible: boolean;
   /** File-browser columns folded away, by their stable keys. */

@@ -406,6 +406,9 @@ const shortcuts = computed(() => resolveBindings(preferences.keybindings));
 const platform = computed(() => app.info?.os ?? "");
 
 function onGlobalKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing) {
+    return;
+  }
   if (matchesShortcut(event, shortcuts.value["global.toggleTransfers"], platform.value)) {
     event.preventDefault();
     files.togglePanel();
@@ -440,7 +443,7 @@ function pasteInto(event: KeyboardEvent): void {
   }
 
   const focused = event.target as HTMLElement | null;
-  if (focused && (focused.tagName === "INPUT" || focused.tagName === "TEXTAREA")) {
+  if (focused && (focused.tagName === "INPUT" || focused.tagName === "TEXTAREA" || isTextEntry(focused))) {
     return;
   }
 
@@ -576,7 +579,9 @@ onMounted(async () => {
   // the window has to put the gate back up whether or not anybody is looking at the vault.
   stopVaultLocked = await backend.events.onVaultLocked(() => {
     vault.markLocked();
+    terminals.stopBroadcast();
     terminals.closeNewTabPicker();
+    terminals.closeSplitPicker();
     terminals.dropReopenQuestion();
   });
   stopZmodem = await backend.events.onZmodemEvent(reportZmodem);
@@ -705,6 +710,7 @@ onBeforeUnmount(() => {
       over either one. Nothing is opened until a row is chosen.
     -->
     <NewTabPicker v-if="vault.unlocked && terminals.newTabPickerOpen" />
+    <NewTabPicker v-if="vault.unlocked && terminals.splitPicker" mode="split" />
 
     <!--
       The question a session that is already open asks. One prompt for both ways in — the session

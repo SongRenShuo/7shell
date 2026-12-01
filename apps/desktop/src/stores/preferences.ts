@@ -45,6 +45,7 @@ import {
   DEFAULT_APP_LAYOUT,
   DEFAULT_BACKGROUND_IMAGE,
   DEFAULT_CORNER_STYLE,
+  DEFAULT_EDITOR_INDENT_WIDTH,
   DEFAULT_QUIT_ON_CLOSE,
   DEFAULT_SHOW_TRAY_ICON,
   DEFAULT_SESSION_REOPEN,
@@ -107,9 +108,11 @@ import {
   type HomeLayout,
   type CustomColors,
   type DockedPanelPlacement,
+  type EditorIndentStyle,
   type FileBookmark,
   type FilesDeleteMode,
   type FilesLayout,
+  normalizeEditorIndentWidth,
   type McpAccessPolicy,
   type McpScope,
   type McpToolPolicy,
@@ -209,6 +212,9 @@ const FRESH: Omit<AppSettings, "locale"> = {
   terminalTheme: "system",
   filesLayout: "tree",
   filesDeleteMode: "trash",
+  editorIndentWidth: DEFAULT_EDITOR_INDENT_WIDTH,
+  editorIndentStyle: "spaces",
+  editorAutoIndent: false,
   filesTreeVisible: true,
   filesHiddenColumns: ["kind", "mode", "owner"],
   sessionLayout: "split",
@@ -365,6 +371,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const terminalTheme = ref<ThemeMode>("system");
   /** Two panes or one, in the file browser. */
   const filesLayout = ref<FilesLayout>("tree");
+  const editorIndentWidth = ref(DEFAULT_EDITOR_INDENT_WIDTH);
+  const editorIndentStyle = ref<EditorIndentStyle>("spaces");
+  const editorAutoIndent = ref(false);
   /** Whether the tree half is drawn; global so every browser folds it together. */
   const filesTreeVisible = ref(true);
   /** Columns the file browser has folded away; names rather than a closed enum, as the wire type says. */
@@ -981,6 +990,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
       terminalTheme.value = settings.terminalTheme;
       filesLayout.value = settings.filesLayout;
       filesDeleteMode.value = settings.filesDeleteMode;
+      editorIndentWidth.value = normalizeEditorIndentWidth(settings.editorIndentWidth ?? DEFAULT_EDITOR_INDENT_WIDTH);
+      editorIndentStyle.value = settings.editorIndentStyle === "tabs" ? "tabs" : "spaces";
+      editorAutoIndent.value = settings.editorAutoIndent ?? false;
       filesTreeVisible.value = settings.filesTreeVisible;
       filesHiddenColumns.value = settings.filesHiddenColumns ?? [...DEFAULT_FILES_HIDDEN_COLUMNS];
       sessionLayout.value = settings.sessionLayout;
@@ -1142,6 +1154,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
         terminalTheme: terminalTheme.value,
         filesLayout: filesLayout.value,
         filesDeleteMode: filesDeleteMode.value,
+        editorIndentWidth: editorIndentWidth.value,
+        editorIndentStyle: editorIndentStyle.value,
+        editorAutoIndent: editorAutoIndent.value,
         filesTreeVisible: filesTreeVisible.value,
         filesHiddenColumns: filesHiddenColumns.value,
         sessionLayout: sessionLayout.value,
@@ -1684,6 +1699,21 @@ export const usePreferencesStore = defineStore("preferences", () => {
 
   async function setFilesDeleteMode(mode: FilesDeleteMode): Promise<void> {
     filesDeleteMode.value = mode;
+    dirty.value = true;
+  }
+
+  function setEditorIndentWidth(width: number): void {
+    editorIndentWidth.value = normalizeEditorIndentWidth(width);
+    dirty.value = true;
+  }
+
+  function setEditorIndentStyle(style: EditorIndentStyle): void {
+    editorIndentStyle.value = style === "tabs" ? "tabs" : "spaces";
+    dirty.value = true;
+  }
+
+  function setEditorAutoIndent(enabled: boolean): void {
+    editorAutoIndent.value = enabled;
     dirty.value = true;
   }
 
@@ -2412,6 +2442,15 @@ export const usePreferencesStore = defineStore("preferences", () => {
         case "filesDeleteMode":
           filesDeleteMode.value = FRESH.filesDeleteMode;
           break;
+        case "editorIndentWidth":
+          editorIndentWidth.value = FRESH.editorIndentWidth;
+          break;
+        case "editorIndentStyle":
+          editorIndentStyle.value = FRESH.editorIndentStyle;
+          break;
+        case "editorAutoIndent":
+          editorAutoIndent.value = FRESH.editorAutoIndent;
+          break;
         case "filesTreeVisible":
           filesTreeVisible.value = FRESH.filesTreeVisible;
           break;
@@ -2549,6 +2588,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
     terminalTheme,
     filesLayout,
     filesDeleteMode,
+    editorIndentWidth,
+    editorIndentStyle,
+    editorAutoIndent,
     filesTreeVisible,
     filesHiddenColumns,
     sessionLayout,
@@ -2663,6 +2705,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
     setTerminalTheme,
     setFilesLayout,
     setFilesDeleteMode,
+    setEditorIndentWidth,
+    setEditorIndentStyle,
+    setEditorAutoIndent,
     setFilesTreeVisible,
     setFilesHiddenColumns,
     setSessionLayout,

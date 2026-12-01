@@ -19,10 +19,20 @@ export type ShortcutActionId =
   | "global.toggleAssistant"
   | "global.quickSearch"
   | "terminal.find"
+  | "terminal.splitRight"
+  | "terminal.splitDown"
+  | "terminal.focusNextPane"
+  | "terminal.focusPreviousPane"
+  | "terminal.zoomPane"
+  | "terminal.closePane"
   | "files.focusPath"
   | "files.filter"
   | "commands.completionAccept"
-  | "commands.completionTrigger";
+  | "commands.completionTrigger"
+  | "editor.save"
+  | "editor.submit"
+  | "editor.cancel"
+  | "editor.toggleTabFocus";
 
 export interface ShortcutDefinition {
   readonly id: ShortcutActionId;
@@ -34,10 +44,10 @@ export interface ShortcutDefinition {
 }
 
 /** The surfaces a binding can belong to. */
-export type ShortcutScope = "global" | "terminal" | "files" | "commands";
+export type ShortcutScope = "global" | "terminal" | "files" | "commands" | "editor";
 
 /** The surfaces in the order the settings page lists them. */
-export const SHORTCUT_SCOPE_ORDER: readonly ShortcutScope[] = ["global", "terminal", "files", "commands"];
+export const SHORTCUT_SCOPE_ORDER: readonly ShortcutScope[] = ["global", "terminal", "files", "commands", "editor"];
 
 export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   {
@@ -78,6 +88,42 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     labelKey: "settings.shortcuts.actions.terminalFind",
     defaultBinding: "Mod+F",
   },
+  {
+    id: "terminal.splitRight",
+    scope: "terminal",
+    labelKey: "settings.shortcuts.actions.splitRight",
+    defaultBinding: "Mod+Shift+E",
+  },
+  {
+    id: "terminal.splitDown",
+    scope: "terminal",
+    labelKey: "settings.shortcuts.actions.splitDown",
+    defaultBinding: "Mod+Shift+O",
+  },
+  {
+    id: "terminal.focusNextPane",
+    scope: "terminal",
+    labelKey: "settings.shortcuts.actions.focusNextPane",
+    defaultBinding: "Mod+Shift+]",
+  },
+  {
+    id: "terminal.focusPreviousPane",
+    scope: "terminal",
+    labelKey: "settings.shortcuts.actions.focusPreviousPane",
+    defaultBinding: "Mod+Shift+[",
+  },
+  {
+    id: "terminal.zoomPane",
+    scope: "terminal",
+    labelKey: "settings.shortcuts.actions.zoomPane",
+    defaultBinding: "Mod+Shift+Z",
+  },
+  {
+    id: "terminal.closePane",
+    scope: "terminal",
+    labelKey: "settings.shortcuts.actions.closePane",
+    defaultBinding: "Mod+Shift+X",
+  },
   // What a file manager and a browser both use for their address bar. It is scoped to the panel,
   // so the shell on the far side keeps Ctrl+L for clearing its screen.
   {
@@ -108,6 +154,30 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
     scope: "commands",
     labelKey: "settings.shortcuts.actions.completionTrigger",
     defaultBinding: "Alt+/",
+  },
+  {
+    id: "editor.save",
+    scope: "editor",
+    labelKey: "settings.shortcuts.actions.editorSave",
+    defaultBinding: "Mod+S",
+  },
+  {
+    id: "editor.submit",
+    scope: "editor",
+    labelKey: "settings.shortcuts.actions.editorSubmit",
+    defaultBinding: "Mod+Enter",
+  },
+  {
+    id: "editor.cancel",
+    scope: "editor",
+    labelKey: "settings.shortcuts.actions.editorCancel",
+    defaultBinding: "Escape",
+  },
+  {
+    id: "editor.toggleTabFocus",
+    scope: "editor",
+    labelKey: "settings.shortcuts.actions.editorTabFocus",
+    defaultBinding: "Mod+Shift+M",
   },
 ];
 

@@ -59,6 +59,9 @@
       "tooLarge": "{path} is above the {limit} MB the text editor can open. Download it and use a local tool.",
       "modifiedSinceRead": "{path} changed on the far side after the editor read it. Overwrite it, save a copy beside it, or re-read and merge."
     },
+    "scheme": {
+      "importUnreadable": "That colour scheme file could not be read: make sure it is a text-format scheme file."
+    },
     "fs": {
       "grantUnknown": "That file was not chosen through the file dialog, so it cannot be read.",
       "grantExpired": "Access to that file ended when the vault was locked.",
@@ -125,6 +128,7 @@
     "update": {
       "checkFailed": "The update channel could not be read, so a newer release may exist without being found.",
       "notAvailable": "There is no checked update waiting to be installed.",
+      "downloadFailed": "The update could not be downloaded: the connection to the release server dropped. This is usually the network; trying again in a moment usually works.",
       "installFailed": "The update could not be installed.",
       "releasePageFailed": "The page this release is published on could not be opened.",
       "portableUnavailable": "This release carries no portable archive, so this copy cannot replace itself. Download the new portable archive from the release page and unpack it over this folder (leave the data folder alone)."

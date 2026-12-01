@@ -17,7 +17,7 @@
  */
 import { EditorView } from "@codemirror/view";
 import { createPinia, setActivePinia } from "pinia";
-import { type App, createApp, h, nextTick } from "vue";
+import { type App, createApp, h, nextTick, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/runtime", () => ({ isDesktopRuntime: vi.fn(() => true) }));
@@ -29,6 +29,7 @@ vi.mock("@/lib/backend/tauri", () => ({
 import FileEditor from "@/components/files/FileEditor.vue";
 import { i18n } from "@/i18n";
 import { filesReadText, filesWriteText } from "@/lib/backend/tauri";
+import { pressEditorKey } from "@/lib/editor/testing";
 import { useFilesStore } from "@/stores/files";
 
 const readText = vi.mocked(filesReadText);
@@ -41,6 +42,8 @@ const STAMP = 1_700_000_000;
 function answer(content: string, modifiedAt: number | undefined = STAMP) {
   return { content, modifiedAt, size: content.length };
 }
+
+type ReadAnswer = ReturnType<typeof answer>;
 
 /** A refusal shaped like the one Rust sends, so the component's own classification is what runs. */
 function refusal(code: string, messageKey: string) {
@@ -57,6 +60,8 @@ function refusal(code: string, messageKey: string) {
 let app: App | undefined;
 let host: HTMLDivElement;
 let closed: boolean[];
+/** The path the dialog is pointed at, so a test can open another file into the same instance. */
+const editedPath = ref(PATH);
 
 async function render(): Promise<void> {
   app = createApp({
@@ -65,7 +70,7 @@ async function render(): Promise<void> {
       return h(FileEditor, {
         open: this.open,
         handle: "browser-1",
-        path: PATH,
+        path: editedPath.value,
         "onUpdate:open": (value: boolean) => {
           closed.push(value);
           this.open = value;
@@ -156,6 +161,7 @@ async function settle(): Promise<void> {
 beforeEach(() => {
   setActivePinia(createPinia());
   closed = [];
+  editedPath.value = PATH;
   readText.mockClear().mockResolvedValue(answer("one line\n"));
   writeText.mockClear().mockResolvedValue(undefined);
 });
@@ -200,6 +206,118 @@ describe("opening and saving", () => {
 
     expect(editor().querySelector("[data-editor-dirty]")).not.toBeNull();
   });
+
+  it("writes the file back with the line endings it was read with", async () => {
+    readText.mockResolvedValueOnce(answer("one\r\ntwo\r\n"));
+    await render();
+    await type("one\ntwo\nthree\n");
+
+    saveButton().click();
+    await settle();
+
+    expect(writeText).toHaveBeenCalledWith("browser-1", PATH, "one\r\ntwo\r\nthree\r\n", STAMP);
+  });
+
+  it("saves with Ctrl+S and keeps the editor and its buffer open", async () => {
+    await render();
+    await type("saved without closing");
+    pressEditorKey(editor(), "s", { ctrlKey: true });
+    await settle();
+    expect(writeText).toHaveBeenCalledWith("browser-1", PATH, "saved without closing", STAMP);
+    expect(closed).toEqual([]);
+    expect(view().state.sliceDoc()).toBe("saved without closing");
+    expect(useFilesStore().unsavedEditors).toEqual([]);
+  });
+
+  it("saves and closes with Ctrl+Enter", async () => {
+    await render();
+    await type("saved and closed");
+    pressEditorKey(editor(), "Enter", { ctrlKey: true });
+    await settle();
+    expect(writeText).toHaveBeenCalledWith("browser-1", PATH, "saved and closed", STAMP);
+    expect(closed).toEqual([false]);
+  });
+
+  it("does not write again or close while the first save is pending", async () => {
+    let finish: (() => void) | undefined;
+    writeText.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await render();
+    await type("one submission");
+    pressEditorKey(editor(), "s", { ctrlKey: true });
+    await settle();
+    expect(view().state.readOnly, "the buffer is locked while it is being written").toBe(true);
+    pressEditorKey(editor(), "s", { ctrlKey: true });
+    pressEditorKey(editor(), "Enter", { ctrlKey: true });
+    pressEditorKey(editor(), "Escape");
+    await settle();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(closed).toEqual([]);
+    expect(question()).toBeNull();
+    finish?.();
+    await settle();
+    expect(view().state.readOnly).toBe(false);
+    expect(useFilesStore().unsavedEditors).toEqual([]);
+  });
+
+  it("keeps a keyboard save failure dirty and asks before Escape discards it", async () => {
+    writeText.mockRejectedValueOnce(new Error("the disk is full"));
+    await render();
+    await type("unsaved text");
+    pressEditorKey(editor(), "s", { ctrlKey: true });
+    await settle();
+    expect(view().state.sliceDoc()).toBe("unsaved text");
+    expect(useFilesStore().unsavedEditors).toHaveLength(1);
+    pressEditorKey(editor(), "Escape");
+    await settle();
+    expect(question()).not.toBeNull();
+    expect(closed).toEqual([]);
+  });
+
+  it("does not let an old read replace the file opened after it", async () => {
+    let finish: ((read: ReadAnswer) => void) | undefined;
+    readText.mockImplementationOnce(
+      () =>
+        new Promise<ReadAnswer>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await render();
+    readText.mockResolvedValueOnce(answer("new file"));
+    editedPath.value = "/etc/nginx/new.conf";
+    await settle();
+    expect(view().state.sliceDoc()).toBe("new file");
+    finish?.(answer("old file"));
+    await settle();
+    expect(view().state.sliceDoc()).toBe("new file");
+  });
+
+  it("does not close a different file when an earlier save and close finishes", async () => {
+    let finish: (() => void) | undefined;
+    writeText.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await render();
+    await type("old draft");
+    pressEditorKey(editor(), "Enter", { ctrlKey: true });
+    await settle();
+    readText.mockResolvedValueOnce(answer("new file"));
+    editedPath.value = "/etc/nginx/new.conf";
+    await settle();
+    expect(useFilesStore().unsavedEditors).toEqual([]);
+    finish?.();
+    await settle();
+    expect(closed).toEqual([]);
+    expect(view().state.sliceDoc()).toBe("new file");
+    expect(writeText).toHaveBeenCalledWith("browser-1", PATH, "old draft", STAMP);
+  });
 });
 
 describe("a file that could not be read", () => {
@@ -213,9 +331,12 @@ describe("a file that could not be read", () => {
     await render();
 
     expect(editor().textContent).toContain("FILE-NOT-TEXT");
+    expect(view().state.readOnly, "there is nothing to type into").toBe(true);
     expect(saveButton().disabled, "an unread file must not be savable").toBe(true);
     expect(editor().querySelector("[data-editor-readonly]"), "and it is drawn locked").not.toBeNull();
 
+    pressEditorKey(editor(), "s", { ctrlKey: true });
+    pressEditorKey(editor(), "Enter", { ctrlKey: true });
     saveButton().click();
     await settle();
     expect(writeText).not.toHaveBeenCalled();

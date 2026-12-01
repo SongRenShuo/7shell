@@ -12,6 +12,7 @@
  */
 import {
   CircleX,
+  Columns2,
   Copy,
   ExternalLink,
   PanelBottom,
@@ -21,7 +22,9 @@ import {
   PanelRightClose,
   Plug,
   Power,
+  Plus,
   RotateCw,
+  Rows2,
   SquareX,
   X,
 } from "@lucide/vue";
@@ -57,6 +60,8 @@ export interface TabMenuState {
    * than seeing one that can only answer with an error.
    */
   readonly browserOpenable?: boolean;
+  /** Whether the tab's shell can be split: a terminal still authenticating has no pane to split. */
+  readonly canSplit?: boolean;
 }
 
 export interface TabMenuActions {
@@ -71,6 +76,10 @@ export interface TabMenuActions {
   readonly disconnect: () => void;
   /** Hands the desktop to the system browser; present only where the state may ask for it. */
   readonly openInBrowser?: () => void;
+  /** Splits the terminal beside or below itself; present only for a terminal's own menu. */
+  readonly splitRight?: () => void;
+  readonly splitDown?: () => void;
+  readonly chooseSplit?: () => void;
 }
 
 /** Whether this tab is one the interface would offer a retry for. */
@@ -217,6 +226,34 @@ export function tabMenu(state: TabMenuState, actions: TabMenuActions): MenuEntry
         icon: Copy,
         run: () => actions.duplicate(),
       },
+      ...(actions.splitRight && actions.splitDown && actions.chooseSplit
+        ? ([
+            { kind: "separator", id: "sep-split" },
+            {
+              kind: "action",
+              id: "split-right",
+              labelKey: "terminal.split.right",
+              icon: Columns2,
+              disabled: state.canSplit === false,
+              run: actions.splitRight,
+            },
+            {
+              kind: "action",
+              id: "split-down",
+              labelKey: "terminal.split.down",
+              icon: Rows2,
+              disabled: state.canSplit === false,
+              run: actions.splitDown,
+            },
+            {
+              kind: "action",
+              id: "choose-split",
+              labelKey: "terminal.split.choose",
+              icon: Plus,
+              run: actions.chooseSplit,
+            },
+          ] satisfies MenuEntry[])
+        : []),
       { kind: "separator", id: "sep-connection" },
       {
         kind: "action",

@@ -257,16 +257,22 @@ export const useMonitorStore = defineStore("monitor", () => {
       };
     }
 
-    const open = terminals.tabs.find(
-      (entry): entry is TerminalTab =>
-        entry.kind === "terminal" &&
-        // An exec channel beside the shell is not a candidate either: with the container shell
-        // first in the strip, this lookup used to answer its handle for the whole session, and a
-        // sample asked of the session's own tab would have ridden the one channel that refuses.
-        !isExecChannel(entry) &&
-        entry.session.id === activeSession.id &&
-        entry.status === "open",
-    );
+    // The terminal on screen wins over the first open one in the strip: two terminals on one
+    // session are two handles, and a sample asked of the tab somebody is looking at should ride
+    // that tab's channel rather than whichever was opened first.
+    const focused = active?.kind === "terminal" && active.status === "open" ? active : null;
+    const open =
+      focused ??
+      terminals.tabs.find(
+        (entry): entry is TerminalTab =>
+          entry.kind === "terminal" &&
+          // An exec channel beside the shell is not a candidate either: with the container shell
+          // first in the strip, this lookup used to answer its handle for the whole session, and a
+          // sample asked of the session's own tab would have ridden the one channel that refuses.
+          !isExecChannel(entry) &&
+          entry.session.id === activeSession.id &&
+          entry.status === "open",
+      );
     const handle = open?.handle;
     if (!open || handle === null || handle === undefined) {
       // A Linux desktop session may have no terminal tab at all: its desktop *is* the tab, and a

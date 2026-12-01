@@ -14,10 +14,10 @@ rewritten in this project's TypeScript style, renamed, re-documented for the con
 has, and extended — but the redaction rules, their order, and the shape of the pipeline come from the
 original.
 
-| File here | What it derives from | How it was changed |
-|---|---|---|
-| `apps/desktop/src/lib/assistant/terminalContext.ts` | The original module's tail-truncation, redaction, snapshot and escape-stripping functions, and its redaction rule table | Renamed to the names this project uses; comments rewritten for this codebase; added `prepareTerminalContext` (the whole pipeline plus the request's character budget) and `countLines`; no product-, plan- or issue-specific text was carried over |
-| `apps/desktop/src/lib/assistant/terminalContext.spec.ts` | The original module's test suite | Test names rewritten as statements; added cases for the request budget, the line bound, the idempotence of redaction, and a short option that must not be redacted; the assertions on the original behaviour are kept |
+| File here                                                | What it derives from                                                                                                    | How it was changed                                                                                                                                                                                                                                 |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/desktop/src/lib/assistant/terminalContext.ts`      | The original module's tail-truncation, redaction, snapshot and escape-stripping functions, and its redaction rule table | Renamed to the names this project uses; comments rewritten for this codebase; added `prepareTerminalContext` (the whole pipeline plus the request's character budget) and `countLines`; no product-, plan- or issue-specific text was carried over |
+| `apps/desktop/src/lib/assistant/terminalContext.spec.ts` | The original module's test suite                                                                                        | Test names rewritten as statements; added cases for the request budget, the line bound, the idempotence of redaction, and a short option that must not be redacted; the assertions on the original behaviour are kept                              |
 
 Copyright (c) 2026 jinpy.he
 
@@ -185,6 +185,23 @@ and the packages pulled in are `codemirror`, `@codemirror/state`, `@codemirror/v
 this repository.
 
 Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+## Text editing
+
+The built-in text editors use CodeMirror 6 (`@codemirror/state`, `@codemirror/view`,
+`@codemirror/commands`, and `@codemirror/language`), distributed under the MIT License.
+The exact versions and their dependencies are recorded in `pnpm-lock.yaml`.
+
+The following MIT-licensed dependencies are included with the editor and are covered by the same
+permission notice below:
+
+| Package | Copyright notice |
+| --- | --- |
+| `@codemirror/streamparser` | Copyright (C) 2018-2021 by Marijn Haverbeke and others |
+| `@lezer/common`, `@lezer/highlight`, `@lezer/lr`, `style-mod` | Copyright (C) 2018 by Marijn Haverbeke and others |
+| `@marijn/find-cluster-break` | Copyright (C) 2024 by Marijn Haverbeke |
+| `crelt` | Copyright (C) 2020 by Marijn Haverbeke |
+| `w3c-keyname` | Copyright (C) 2016 by Marijn Haverbeke and others |
 
 ### MIT License
 

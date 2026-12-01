@@ -26,7 +26,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import { backend } from "@/lib/backend/api";
-import { type ShellError, asShellError, trashMoveFailed } from "@/lib/backend/errors";
+import { type ShellError, asShellError, normalizeShellError, trashMoveFailed } from "@/lib/backend/errors";
 import { parentPath } from "@/lib/files/format";
 import { isDesktopRuntime } from "@/lib/runtime";
 import { resolveDirectory } from "@/lib/terminal/follow";
@@ -206,8 +206,8 @@ export const useFilesStore = defineStore("files", () => {
    * before anything else is asked of it. A host key decision is returned rather than handled here:
    * the one prompt for it belongs to the workspace store, which is where the tab will be.
    */
-  async function open(sessionId: string): Promise<SftpOutcome> {
-    const outcome = await backend.files.open(sessionId);
+  async function open(sessionId: string, terminalHandle?: string): Promise<SftpOutcome> {
+    const outcome = await backend.files.open(sessionId, terminalHandle);
     if (outcome.kind === "opened") {
       remember(sessionId, outcome, outcome.packed);
     }
@@ -413,7 +413,10 @@ export const useFilesStore = defineStore("files", () => {
   function reportFailure(handle: string, error: unknown): void {
     const open = browsers.value[handle];
     if (open) {
-      open.failure = asShellError(error, "dropped_upload");
+      // A drop's failure arrives through an event, so it is the envelope's JSON rather than a
+      // ShellError instance; normalizing keeps its code — and its message — instead of turning
+      // every refused drop into APP-INTERNAL.
+      open.failure = normalizeShellError(error, "dropped_upload");
     }
   }
 
