@@ -76,4 +76,11 @@ ignore = [
   # Leave with the four above when it does.
   "RUSTSEC-2026-0545",
   "RUSTSEC-2026-0548",
+  # A scalar-multiplication bug in `curve25519-dalek` 5.0.0's AVX-512 backend
+  # (RUSTSEC-2026-0620). 5.0.0 is the newest release, every `ed25519-dalek` 3.0.0 requires
+  # it, and the affected backend is only compiled when the build asks for AVX-512
+  # (`target_feature=+avx512ifma,+avx512vl`, `-C target-cpu=native`, or an explicit
+  # `curve25519_dalek_backend` cfg). This workspace sets none of them, and the advisory's
+  # workaround is exactly that. Remove when a fixed release exists.
+  "RUSTSEC-2026-0620",
 ]
