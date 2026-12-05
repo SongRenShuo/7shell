@@ -1336,10 +1336,7 @@ mod tests {
         );
 
         // A subsequent list must now send `.Health` directly: the flag was flipped back to false.
-        provider
-            .list()
-            .await
-            .expect("the remembered original template answers");
+        provider.list().await.expect("the remembered original template answers");
         let calls = recorder.calls();
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(

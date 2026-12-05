@@ -127,9 +127,9 @@ pub(crate) fn list_with_health_status(runtime: ContainerRuntime, namespace: &str
 /// Health` prefix would classify a `.HealthStatus` refusal as this one and retry the very template
 /// that was just rejected.
 pub(crate) fn is_health_template_refusal(error: &ShellError) -> bool {
-    error.detail().is_some_and(|detail| {
-        detail.contains("at <.Health>:") && detail.contains("can't evaluate field Health ")
-    })
+    error
+        .detail()
+        .is_some_and(|detail| detail.contains("at <.Health>:") && detail.contains("can't evaluate field Health "))
 }
 
 /// Whether the daemon refused `.HealthStatus` in the ps table template — an engine that predates
