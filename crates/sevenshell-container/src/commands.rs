@@ -117,13 +117,32 @@ pub(crate) fn list_with_health_status(runtime: ContainerRuntime, namespace: &str
     argv
 }
 
-/// Whether the failure is the daemon refusing `.Health` in the ps table template — the Docker v29
-/// rename of the column. The caller answers it once with [`list_with_health_status`] and remembers
-/// the engine's taste, so the session pays for the refusal a single time.
+/// Whether the daemon refused `.Health` in the ps table template — the Docker v29 rename of the
+/// column. The caller answers it once with [`list_with_health_status`] and remembers the engine's
+/// taste, so the session pays for the refusal a single time.
+///
+/// Both the field reference and the error's field name are matched, each with its own delimiter:
+/// `at <.Health>:` ends in a colon so it cannot match `<.HealthStatus>`, and `field Health ` ends
+/// in a space so it cannot match `field HealthStatus`. Matching the bare `can't evaluate field
+/// Health` prefix would classify a `.HealthStatus` refusal as this one and retry the very template
+/// that was just rejected.
 pub(crate) fn is_health_template_refusal(error: &ShellError) -> bool {
-    error
-        .detail()
-        .is_some_and(|detail| detail.contains("can't evaluate field Health"))
+    error.detail().is_some_and(|detail| {
+        detail.contains("at <.Health>:") && detail.contains("can't evaluate field Health ")
+    })
+}
+
+/// Whether the daemon refused `.HealthStatus` in the ps table template — an engine that predates
+/// the Docker v29 rename, or a CLI without the new column. This is the mirror image of
+/// [`is_health_template_refusal`]: its caller answers it once with [`list`] (the original `.Health`
+/// template) and remembers the engine's taste, so the two refusal shapes never bounce.
+///
+/// The same field-boundary discipline applies in reverse: `at <.HealthStatus>:` and `field
+/// HealthStatus ` are both required, so a `.Health` refusal is never mistaken for this one.
+pub(crate) fn is_health_status_refusal(error: &ShellError) -> bool {
+    error.detail().is_some_and(|detail| {
+        detail.contains("at <.HealthStatus>:") && detail.contains("can't evaluate field HealthStatus ")
+    })
 }
 
 pub(crate) fn inspect(runtime: ContainerRuntime, namespace: &str, id: &str) -> Result<Vec<String>, ShellError> {

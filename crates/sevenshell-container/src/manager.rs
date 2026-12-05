@@ -172,14 +172,23 @@ impl Provider {
         match self.read(&argv).await {
             Ok(output) => Ok(parse::containers(self.runtime, &output)),
             Err(error) => {
+                // Each refusal shape has exactly one retry with the other spelling, and remembers
+                // which spelling the engine accepts. The two arms are mutually exclusive, so a
+                // refusal can never bounce the list between the two templates; `read()` still owns
+                // the separate lost-status repeat.
                 if commands::is_health_template_refusal(&error) {
-                    // Docker v29 answered the health column with a rename. One retry asks for the
-                    // renamed column and the provider remembers the engine's taste, so the refusal
-                    // costs the session a single extra round-trip and never a banner.
+                    // Docker v29 renamed the column: ask for `.HealthStatus` once and remember it.
                     let output = self
                         .read(&commands::list_with_health_status(self.runtime, &self.namespace))
                         .await?;
                     self.health_status_field.store(true, Ordering::Relaxed);
+                    return Ok(parse::containers(self.runtime, &output));
+                }
+                if commands::is_health_status_refusal(&error) {
+                    // An older engine (or a CLI without the rename) refuses `.HealthStatus`:
+                    // ask for `.Health` once and flip the memory back.
+                    let output = self.read(&commands::list(self.runtime, &self.namespace)).await?;
+                    self.health_status_field.store(false, Ordering::Relaxed);
                     return Ok(parse::containers(self.runtime, &output));
                 }
                 Err(error)
@@ -756,7 +765,10 @@ impl Provider {
             namespace: namespace_for(self.runtime, namespace)?,
             runner: Arc::clone(&self.runner),
             handle: self.handle.clone(),
-            health_status_field: AtomicBool::new(self.health_status_field.load(Ordering::Relaxed)),
+            // A different namespace may be served by a different engine. The remembered health
+            // column belongs to the old one, so the new provider starts from the default `.Health`
+            // probe and re-learns the field from this engine's first refusal if needed.
+            health_status_field: AtomicBool::new(false),
         })
     }
 }
@@ -1119,6 +1131,13 @@ mod tests {
                          can't evaluate field Health in type *formatter.ContainerContext",
                     ));
                 }
+                Some("health-status-rename") => {
+                    return Err(ShellError::container_command_failed(
+                        "the command",
+                        "failed to execute template: template: :1:81: executing \"\" at <.HealthStatus>: \
+                         can't evaluate field HealthStatus in type *formatter.ContainerContext",
+                    ));
+                }
                 Some(other) => panic!("a script shape the tests do not know: {other}"),
                 None => {}
             }
@@ -1280,6 +1299,135 @@ mod tests {
         assert!(
             calls[2].iter().any(|word| word.contains(".HealthStatus")),
             "the remembered form is used from the second list on: {:?}",
+            calls[2]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_health_status_column_falls_back_to_health_and_forgets_the_rename() {
+        // The provider has latched `.HealthStatus` from an earlier v29 engine. This engine instead
+        // refuses that name: one retry asks for `.Health`, the flag flips back, and every later
+        // list starts from the original column again. The refusal must not become a permanent
+        // banner (the shape behind the reported bug).
+        let recorder = Arc::new(RecordingRunner {
+            output: ps_row(),
+            ..RecordingRunner::with_script(&["health-status-rename"])
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+        // Simulate a provider that latched `.HealthStatus` from an earlier v29 engine.
+        provider.health_status_field.store(true, Ordering::Relaxed);
+
+        // The list sends `.HealthStatus`, which this engine refuses -> one retry with `.Health`.
+        let rows = provider.list().await.expect("the original template answers");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "web");
+
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2, "one retry, not more: {calls:?}");
+        assert!(
+            calls[1].iter().any(|word| word.contains("{{.Health}}")),
+            "the retry must ask for .Health: {:?}",
+            calls[1]
+        );
+        assert!(
+            !calls[1].iter().any(|word| word.contains(".HealthStatus")),
+            "the retry must not repeat .HealthStatus: {:?}",
+            calls[1]
+        );
+
+        // A subsequent list must now send `.Health` directly: the flag was flipped back to false.
+        provider
+            .list()
+            .await
+            .expect("the remembered original template answers");
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(
+            calls[2].iter().any(|word| word.contains("{{.Health}}")),
+            "the flag must be back to false: the second list sends .Health: {:?}",
+            calls[2]
+        );
+        assert!(
+            !calls[2].iter().any(|word| word.contains(".HealthStatus")),
+            "the second list must not send .HealthStatus: {:?}",
+            calls[2]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_health_status_refusal_is_not_mistaken_for_a_health_refusal() {
+        // REGRESSION for the prefix bug: `"can't evaluate field Health"` is a prefix of
+        // `"can't evaluate field HealthStatus"`. A `.HealthStatus` refusal detail must not be
+        // classified as a `.Health` refusal, or the list would retry the very template that was
+        // just rejected (the `.HealthStatus` path) instead of the opposite one.
+        let detail = "failed to execute template: template: :1:81: executing \"\" at <.HealthStatus>: \
+                      can't evaluate field HealthStatus in type *formatter.ContainerContext";
+        let refusal = ShellError::container_command_failed("the command", detail);
+        assert!(
+            !commands::is_health_template_refusal(&refusal),
+            "a .HealthStatus refusal must not be read as a .Health refusal"
+        );
+        assert!(commands::is_health_status_refusal(&refusal));
+
+        // Behavioural half: the first `.Health` call fails with that `.HealthStatus` detail.
+        // The retry must ask for `.Health` (the opposite template), not `.HealthStatus`.
+        let recorder = Arc::new(RecordingRunner {
+            output: ps_row(),
+            ..RecordingRunner::with_script(&["health-status-rename"])
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "", &recorder);
+
+        provider
+            .list()
+            .await
+            .expect("the opposite template answers the mismatched refusal");
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2, "exactly one retry, never a loop: {calls:?}");
+        assert!(
+            calls[1].iter().any(|word| word.contains("{{.Health}}")),
+            "the retry must be the .Health template, never .HealthStatus: {:?}",
+            calls[1]
+        );
+        assert!(
+            !calls[1].iter().any(|word| word.contains(".HealthStatus")),
+            "the prefix bug must not send .HealthStatus on this retry: {:?}",
+            calls[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_namespace_switch_reprobes_the_health_column() {
+        // The flag belongs to the engine a namespace was served by. A new namespace may be served
+        // by a different engine, so the new provider must start from the default `.Health` probe
+        // instead of inheriting a latched `.HealthStatus` and sending a name that engine refuses.
+        let recorder = Arc::new(RecordingRunner {
+            output: ps_row(),
+            ..RecordingRunner::with_script(&["health-rename"])
+        });
+        let provider = build_provider(ContainerRuntime::Docker, "old", &recorder);
+
+        // Latch the source provider to `.HealthStatus`.
+        provider.list().await.expect("the renamed template answers");
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls[1].iter().any(|word| word.contains(".HealthStatus")),
+            "the source latched the new name: {:?}",
+            calls[1]
+        );
+
+        let switched = provider.with_namespace("new").expect("a valid namespace");
+        switched.list().await.expect("the fresh probe answers");
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 3, "one fresh probe, not a copied latch: {calls:?}");
+        assert!(
+            calls[2].iter().any(|word| word.contains("{{.Health}}")),
+            "the switched provider probes .Health first: {:?}",
+            calls[2]
+        );
+        assert!(
+            !calls[2].iter().any(|word| word.contains(".HealthStatus")),
+            "the switched provider must not inherit .HealthStatus: {:?}",
             calls[2]
         );
     }
