@@ -89,6 +89,16 @@ swatch on the dark card.
 
 #### Fixed
 
+- The container list answers a health-column rename in both directions: `.Health` refused by a
+  Docker v29 engine falls back to `.HealthStatus` once and remembers it, and an older engine that
+  refuses `.HealthStatus` falls back to `.Health` and forgets the rename — each path retries at most
+  once, and the two refusal shapes are told apart by their field boundaries so neither is mistaken
+  for the other (95637ffc). A namespace switch reprobes the column rather than carrying the old
+  engine's answer over.
+- A channel-budget refusal on the Docker volumes page now shows its arithmetic and the way out:
+  the dedicated sentence names held/limit and says to close some log streams or terminals, with the
+  budget's own detail kept beside it — the generic "session slots are in use" line had said neither
+  how full the connection was nor what to do (304a6633).
 - The last death window in the follow-stream watchdog is closed: a client that dies after A starts
   its child but before the PID reaches B no longer leaves a PPID-1 orphan. A's template now holds
   the child at a starting-line gate — it prints the marker, blocks on `read -r gate` on the exec
@@ -869,6 +879,8 @@ pool that rides a second connection when the first is one slot from full.
 
 #### 修复
 
+- **健康列改名双向回退：** `.Health` 被 v29 引擎拒绝时改问 `.HealthStatus` 并记住，旧引擎反过来拒绝 `.HealthStatus` 时退回 `.Health` 并忘掉记忆——每条路最多重试一次，两种拒绝靠字段名边界区分、互不误判，切命名空间时重新探测而非沿用旧引擎的答案（95637ffc）。
+- **卷页通道预算拒绝说出算术与出路：** 卷页改用预算专用渲染，显示 held/limit 与「先关闭部分日志流/终端再试」，并保留预算自己的 detail——此前通用的「会话名额已被占满」既不说连接多满、也不说怎么办（304a6633）。
 - **Docker v29 改名健康列：** 模板里 `.Health` 被拒时用改名后的列再问一次并记住引擎口味，窗口打开即满而不再是拒绝横幅（3de88aa）。
 - **无判定的命令不再止于「运行时拒绝 docker ps」：** 通道先于退出状态结束会在信封上标记，幂等读同连接再问一次（改变引擎的动词绝不重复），横幅与连接失败块把引擎原话画在摘要句下一行（c811b1d）。
 - **窗口回桌不再悬在桌外：** 最大化恢复与最小化显示都把记忆几何钳进当前工作区——转发窗半截标题与桌面变小两种情形都整窗落地（4c96c4b）。
