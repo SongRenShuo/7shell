@@ -150,6 +150,44 @@ describe("the volume list", () => {
   });
 });
 
+/**
+ * A channel budget refusal is not the generic "the server refused a channel" sentence: this build
+ * refused the open before the server ever saw it, and the envelope carries the held/limit
+ * arithmetic. The dedicated sentence says both the count and the way out, and the budget's own
+ * detail stays on the strip beside it rather than being lost to the better wording.
+ */
+describe("a channel budget refusal on the list", () => {
+  it("shows the held/limit and the way out, and keeps the detail on the strip", async () => {
+    // A detail with its own marker, distinct from the way-out sentence, so that seeing the way out
+    // cannot be mistaken for seeing the detail (I7: fixture values must not collide).
+    const detail = "this build's own channel budget refused volume_list: 8 of 8 held (exec:6, logs:2)";
+    listMock.mockRejectedValueOnce(
+      normalizeShellError(
+        {
+          code: "SSH-CHANNEL-REFUSED",
+          messageKey: "errors.ssh.channelRefused",
+          messageParams: { host: "10.101.78", port: "22", held: "8", limit: "8" },
+          detail,
+          origin: { subsystem: "ssh" },
+        },
+        "volume_list",
+      ),
+    );
+    await mount();
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-volumes-failure]"), "the page names the refusal").not.toBeNull();
+    });
+
+    const bannerText = document.querySelector("[data-volumes-failure]")?.textContent ?? "";
+    // The dedicated budget sentence, with the arithmetic and the way out — not the generic one.
+    expect(bannerText).toContain("8/8");
+    expect(bannerText).toContain("close some log streams or terminals and try again");
+    expect(bannerText).not.toContain("session slots are in use");
+    // The budget's own detail is still there to be read on the strip.
+    expect(bannerText).toContain(detail);
+  });
+});
+
 describe("the removal", () => {
   async function askRemove(): Promise<void> {
     const menu = useContextMenu();

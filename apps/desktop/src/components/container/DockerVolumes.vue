@@ -25,13 +25,12 @@ import { useI18n } from "vue-i18n";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import WbEmpty from "@/components/ui/WbEmpty.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
-import { describeShellError } from "@/i18n/errors";
 import { backend } from "@/lib/backend/api";
 import { asShellError, type ShellError } from "@/lib/backend/errors";
 import type { MenuEntry } from "@/lib/menu/types";
 import { TABLE, rowClass } from "@/lib/table";
 import { cn } from "@/lib/utils";
-import type { ContainerSession } from "@/stores/container";
+import { describeContainerError, isBudgetRefusal, type ContainerSession } from "@/stores/container";
 import type { VolumeSummary } from "@/types/container";
 
 const props = defineProps<{ session: ContainerSession }>();
@@ -64,7 +63,20 @@ function translate(key: string, params?: Record<string, string>): string {
 }
 
 function describe(error: ShellError): string {
-  return describeShellError(translate, error).message;
+  const rendered = describeContainerError(translate, error);
+  // A budget refusal gets its own sentence, with the held/limit arithmetic and the way out. The
+  // backend's own detail is still worth reading: it names what the budget actually said. Keep it
+  // beside that sentence rather than losing it to the dedicated wording. Every other failure
+  // renders exactly as before — the catalog's sentence, with the daemon's words in their own strip.
+  if (
+    isBudgetRefusal(error) &&
+    rendered.detail !== undefined &&
+    rendered.detail !== "" &&
+    rendered.detail !== rendered.message
+  ) {
+    return `${rendered.message} ${rendered.detail}`;
+  }
+  return rendered.message;
 }
 
 /**
