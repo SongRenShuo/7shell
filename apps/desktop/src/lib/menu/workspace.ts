@@ -35,7 +35,16 @@ import type { MenuEntry } from "./types";
 
 export interface TabMenuState {
   /** Which half of the workspace this is: neither page has a stream to reconnect. */
-  readonly kind: "terminal" | "files" | "inspect" | "settings" | "batch" | "container" | "kubernetes" | "vmware";
+  readonly kind:
+    | "terminal"
+    | "files"
+    | "workbench"
+    | "inspect"
+    | "settings"
+    | "batch"
+    | "container"
+    | "kubernetes"
+    | "vmware";
   /** `null` for a page, which has no stream of its own to have ended. */
   readonly status: "open" | "ended" | "failed" | null;
   /** Whether it is already drawing a browser: one with a handle must not be opened a second time. */
@@ -45,6 +54,13 @@ export interface TabMenuState {
   readonly total: number;
   /** How many terminal tabs in the strip are not open, which is what "connect all" would reach. */
   readonly reconnectable: number;
+  /**
+   * Whether handing this desktop to the system browser is a move the running host can make: only
+   * the desktop shell carries the embedded host, so a browser never sees the entry at all rather
+   * than seeing one that can only answer with an error.
+   */
+  readonly browserOpenable?: boolean;
+  /** Whether the tab's shell can be split: a terminal still authenticating has no pane to split. */
   readonly canSplit?: boolean;
 }
 
@@ -58,6 +74,9 @@ export interface TabMenuActions {
   readonly reconnect: () => void;
   readonly reconnectAll: () => void;
   readonly disconnect: () => void;
+  /** Hands the desktop to the system browser; present only where the state may ask for it. */
+  readonly openInBrowser?: () => void;
+  /** Splits the terminal beside or below itself; present only for a terminal's own menu. */
   readonly splitRight?: () => void;
   readonly splitDown?: () => void;
   readonly chooseSplit?: () => void;
@@ -69,6 +88,11 @@ export function canReconnect(state: TabMenuState): boolean {
     return false;
   }
   if (state.kind === "files") {
+    return !state.hasHandle;
+  }
+  // A workbench has no stream to end, so the handle is its whole answer: one there means the
+  // connection is up and there is nothing to retry, one gone means the open is the retry.
+  if (state.kind === "workbench") {
     return !state.hasHandle;
   }
   if (state.kind === "container" || state.kind === "kubernetes") {
@@ -271,6 +295,23 @@ export function tabMenu(state: TabMenuState, actions: TabMenuActions): MenuEntry
         run: () => actions.reconnect(),
       },
       { kind: "separator", id: "sep-close" },
+      ...closing,
+    ];
+  }
+
+  // A desktop tab is the one shape whose face can be drawn somewhere else: the desktop shell hands
+  // it to the system browser, the application's own tab collapses to a stub, and "open in browser"
+  // again just re-asks — the shell reuses its host or starts it again.
+  if (state.kind === "workbench" && state.browserOpenable === true) {
+    return [
+      {
+        kind: "action",
+        id: "open-in-browser",
+        labelKey: "menu.openInBrowser",
+        icon: ExternalLink,
+        run: () => actions.openInBrowser?.(),
+      },
+      { kind: "separator", id: "sep-browser" },
       ...closing,
     ];
   }

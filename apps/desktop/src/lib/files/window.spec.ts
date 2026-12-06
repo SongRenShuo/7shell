@@ -7,11 +7,16 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { UNMEASURED_ROWS, rowBands, rowWindow } from "./window";
+import { UNMEASURED_ROWS, gridBands, gridWindow, rowBands, rowWindow } from "./window";
 
 /** A listing of `count` rows, a screenful of `viewport`, rows `pitch` tall. */
 function windowAt(scrolled: number, options: Partial<Parameters<typeof rowWindow>[0]> = {}) {
   return rowWindow({ scrolled, viewport: 300, pitch: 30, count: 1000, overscan: 3, ...options });
+}
+
+/** The same, four tiles across and 90 pixels to a row: the grid's own fixture. */
+function gridAt(scrolled: number, options: Partial<Parameters<typeof gridWindow>[0]> = {}) {
+  return gridWindow({ scrolled, viewport: 300, pitch: 90, columns: 4, count: 1000, overscan: 3, ...options });
 }
 
 /** The whole content height, which the spacers and the drawn rows have to add up to. */
@@ -111,5 +116,99 @@ describe("the window over a long listing", () => {
   it("treats a scroll above the first row as the first row", () => {
     // A browser can report a negative scroll offset during an elastic overscroll.
     expect(windowAt(-120).first).toBe(0);
+  });
+});
+
+/**
+ * The same listing read across: the grid's rows are rows of tiles, and its arithmetic is the list's
+ * with the count divided by the number of columns. What is checked here is that the seams stay on a
+ * row boundary — a window that started in the middle of a row would place its tiles under the
+ * columns of the row above it.
+ */
+describe("the window over a grid", () => {
+  it("draws a screenful of whole rows at the top, with a spacer under them", () => {
+    const window = gridAt(0);
+
+    expect(window.first).toBe(0);
+    expect(window.before).toBe(0);
+    // 300px at 90 a row holds four rows of whole tiles: 16 tiles, plus the three rows of overscan
+    // below makes seven rows, which is 28 tiles.
+    expect(window.last).toBe(28);
+    expect(window.after).toBe((Math.ceil(1000 / 4) - 7) * 90);
+  });
+
+  it("starts the drawn tiles on a row boundary wherever it is scrolled to", () => {
+    for (const scrolled of [0, 45, 90, 135, 900, 3000]) {
+      const window = gridAt(scrolled);
+
+      expect(window.first % 4, `the first drawn tile of ${scrolled} is the first of its row`).toBe(0);
+      expect(window.before % 90, `the spacer above ${scrolled} is a whole number of rows`).toBe(0);
+      expect(window.after % 90, `and so is the one below`).toBe(0);
+    }
+  });
+
+  it("draws every tile of the row a scroll landed inside", () => {
+    // Halfway down the second row of tiles: the first row is entirely above the viewport, but the
+    // window keeps whole rows, so it starts at the row the scroll is in minus the overscan.
+    const window = gridAt(135);
+
+    expect(window.first).toBe(0);
+  });
+
+  it("covers the whole grid at the top and at the bottom", () => {
+    const rows = Math.ceil(1000 / 4);
+    for (const scrolled of [0, 900, rows * 90]) {
+      const window = gridAt(scrolled);
+      const drawnRows = (window.last - window.first) / 4;
+      expect(window.before + drawnRows * 90 + window.after, `the scroll height at ${scrolled}`).toBe(rows * 90);
+    }
+  });
+
+  it("never draws past the end, even when the last row is short", () => {
+    // 1001 tiles over four columns is 251 rows, the last of which holds one tile.
+    const window = gridWindow({ scrolled: 250 * 90, viewport: 300, pitch: 90, columns: 4, count: 1001, overscan: 0 });
+
+    expect(window.last).toBe(1001);
+  });
+
+  it("draws a screenful when nothing has been measured yet", () => {
+    const window = gridWindow({ scrolled: 0, viewport: 300, pitch: 0, columns: 0, count: 1000, overscan: 3 });
+
+    expect(window.first).toBe(0);
+    expect(window.last).toBe(UNMEASURED_ROWS);
+    expect(window.before + window.after).toBe(0);
+  });
+
+  it("draws nothing for an empty directory", () => {
+    expect(gridWindow({ scrolled: 0, viewport: 300, pitch: 90, columns: 4, count: 0, overscan: 3 })).toEqual({
+      first: 0,
+      last: 0,
+      before: 0,
+      after: 0,
+    });
+  });
+
+  it("places a tile at the column and row its index names", () => {
+    const bands = gridBands(["a", "b", "c", "d", "e"], {
+      start: 10,
+      pitch: 90,
+      columns: 4,
+      columnPitch: 80,
+      tileWidth: 76,
+      left: 6,
+    });
+
+    expect(bands).toEqual([
+      { path: "a", top: 10, bottom: 100, left: 6, right: 82 },
+      { path: "b", top: 10, bottom: 100, left: 86, right: 162 },
+      { path: "c", top: 10, bottom: 100, left: 166, right: 242 },
+      { path: "d", top: 10, bottom: 100, left: 246, right: 322 },
+      { path: "e", top: 100, bottom: 190, left: 6, right: 82 },
+    ]);
+  });
+
+  it("places no tiles when the grid has not been measured", () => {
+    expect(gridBands(["a"], { start: 0, pitch: 0, columns: 4, columnPitch: 80, tileWidth: 76, left: 0 })).toEqual([]);
+    expect(gridBands(["a"], { start: 0, pitch: 90, columns: 0, columnPitch: 80, tileWidth: 76, left: 0 })).toEqual([]);
   });
 });

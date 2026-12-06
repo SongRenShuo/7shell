@@ -3,6 +3,82 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
+ * The two families this build draws with, carried in the bundle rather than fetched.
+ *
+ * `--font-sans` has named Inter since this file was written and the family was never loaded: no
+ * `@font-face` existed anywhere in the repository, so the stack's first entry resolved to nothing
+ * and every window was drawn in the second — `Segoe UI` on Windows, the system face elsewhere. A
+ * stack whose first name is a fiction is worse than no stack, because the file says one thing and
+ * the screen says another.
+ *
+ * **In the bundle, not on a content delivery network, and the policy untouched.** `font-src 'self'
+ * data:` is what `tauri.conf.json` allows, and it is allowed deliberately: the interesting directive
+ * next to it is `style-src 'unsafe-inline'`, which the terminal needs because xterm.js writes its
+ * own stylesheet at runtime (see `scripts/tests/windowCsp.test.mjs`). Widening the policy to reach a
+ * font host would mean touching the one line that guard exists to hold still, so the files travel
+ * with the application instead — which is also what a program that has to work on a machine with no
+ * route out should do anyway.
+ *
+ * **Latin only, on purpose.** Both families are loaded as their `latin` and `latin-ext` subsets and
+ * nothing else: those are the two the interface's own text needs, and the rest of the ranges are
+ * ~150 KB of Cyrillic, Greek and Vietnamese that this build does not say anything in. Chinese,
+ * Japanese and Korean characters are *not* here at all — a CJK face is tens of megabytes and
+ * bundling one would make the download a different order of thing (see the stacks below, which end
+ * in the system's own CJK faces).
+ *
+ * The files are the variable cuts, so one file per subset covers every weight the interface asks
+ * for; `font-style: normal` is the only style, because nothing in this window is italic and an
+ * italic file nothing selects is weight carried for nothing.
+ *
+ * `font-display: swap` rather than `block`: a bundled file arrives fast, but a first paint that
+ * waits on a font is a window that looks broken for a moment, and the whole point of naming a
+ * fallback chain is that the chain is worth seeing.
+ */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/inter-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+    U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../assets/fonts/inter-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("../assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
+    U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("../assets/fonts/jetbrains-mono-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/*
  * Design tokens. Colours are declared once per theme in oklch and mapped into
  * Tailwind's namespace below, so a component only ever writes `bg-card` or
  * `text-muted-foreground` and never a literal colour.
@@ -58,6 +134,16 @@
   --completion-path: oklch(0.62 0.12 200);
   --completion-option: oklch(0.62 0.16 30);
   --completion-argument: oklch(0.58 0.08 220);
+  /*
+   * The sources a merged log draws prefixes for, one colour each, in the order the sources join.
+   * Colour is the only thing telling the prefixes apart inside one buffer — which container or
+   * which Compose service a line came from — so each has to be readable at a glance, and none of
+   * them may read as a status: these name "where the line came from", never "how it went".
+   */
+  --log-source-1: oklch(0.55 0.17 255);
+  --log-source-2: oklch(0.6 0.15 152);
+  --log-source-3: oklch(0.62 0.15 70);
+  --log-source-4: oklch(0.55 0.2 295);
   --ring: oklch(0.709 0 0);
   /*
    * What stands between the window and a dialog. A dark scrim in the light theme; in the dark one it
@@ -172,8 +258,355 @@
   --completion-path: oklch(0.78 0.1 200);
   --completion-option: oklch(0.76 0.15 35);
   --completion-argument: oklch(0.72 0.09 220);
+  --log-source-1: oklch(0.75 0.12 250);
+  --log-source-2: oklch(0.75 0.16 150);
+  --log-source-3: oklch(0.8 0.15 85);
+  --log-source-4: oklch(0.72 0.16 300);
   --ring: oklch(0.6208 0.0075 277.1);
   --overlay: color-mix(in oklch, var(--background) 70%, transparent);
+}
+
+/*
+ * The Semi token layer — the desktop's one fact source for colour.
+ *
+ * Phase five re-pointed the desktop at the Semi Design token system: the same `--semi-*` naming
+ * the reference desktop's stylesheet speaks, with the values the reference image's measured tokens
+ * gave. Everything the desktop's chrome draws reads from here, through the
+ * `--workbench-*` family below, and the direction is one way — **`--workbench-*` derives from
+ * `--semi-*`; nothing in the workbench layer writes a colour of its own.** The guard that keeps
+ * the arrow one-way is `WorkbenchPane.spec.ts` (it reads this file's text); a definition emptied
+ * here turns that guard red rather than silently greying the desktop.
+ *
+ * The palette steps are written as RGB triplets — the reference's own convention
+ * (`--semi-brand-5: 0,102,255`) — so an alpha combination is `rgba(var(--semi-x), a)` and no
+ * colour is written
+ * twice. The triplets that carry a hex in their comment are the measured values; the rest of a
+ * ramp interpolates between two measured anchors and says so.
+ *
+ * `:root` carries the light ramp; `.dark` re-points the greys and the semantic colours at the
+ * reference's dark values (grey inverts 0↔9; the brand blue does not move). The semantic aliases
+ * are declared
+ * once, in `:root`: a custom property is substituted where it is *declared*, and that is the
+ * document root — so re-pointing the triplets on the same element re-points every alias with them.
+ */
+:root {
+  /* The white/black pair the wallpaper's opacity language is written in (the reference bg-white-10 …). */
+  --semi-white: 255, 255, 255;
+  --semi-black: 0, 0, 0;
+
+  /*
+   * The brand blue, 0 lightest → 9 deepest. 5 is the reference brand (`#0066FF`, measured) and 4
+   * is
+   * the hover step (`#3388FF`, measured); the remaining steps interpolate between the two anchors
+   * and the theme-neutral ends.
+   */
+  --semi-brand-0: 240, 247, 255; /* #f0f7ff derived */
+  --semi-brand-1: 223, 234, 255; /* #dfeaff derived */
+  --semi-brand-2: 193, 218, 255; /* #c1daff derived */
+  --semi-brand-3: 137, 191, 255; /* #89bfff derived */
+  --semi-brand-4: 51, 136, 255; /* #3388ff measured (primary hover) */
+  --semi-brand-5: 0, 102, 255; /* #0066ff measured (brand) */
+  --semi-brand-6: 0, 92, 230; /* #005ce6 derived (primary active) */
+  --semi-brand-7: 0, 78, 194; /* #004ec2 derived */
+  --semi-brand-8: 0, 61, 153; /* #003d99 derived */
+  --semi-brand-9: 0, 45, 112; /* #002d70 derived */
+
+  /*
+   * The neutral grey, light ramp: 0 the page bottom (#F8F8F8) through 9 the deepest text
+   * (#0E0E0F). Measured at 0/1/2/5/8/9; 3/4/6/7 interpolate.
+   */
+  --semi-grey-0: 248, 248, 248; /* #f8f8f8 measured (page bottom) */
+  --semi-grey-1: 242, 243, 244; /* #f2f3f4 measured (app bottom) */
+  --semi-grey-2: 194, 195, 196; /* #c2c3c4 measured */
+  --semi-grey-3: 159, 160, 161; /* #9fa0a1 derived */
+  --semi-grey-4: 124, 125, 126; /* #7c7d7e derived */
+  --semi-grey-5: 90, 91, 92; /* #5a5b5c measured (tertiary text) */
+  --semi-grey-6: 69, 71, 73; /* #454749 derived */
+  --semi-grey-7: 48, 50, 52; /* #303234 derived */
+  --semi-grey-8: 27, 29, 31; /* #1b1d1f measured */
+  --semi-grey-9: 14, 14, 15; /* #0e0e0f measured (deepest text) */
+
+  /* The semantic colours, light face (measured). */
+  --semi-danger: 230, 0, 35; /* #e60023 measured */
+  --semi-success: 0, 158, 97; /* #009e61 measured */
+  --semi-warning: 255, 161, 0; /* #ffa100 measured */
+
+  /*
+   * Semantic aliases — the names the reference's components actually read. Hover and active are one ramp
+   * step away from the base (the brand's own 5→4 relationship); the `-light-*` trio is the "pale
+   * ground, deep text" combination every Tag/Banner/row selection wears.
+   */
+  --semi-color-primary: rgba(var(--semi-brand-5), 1);
+  --semi-color-primary-hover: rgba(var(--semi-brand-4), 1);
+  --semi-color-primary-active: rgba(var(--semi-brand-6), 1);
+  --semi-color-primary-light-default: rgba(var(--semi-brand-5), 0.12);
+  --semi-color-primary-light-hover: rgba(var(--semi-brand-5), 0.16);
+  --semi-color-primary-light-active: rgba(var(--semi-brand-5), 0.2);
+  --semi-color-danger: rgba(var(--semi-danger), 1);
+  --semi-color-danger-hover: color-mix(in srgb, rgba(var(--semi-danger), 1) 88%, rgb(var(--semi-white)));
+  --semi-color-danger-active: color-mix(in srgb, rgba(var(--semi-danger), 1) 88%, rgb(var(--semi-black)));
+  --semi-color-danger-light-default: rgba(var(--semi-danger), 0.12);
+  --semi-color-danger-light-hover: rgba(var(--semi-danger), 0.16);
+  --semi-color-danger-light-active: rgba(var(--semi-danger), 0.2);
+  --semi-color-success: rgba(var(--semi-success), 1);
+  --semi-color-success-hover: color-mix(in srgb, rgba(var(--semi-success), 1) 88%, rgb(var(--semi-white)));
+  --semi-color-success-active: color-mix(in srgb, rgba(var(--semi-success), 1) 88%, rgb(var(--semi-black)));
+  --semi-color-success-light-default: rgba(var(--semi-success), 0.12);
+  --semi-color-success-light-hover: rgba(var(--semi-success), 0.16);
+  --semi-color-success-light-active: rgba(var(--semi-success), 0.2);
+  --semi-color-warning: rgba(var(--semi-warning), 1);
+  --semi-color-warning-hover: color-mix(in srgb, rgba(var(--semi-warning), 1) 88%, rgb(var(--semi-white)));
+  --semi-color-warning-active: color-mix(in srgb, rgba(var(--semi-warning), 1) 88%, rgb(var(--semi-black)));
+  --semi-color-warning-light-default: rgba(var(--semi-warning), 0.14);
+  --semi-color-warning-light-hover: rgba(var(--semi-warning), 0.2);
+  --semi-color-warning-light-active: rgba(var(--semi-warning), 0.28);
+
+  /* The modal hairline: grey-9 at 6% is the 1px outline the reference draws around a floating app panel. */
+  --semi-color-border-modal: rgba(var(--semi-grey-9), 0.06);
+
+  /* Radius: the Semi control step, measured 6px — inputs, buttons, menus, dropdown cards. */
+  --semi-border-radius-medium: 6px;
+
+  /* Shadows, the three measured reference recipes, one per kind of floating thing. They are said once
+     and do not follow the theme: a shadow falling on a picture cannot follow the host's theme. */
+  --semi-shadow-app:
+    0 15px 20px rgba(0, 0, 0, 0.08), 8px 8px 16px -6px rgba(3, 3, 3, 0.08), 1px 12px 42px -4px rgba(10, 10, 10, 0.08);
+  --semi-shadow-elevated: 0 10px 20px rgba(0, 0, 0, 0.08), 0 10px 40px rgba(0, 0, 0, 0.12);
+  --semi-shadow-dropdown: 0 12px 42px -4px rgba(20, 23, 26, 0.12), 0 8px 18px -6px rgba(20, 23, 26, 0.2);
+
+  /* Motion: Semi's three duration tiers (90ms / .12s / .18s) and its three easings, measured. */
+  --semi-dur-fastest: 90ms;
+  --semi-dur-fast: 120ms;
+  --semi-dur-moderate: 180ms;
+  --semi-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --semi-ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --semi-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/*
+ * The dark face of the fact source: the grey ramp inverted (reference dark, measured at the ends
+ * #0C0C0D → #F8F8F8) and the semantic colours at their measured dark values. The brand blue does
+ * not follow the theme, so it is not repeated here.
+ */
+.dark {
+  --semi-grey-0: 12, 12, 13; /* #0c0c0d measured (dark page bottom) */
+  --semi-grey-1: 27, 29, 31; /* #1b1d1f (light 8 inverted) */
+  --semi-grey-2: 48, 50, 52; /* #303234 (light 7 inverted) */
+  --semi-grey-3: 69, 71, 73; /* #454749 (light 6 inverted) */
+  --semi-grey-4: 90, 91, 92; /* #5a5b5c (light 5 inverted) */
+  --semi-grey-5: 124, 125, 126; /* #7c7d7e (light 4 inverted) */
+  --semi-grey-6: 159, 160, 161; /* #9fa0a1 (light 3 inverted) */
+  --semi-grey-7: 194, 195, 196; /* #c2c3c4 (light 2 inverted) */
+  --semi-grey-8: 242, 243, 244; /* #f2f3f4 (light 1 inverted) */
+  --semi-grey-9: 248, 248, 248; /* #f8f8f8 measured (dark text brightest) */
+
+  --semi-danger: 237, 63, 83; /* #ed3f53 measured */
+  --semi-success: 48, 180, 127; /* #30b47f measured */
+  --semi-warning: 255, 192, 67; /* #ffc043 measured */
+
+  --semi-color-border-modal: rgba(var(--semi-white), 0.1);
+}
+
+/*
+ * Desktop workbench chrome.
+ *
+ * The desktop's own surfaces — the windows, the taskbar, the starter, the menus — do not wear the
+ * interface's theme tokens. This block family is theirs: one place where the desktop's colours are
+ * named, so the chrome can be reskinned without touching a component.
+ *
+ * Since phase five every value here is a *derivation* of the `--semi-*` layer above — the workbench
+ * family names `var(--semi-*)` and writes no colour of its own; the one-way arrow is guarded by
+ * `WorkbenchPane.spec.ts`. The colour face is split in three. The **shared** block below holds
+ * everything that does not follow the theme: the accent, the wallpapers, the motion, the shadows,
+ * the radii, and the fixed wallpaper-text pair. The **`:root`** block is the light host's face —
+ * pale glass, deep text — and the **`.dark`** block is the dark host's; both also carry the menu
+ * skin now, because a Semi dropdown is a theme-faced card (white over a light host, dark over a
+ * dark one) rather than a colour of its own.
+ *
+ * One semantic line cuts across the split and is not negotiable: **text standing on a picture is
+ * white, whatever the host's theme says.** The wallpaper is a picture; a light theme's near-black
+ * labels on it are the "nothing is legible" state the first release actually shipped. So the fixed
+ * pair `--workbench-on-wallpaper` / `--workbench-on-wallpaper-muted` is declared once, in the
+ * shared block, and deliberately *not* repeated in either theme block — a theme block that forgets
+ * a token quietly keeps the other theme's value, and here that is exactly the point. The pane sets
+ * `data-workbench-on-picture` when it draws a backdrop, and the remap block re-points the whole
+ * chrome at the fixed pair and the dark glass: on a picture, the desktop keeps the face it has
+ * always worn. The menu tokens are deliberately *absent* from the remap — a dropdown is a floating
+ * card, not paint on the picture, and it keeps the host's face the way the reference's own dropdowns do.
+ */
+:root,
+.dark {
+  /* The desktop's accent: the Semi brand itself, the blue every menu mark, running bar and
+     selection ring wears (one-way guard: this line must keep its var() reference). */
+  --workbench-accent: rgba(var(--semi-brand-5), 1);
+  /* The one red the chrome itself draws: the close button under the pointer, the unread badge. */
+  --workbench-danger: var(--semi-color-danger);
+  /* The threshold amber the widgets wear at 90-95% usage. */
+  --workbench-warning: var(--semi-color-warning);
+  /* The running-and-healthy green the state tags wear. */
+  --workbench-success: var(--semi-color-success);
+  /*
+   * The window panel: solid, because the window chrome dropped its blur when it went Semi — a
+   * translucent value behind an opaque-content window would show the desk through. Glass surfaces
+   * that still want translucency keep their own tokens; this one is the app base, per theme.
+   */
+  --workbench-panel: rgba(var(--semi-white), 1);
+
+  /*
+   * The fixed wallpaper-text pair: white, and the step dimmer under it. Declared here, in the
+   * shared block, and in neither theme block — see the semantic line above.
+   */
+  --workbench-on-wallpaper: #ffffff;
+  --workbench-on-wallpaper-muted: #e1e1e1;
+
+  /* The four backdrops the session editor can choose, said here rather than in the pane. */
+  --workbench-wallpaper-aurora: linear-gradient(165deg, #1e1b4b 0%, #312e81 45%, #155e75 100%);
+  --workbench-wallpaper-dawn: linear-gradient(165deg, #431407 0%, #9a3412 55%, #b45309 100%);
+  --workbench-wallpaper-forest: linear-gradient(165deg, #052e16 0%, #14532d 55%, #3f6212 100%);
+  --workbench-wallpaper-plain: none;
+
+  /*
+   * Motion. Semi keeps three duration tiers and three easings and every transition picks from
+   * them; the workbench drawers are thin aliases over the Semi tokens above, so the desktop and
+   * the interface cannot drift apart in pace.
+   */
+  --wb-dur-fast: var(--semi-dur-fastest);
+  --wb-dur-base: var(--semi-dur-fast);
+  --wb-dur-slow: var(--semi-dur-moderate);
+  --wb-ease-standard: var(--semi-ease-in-out);
+  --wb-ease-out: var(--semi-ease-out);
+
+  /*
+   * Shadows, three of them, one per kind of floating thing — each the measured reference recipe, named
+   * once in the Semi layer above. A shadow that follows the theme would be a shadow that follows
+   * the host's theme while it falls on a picture; one recipe for both faces is the honest answer.
+   */
+  --wb-shadow-app: var(--semi-shadow-app);
+  --wb-shadow-elevated: var(--semi-shadow-elevated);
+  --wb-shadow-dropdown: var(--semi-shadow-dropdown);
+
+  /*
+   * The icon-label shadow: the reference's two-layer recipe (`0 1px 6px rgba(0,0,0,.2), 0 0 4px rgba(0,0,0,.5)`)
+   * — a soft drop plus a halo — which is what keeps white text readable on any wallpaper.
+   */
+  --wb-shadow-text-picture: 0 1px 6px rgba(0, 0, 0, 0.2), 0 0 4px rgba(0, 0, 0, 0.5);
+
+  /*
+   * Radii, derived from the corner style like every other radius here: at the default corner style
+   * they land on the adopted reference tiers collapsed for a tool's context (window 12px, content 8px),
+   * and a smaller corner style shrinks them by the same ratio — square is still square everywhere.
+   * The third step is the control step: at the default corner style it is exactly the Semi
+   * `--semi-border-radius-medium` (6px), and it shrinks with the corner style the same way.
+   */
+  --wb-radius-window: calc(var(--radius) * 1.2);
+  --wb-radius-content: calc(var(--radius) * 0.8);
+  --wb-radius-control: calc(var(--radius) * 0.6);
+}
+
+/*
+ * The light host's face: the chrome over the interface's own surface. Glass goes pale; the text
+ * that stands on it goes grey-9 deep. The desktop without a wallpaper is this face. Every value is
+ * a Semi derivation: the near-white glasses are the white pair over the greys, the hover wash and
+ * the hairline are grey-9 at an alpha, and the focus outline is the brand — D2 moved the focus ring
+ * to the blue with everything else that "selected" means.
+ */
+:root {
+  /* The window pane: pale glass under the blur. */
+  --workbench-glass: rgba(var(--semi-white), 0.85);
+  /* The hairline every glass surface draws around itself (the reference 8% edge, on grey-9). */
+  --workbench-glass-border: rgba(var(--semi-grey-9), 0.08);
+  /* Text that stands on the chrome's own glass: grey-9, not a wallpaper's white. */
+  --workbench-on-picture: rgba(var(--semi-grey-9), 1);
+  /* The step dimmer, for labels that yield to the tiles beside them (Semi's tertiary text). */
+  --workbench-on-picture-muted: rgba(var(--semi-grey-5), 1);
+  /* The wash a hover lays over a glass surface. */
+  --workbench-wash-hover: rgba(var(--semi-grey-9), 0.08);
+  /* The keyboard focus outline: the brand blue. */
+  --workbench-focus-outline: rgba(var(--semi-brand-5), 0.9);
+
+  /* Elevation inside the desktop, brightest first: the bars, the sheets, the raised hover. */
+  --workbench-surface-1: rgba(var(--semi-white), 0.82);
+  --workbench-surface-2: rgba(var(--semi-white), 0.95);
+  --workbench-surface-3: rgba(var(--semi-grey-9), 0.08);
+
+  /*
+   * The Semi dropdown skin, for the context menu's desktop tone: a theme-faced card — white here —
+   * with its own hairline, its own hover wash and its own quiet text, all said per theme because
+   * the menu keeps the host's face over a wallpaper rather than wearing the remap.
+   */
+  --workbench-menu-bg: rgba(var(--semi-white), 1);
+  --workbench-menu-border: rgba(var(--semi-grey-9), 0.08);
+  --workbench-menu-text: rgba(var(--semi-grey-9), 1);
+  --workbench-menu-text-muted: rgba(var(--semi-grey-5), 1);
+  --workbench-menu-hover: rgba(var(--semi-grey-9), 0.06);
+  --workbench-menu-separator: rgba(var(--semi-grey-9), 0.08);
+}
+
+/*
+ * The dark host's face: the reference's dark values — the glass is the dark page grey at the dock's own
+ * transparency, the text is dark grey-9, the washes are the white pair. The pairing rule the rest
+ * of this file holds (a theme block that forgets a token quietly keeps the other theme's value) is
+ * why every theme-following token is repeated here even where the value reads the same.
+ */
+.dark {
+  /* The window pane: the dark page grey under a blur, at the reference dock's own depth. */
+  --workbench-glass: rgba(var(--semi-grey-0), 0.62);
+  /* The hairline every glass surface draws around itself (white at 8%). */
+  --workbench-glass-border: rgba(var(--semi-white), 0.08);
+  /* Text that stands on the chrome's own glass in the dark host (dark grey-9, #f8f8f8). */
+  --workbench-on-picture: rgba(var(--semi-grey-9), 1);
+  /* The step dimmer, for labels that yield to the tiles beside them (dark grey-6). */
+  --workbench-on-picture-muted: rgba(var(--semi-grey-6), 1);
+  /* The white wash a hover lays over a glass surface. */
+  --workbench-wash-hover: rgba(var(--semi-white), 0.12);
+  /* The keyboard focus outline: the brand's lighter step, which reads on dark glass. */
+  --workbench-focus-outline: rgba(var(--semi-brand-4), 0.9);
+
+  /* Elevation inside the desktop, darkest first: the bars, the sheets, the raised hover. */
+  --workbench-surface-1: rgba(var(--semi-grey-0), 0.55);
+  --workbench-surface-2: rgba(var(--semi-grey-1), 0.94);
+  --workbench-surface-3: rgba(var(--semi-white), 0.12);
+  /* The window panel over a dark host: the app base, solid. */
+  --workbench-panel: rgba(var(--semi-grey-1), 1);
+
+  /* The Semi dropdown skin over a dark host: a dark grey card and its white hairline. */
+  --workbench-menu-bg: rgba(var(--semi-grey-2), 1);
+  --workbench-menu-border: rgba(var(--semi-white), 0.1);
+  --workbench-menu-text: rgba(var(--semi-grey-9), 1);
+  --workbench-menu-text-muted: rgba(var(--semi-grey-6), 1);
+  --workbench-menu-hover: rgba(var(--semi-white), 0.08);
+  --workbench-menu-separator: rgba(var(--semi-white), 0.1);
+}
+
+/*
+ * On a picture, the chrome keeps the face it has always worn: dark glass, white text, the white
+ * washes. The pane sets `data-workbench-on-picture` when it draws a backdrop, and this block re-
+ * points every theme-following token at the values that read on a picture — the text at the fixed
+ * pair, the surfaces at the dark face, the focus ring at the brand step that reads on dark glass.
+ * A light host's chrome does not follow its theme onto the wallpaper; that is the semantic line
+ * the split exists to protect. The menu tokens are not here on purpose: a dropdown keeps the
+ * host's face (see the theme blocks).
+ *
+ * The block is written after both theme faces and carries one attribute's specificity, the same as
+ * `:root` — later wins, so a light host with a wallpaper draws dark glass exactly as a dark host
+ * does.
+ */
+[data-workbench-on-picture] {
+  --workbench-glass: rgba(var(--semi-grey-0), 0.62);
+  --workbench-glass-border: rgba(var(--semi-white), 0.08);
+  --workbench-on-picture: var(--workbench-on-wallpaper);
+  --workbench-on-picture-muted: var(--workbench-on-wallpaper-muted);
+  --workbench-wash-hover: rgba(var(--semi-white), 0.12);
+  --workbench-focus-outline: rgba(var(--semi-brand-4), 0.9);
+  --workbench-surface-1: rgba(var(--semi-grey-0), 0.55);
+  --workbench-surface-2: rgba(var(--semi-grey-1), 0.94);
+  --workbench-surface-3: rgba(var(--semi-white), 0.12);
+  /*
+   * The window panel over a picture: the pane re-asks for its blur here, because a solid panel
+   * on a wallpaper would read as a hole in the picture — this stays glass, a step more solid
+   * than the surfaces, so the window's content still owns the contrast.
+   */
+  --workbench-panel: rgba(var(--semi-grey-0), 0.8);
 }
 
 /*
@@ -787,8 +1220,30 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.4);
 
-  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
+  /* The desktop's own two steps — the window frame and the content inside it — so the chrome's
+     roundness is named by the same token the rest of the interface derives its radius from. */
+  --radius-wb-window: var(--wb-radius-window);
+  --radius-wb-content: var(--wb-radius-content);
+
+  /*
+   * The two stacks, ending in the system's own Chinese faces rather than in a bundled one.
+   *
+   * Neither family above carries a CJK glyph, and that is the design: an interface that is read in
+   * Chinese needs a Chinese face, and the ones people already have are better hinted for their own
+   * platform and cost the download nothing. The three named here are the three that matter — PingFang
+   * on macOS, YaHei on Windows, Noto Sans CJK on Linux — and they sit *after* the Latin families so
+   * that a browser falls through to them only for the characters the Latin cut does not have. A
+   * Chinese face first would draw the Latin text in it too, which is the look this stack exists to
+   * avoid.
+   *
+   * `--font-mono` keeps its own order for the same reason, with one addition the proportional stack
+   * does not need: a monospaced terminal that renders Chinese in a proportional face loses the grid
+   * the pane is drawn on, so the CJK faces come before the final `monospace` keyword rather than
+   * after the system keyword.
+   */
+  --font-sans: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono:
+    "JetBrains Mono", Consolas, ui-monospace, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
 }
 
 @layer utilities {
@@ -801,6 +1256,75 @@
   .rounded {
     border-radius: var(--radius-sm);
   }
+
+  /*
+   * Numbers get their own track, apart from the monospace one.
+   *
+   * `tabular-nums` keeps digits the same width so a reading that changes every couple of seconds
+   * does not shuffle the line it sits in; `font-mono` is for paths, commands, code and error codes
+   * — things that are quoted. A dynamic reading wearing `font-mono` drags its whole cell into
+   * monospace to get what this one class gives it, and the two were drifting apart: the widgets
+   * said `tabular-nums`, the pages said `font-mono`, and both were answers to the same question.
+   * Numbers-and-units wear `.nums`; what stays `font-mono` is what gets copied as text.
+   */
+  .nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * The skeleton: a grey block that breathes, mirroring the shape it stands in for.
+   *
+   * It is only for a page whose structure is known before its data is — a first read of a window
+   * whose sections are always the same — because a skeleton of the wrong shape is a promise the
+   * page then breaks. A single thing being waited for keeps the spinner; a wait under a second
+   * draws no indicator at all, because an indicator that flashes past is noise about nothing.
+   */
+  .skeleton {
+    background-color: var(--color-muted);
+    border-radius: var(--radius-sm);
+    animation: skeleton-breathe 1.5s var(--semi-ease-in-out) infinite;
+  }
+
+  /*
+   * The empty state: one sentence about why there is nothing here, and the action that leaves it.
+   *
+   * It is a layout, not a look: centred, roomy, in the muted voice, with the gap between sentence
+   * and action the group rhythm fixes at one step. The action is the consumer's own button — an
+   * empty state without a way out ("去连接/去创建/重试") is a dead end drawn in grey.
+   */
+  .state-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 1.5rem 1rem;
+    text-align: center;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: var(--color-muted-foreground);
+  }
+}
+
+/*
+ * The skeleton's breath. Said beside the utilities layer rather than inside it, the way the other
+ * keyframes in this file stand beside the classes that call them.
+ */
+@keyframes skeleton-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
 }
 
 @layer base {
@@ -808,6 +1332,40 @@
   body,
   #app {
     height: 100%;
+  }
+
+  /*
+   * The scrollbar, everywhere, is the app's own: thin, translucent, and rounded, never the
+   * platform's wide bright bar pressed against a panel's border. This is the global default —
+   * a panel opts out with an explicit rule of its own, and `.scroll-thin` below remains as the
+   * named alias for callers that want to say so.
+   *
+   * `scrollbar-gutter` on the root keeps the track's width reserved even before a page overflows,
+   * so a page that grows into scrolling does not shift its layout sideways.
+   */
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--foreground) 30%, transparent) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: color-mix(in oklch, var(--foreground) 30%, transparent);
+    background-clip: padding-box;
   }
 
   body {
@@ -996,5 +1554,91 @@
   .row-located {
     animation: none;
     background-color: color-mix(in oklch, var(--color-primary) 14%, transparent);
+  }
+}
+
+/*
+ * The desk on a narrow window: the shell's one width breakpoint.
+ *
+ * A 1366×768 laptop, or a 1280×800 remote session, is narrower than the desktop was drawn for. The
+ * desktop does not shrink to fit one — it overlaps itself: the doors wrap under the widgets column
+ * and the taskbar's cells run off the end of a bar that clips. This block is the whole answer, and
+ * it is deliberately the only width query in the application:
+ *
+ * - **Only the desk's own furniture answers to the window.** The icons, the widgets column and the
+ *   taskbar *are* the window; everything inside a window is drawn at that window's width, which is
+ *   a container's question (`@container` on the page's own root, per pane). A page that started
+ *   answering to the window here would be the media-query magic this decision rules out.
+ * - **Nothing is taken away, everything is re-stacked.** The cards that ran down the right edge lie
+ *   along the floor and scroll sideways; the doors give up the column they were reserving for them;
+ *   the power button keeps its icon, its title and its name, and only its word goes.
+ * - **1100px, with the plain `max-width` spelling.** `.98` is how "everything below the threshold"
+ *   is said in a max-width query: `1100px` would also catch the width the desktop keeps wide, and
+ *   the two halves would disagree by the one pixel nobody notices last. `styles/narrowShell.spec.ts`
+ *   pins the figure, the single-query rule, and the markup this block reaches.
+ *
+ * The rem is deliberate where a figure can be read as one: the cards' strip is sized against the
+ * strip itself, not against the window, so a person who has raised the interface's text size gets a
+ * strip that grew with it.
+ */
+@media (max-width: 1099.98px) {
+  /*
+   * The doors: the column the widgets occupied is gone (they are on the floor now), so the desk
+   * stops padding for it, and the grid is told to fill the width it has rather than the 5.5rem
+   * cells autofill would have used — a narrow desk fits one and a half cells, and the half is a
+   * door nobody can read.
+   *
+   * The bottom padding is the strip's room. The cards float over the desk's floor, and a desk whose
+   * last row of doors could not be scrolled clear of them would be a row under glass — the same
+   * failure the column's own reservation exists to prevent, moved to the other edge.
+   */
+  [data-workbench-desktop] {
+    padding-right: 0.5rem;
+    padding-bottom: 7rem;
+  }
+
+  [data-workbench-icons] {
+    grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr));
+    gap: 0.25rem;
+    padding: 0.375rem;
+  }
+
+  [data-workbench-icon] {
+    width: 100%;
+    height: 4.5rem;
+  }
+
+  /*
+   * A card in the strip keeps its own width rather than sharing the strip's, so four of them scroll
+   * sideways instead of squeezing into four unreadable slivers. The card's own rule reads the
+   * variable (`WorkbenchWidgets.vue`), and the fallback there is the column's behaviour.
+   */
+  [data-workbench-widgets] {
+    --wb-widgets-direction: row;
+    --wb-widgets-width: auto;
+    --wb-widgets-inset-top: auto;
+    --wb-widgets-inset-x: 8px;
+    --wb-widgets-inset-bottom: 8px;
+    --wb-widget-flex: 0 0 11rem;
+
+    overflow-x: auto;
+    overflow-y: hidden;
+    /* The strip scrolls sideways, so its own scrollbar is the affordance: thin, and only there
+       once there is more than the floor can show. */
+    scrollbar-width: thin;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /*
+   * The desktop's motion — the window settling into place and folding away, the starter's fade, the
+   * icon press feedback — is decoration. Under a system-wide calm-motion request the states still
+   * apply, instantly: nothing functional is lost, nothing moves.
+   */
+  [data-workbench-shell] .workbench-window,
+  [data-workbench-shell] [data-workbench-starter],
+  [data-workbench-shell] [data-workbench-icon] {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

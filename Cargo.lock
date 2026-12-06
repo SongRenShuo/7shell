@@ -5241,12 +5241,14 @@ dependencies = [
  "async-trait",
  "log",
  "portable-pty",
+ "russh",
  "serde",
  "serde_json",
  "sevenshell-error",
  "sevenshell-ssh",
  "sevenshell-term",
  "sevenshell-types",
+ "tempfile",
  "tokio",
  "uuid",
 ]
@@ -5291,6 +5293,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "log",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
@@ -5308,6 +5311,7 @@ dependencies = [
  "sevenshell-term",
  "sevenshell-types",
  "sevenshell-vault",
+ "sevenshell-web",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -5462,6 +5466,7 @@ name = "sevenshell-ssh"
 version = "0.7.1"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.3.4",
  "russh",
  "serde",
  "sevenshell-error",
@@ -5574,6 +5579,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tower",
  "tower-http",
  "uuid",
 ]

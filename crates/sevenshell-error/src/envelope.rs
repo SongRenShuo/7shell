@@ -33,6 +33,8 @@ pub enum Subsystem {
     Vmware,
     /// A Kubernetes API server and the kubeconfig used to reach it.
     K8s,
+    /// The desktop workbench a `linuxDesk` session opens onto.
+    Workbench,
     Fs,
     Store,
     Policy,
@@ -48,6 +50,7 @@ impl Subsystem {
             Self::Ssh => "ssh",
             Self::Sftp => "sftp",
             Self::Rdp => "rdp",
+            Self::Workbench => "workbench",
             Self::Terminal => "terminal",
             Self::Container => "container",
             Self::Vmware => "vmware",
@@ -390,6 +393,33 @@ impl ShellError {
             .with_detail(detail)
     }
 
+    /// The server refused to open a channel on a connection that is up.
+    ///
+    /// Distinct from [`Self::ssh_channel_failed`] on purpose: a refused channel-open means the
+    /// connection's session slots are occupied (a server's `MaxSessions`), so the same request
+    /// sent again immediately meets the same refusal. Callers are expected to back off, and the
+    /// detail carries the refusal the server named.
+    pub fn ssh_channel_refused(host: &str, port: u16, detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::SshChannelRefused, ssh_origin(host, port))
+            .with_param("host", host)
+            .with_param("port", port.to_string())
+            .with_detail(detail)
+    }
+
+    /// A reconnection is paused because the last attempts to this host failed.
+    ///
+    /// The `seconds` parameter says how long until the next attempt is allowed. The envelope is
+    /// a fast, honest answer for callers that would otherwise queue up against a host that is
+    /// already refusing connections.
+    pub fn ssh_backoff(host: &str, port: u16, seconds: u64, failures: u32, detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::SshBackoff, ssh_origin(host, port))
+            .with_param("host", host)
+            .with_param("port", port.to_string())
+            .with_param("seconds", seconds.to_string())
+            .with_param("failures", failures.to_string())
+            .with_detail(detail)
+    }
+
     // -- Terminal transports (Telnet, serial, local shells) ----------------
 
     /// A Telnet console could not be reached. The peer is the address the person typed; the
@@ -450,6 +480,39 @@ impl ShellError {
             .with_outcome(OperationOutcome::NotSent)
     }
 
+    // -- Workbench ---------------------------------------------------------
+
+    /// The machine refused a power action the workbench asked for, or reported that it failed.
+    ///
+    /// What the machine said travels as the detail; it is the server's own reply text about a
+    /// command this build chose, so it names a problem on the far side rather than a secret.
+    pub fn workbench_power_failed(detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::WorkbenchPowerFailed, Origin::new(Subsystem::Workbench))
+            .with_detail(detail)
+            .with_outcome(OperationOutcome::Sent)
+    }
+
+    /// The machine refused to end a process the monitor's page asked about, or reported failure.
+    ///
+    /// Same reading as the power action's failure: the detail is the server's own reply about a
+    /// command this build chose — typically "no such process", which is somebody's answer rather
+    /// than a secret.
+    /// The machine refused a service action the system panel asked for, or reported a failure.
+    ///
+    /// The detail is the server's own words about a command this build chose — typically "Unit …
+    /// not found" or a permission refusal — which is an answer rather than a secret.
+    pub fn service_action_failed(detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::ServiceActionFailed, Origin::new(Subsystem::Ssh))
+            .with_detail(detail)
+            .with_outcome(OperationOutcome::Sent)
+    }
+
+    pub fn process_kill_failed(detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::ProcessKillFailed, Origin::new(Subsystem::Ssh))
+            .with_detail(detail)
+            .with_outcome(OperationOutcome::Sent)
+    }
+
     // -- SFTP --------------------------------------------------------------
 
     pub fn sftp_not_found(remote_path: &str) -> Self {
@@ -499,6 +562,31 @@ impl ShellError {
             .with_detail(detail)
     }
 
+    // -- The trash ---------------------------------------------------------
+
+    /// A trash operation failed on the far side, with what the server said kept as the detail.
+    ///
+    /// Its own code rather than `SFTP-OPERATION-FAILED` because the sentence the interface shows
+    /// names the surface the person was on: a restore that failed is "the trash did not answer",
+    /// not "an operation failed somewhere". The origin is still `Sftp` — the trash rides the file
+    /// browser's channel, and everything here is a remote file operation at bottom.
+    pub fn trash_operation_failed(entry: &str, detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::TrashOperationFailed, Origin::new(Subsystem::Sftp))
+            .with_param("path", entry)
+            .with_detail(detail)
+    }
+
+    /// The trash entry the caller named is gone — removed from another window, or the trash was
+    /// emptied underneath this one.
+    ///
+    /// Its own code because the answer to it is "refresh", not "retry": nothing is wrong with the
+    /// connection or the permission bits, and a generic failure would send somebody hunting for one.
+    pub fn trash_entry_not_found(entry: &str) -> Self {
+        Self::new(ErrorCode::TrashEntryNotFound, Origin::new(Subsystem::Sftp))
+            .with_param("path", entry)
+            .with_outcome(OperationOutcome::NotSent)
+    }
+
     // -- The text editor's refusals ----------------------------------------
 
     /// The file exists, but its bytes are not text this build can show.
@@ -523,6 +611,17 @@ impl ShellError {
             .with_param("path", remote_path)
             .with_param("limit", limit_megabytes.to_string())
             .with_outcome(OperationOutcome::Rejected)
+    }
+
+    /// The file changed on the far side between the read and the write.
+    ///
+    /// The editor read a version it has since been typing over; writing now would replace somebody
+    /// else's change with a buffer that never saw it. Its own code because the answer is a question
+    /// rather than a retry: overwrite deliberately, save a copy beside it, or re-read and merge.
+    pub fn file_modified_since_read(subsystem: Subsystem, remote_path: &str) -> Self {
+        Self::new(ErrorCode::FileModifiedSinceRead, Origin::new(subsystem))
+            .with_param("path", remote_path)
+            .with_outcome(OperationOutcome::NotSent)
     }
 
     // -- Local file grants -------------------------------------------------
@@ -930,6 +1029,23 @@ impl ShellError {
         Self::new(ErrorCode::AppInternal, Origin::new(Subsystem::App)).with_detail(detail)
     }
 
+    /// Something else is already using the thing the call names, and the call was skipped rather
+    /// than queued behind it. A throttle's answer, not a failure of the thing itself.
+    pub fn app_busy(detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::AppBusy, Origin::new(Subsystem::App))
+            .with_detail(detail)
+            .with_outcome(OperationOutcome::NotSent)
+    }
+
+    /// Handing a desktop to the system browser asks the desktop shell, because the embedded host
+    /// lives there. A page that already runs in a browser has nothing to ask — this says so rather
+    /// than letting the call fail mysteriously.
+    pub fn browser_host_unavailable(detail: impl AsRef<str>) -> Self {
+        Self::new(ErrorCode::BrowserHostUnavailable, Origin::new(Subsystem::App))
+            .with_detail(detail)
+            .with_outcome(OperationOutcome::NotSent)
+    }
+
     pub fn container_unavailable(runtime: &str, detail: impl AsRef<str>) -> Self {
         Self::new(ErrorCode::ContainerUnavailable, Origin::new(Subsystem::Container))
             .with_param("runtime", runtime)
@@ -947,6 +1063,27 @@ impl ShellError {
     pub fn container_not_connected(id: &str) -> Self {
         Self::new(ErrorCode::ContainerNotConnected, Origin::new(Subsystem::Container))
             .with_param("connection", id)
+            .with_outcome(OperationOutcome::NotSent)
+    }
+
+    /// The removal guardrail's refusal: the network was inspected and it still holds containers.
+    ///
+    /// `NotSent` on purpose — the `rm` never reached the runtime, so nothing happened.
+    pub fn container_network_in_use(network: &str, containers: u32) -> Self {
+        Self::new(ErrorCode::ContainerNetworkInUse, Origin::new(Subsystem::Container))
+            .with_param("network", network)
+            .with_param("containers", containers.to_string())
+            .with_outcome(OperationOutcome::NotSent)
+    }
+
+    /// No registry answered the question of what an image's remote digest is, so whether a newer
+    /// image exists is unknown rather than answered.
+    ///
+    /// `NotSent` on purpose: the question was asked and went unanswered, and nothing was pulled or
+    /// changed anywhere by asking it.
+    pub fn image_manifest_unavailable(reference: &str) -> Self {
+        Self::new(ErrorCode::ImageManifestUnavailable, Origin::new(Subsystem::Container))
+            .with_param("image", reference)
             .with_outcome(OperationOutcome::NotSent)
     }
 

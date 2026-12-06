@@ -7,9 +7,9 @@ terminal, and an agent acting on someone's behalf. Everything below follows from
 
 ```
         src-tauri            sevenshell-cli      sevenshell-mcp      sevenshell-web
-       (desktop host)         (planned)           (planned)           (planned)
+       (desktop host)         (planned)           (agent bridge)      (browser host)
               \                    |                   |                    /
-                               sevenshell-api          (planned: the operation surface)
+                                      sevenshell-api      the operation surface
                                      |
                               sevenshell-core          the only orchestration layer
         ┌──────────────┬──────────────────┼───────────────────┬──────────────────┐
@@ -20,6 +20,11 @@ terminal, and an agent acting on someone's behalf. Everything below follows from
         │               sevenshell-types    sevenshell-error   sevenshell-platform
         └───────────────────────┴──────────────────┘
 ```
+
+`sevenshell-web` is both a library and a thin binary (`sshell-web`): the router is the library, the
+binary is a headless host for a machine without the desktop application. The desktop embeds that
+same router in its own process — see [The embedded browser host](#the-embedded-browser-host) — which
+is why the guard test ranks the web host below the desktop and nothing above either of them.
 
 Rules, enforced by `scripts/tests/architecture.test.mjs`:
 
@@ -42,10 +47,14 @@ bridge for a cluster reached through SSH), `sevenshell-session` (the registry of
 `sevenshell-sftp` (the far side of the file workbench), `sevenshell-container` (Docker, Podman,
 nerdctl and WSLC through their command lines, including files reached through a shell in the
 container), `sevenshell-sync` (a copy of the library that travels: what a snapshot holds, where it
-goes, and the WebDAV transport the file browser borrows) and `sevenshell-core` (the order of
-operations), with `sevenshell-desktop` as the window and the command surface. The host
-crates for a command line and an agent interface arrive with the features that need them, so that
-nothing exists without a test.
+goes, and the WebDAV transport the file browser borrows), `sevenshell-api` (the operation surface: a
+tool described and gated once for every door), `sevenshell-mcp` and `sevenshell-mcp-client` (the
+agent bridge and the client for external servers), `sevenshell-web` (the router that serves the
+interface over loopback — a library, with a thin binary beside it for a machine that has no desktop
+application) and `sevenshell-core` (the order of
+operations), with `sevenshell-desktop` as the window and the command surface. The one host crate
+still missing is `sevenshell-cli`; it arrives with the feature that needs it, so that nothing exists
+without a test.
 
 `sevenshell-k8s` sits at rank 3 because it is a transport like SSH: it talks to something outside
 this machine and takes what it needs from the vault. `sevenshell-container` is rank 4 because it
@@ -77,6 +86,100 @@ out on other platforms, and the core refuses there rather than offering a substi
 full-screen choice and drive mapping are stored per session (`DesktopSettings`), so two desktops on
 one machine can differ. Drive mapping is on by default, matching what the reference dialog calls
 regular: the remote can read and write the local drives while a session is open.
+
+## The desktop workbench
+
+The `linuxDesk` protocol is the second answer to "show me that machine", and it is the opposite
+shape: where RDP hands the session to another program, the workbench draws one — and where RDP
+needs a desktop environment on the far side, the workbench needs nothing but the SSH connection
+it is. Most machines an SSH client reaches are headless servers, which is exactly the finding the
+reference study recorded about the two products it examined: their "Linux desktops" are web
+workbenches over management data, not streams of screen pixels
+([the research note](调研报告/20261118-0017-linux桌面连接-调研报告.md) holds the evidence and the decision).
+
+A `linuxDesk` session is an ordinary SSH session in every mechanical sense — same open path, same
+host-key order, same vault fields, no new command on the wire (the dispatch arms in
+`crates/sevenshell-core/src/sessions.rs` are the whole backend difference). What differs is the
+front page: a session whose protocol supports the `workbench` capability mounts a workbench tab
+instead of a terminal tab, and the terminal, the file browser and the monitor pages open from it
+onto the same connection. The workbench itself composes surfaces this document already describes —
+the system mark, the host monitor's sample, the file browser's entries — and adds no new way for
+anything to reach the machine. Personal bits (recent file entries) live in the WebView's own
+storage like the recent-session list: usage memory, not settings.
+
+## The embedded browser host
+
+Two hosts serve the same interface over loopback, and the difference between them is whose state
+they serve:
+
+| Host | What it is | Whose core and vault | Started by |
+|---|---|---|---|
+| `sshell-web` (the `sevenshell-web` binary) | a standalone process, the headless path for a machine without the desktop application | its own: `run_cli` opens `sevenshell_vault::default_path()` and builds a `Core` from it | whoever runs the binary |
+| the embedded host (`src-tauri/src/webhost.rs`) | the same router, in the desktop application's own process | the application's: `Arc<Core>` and the unlocked `Vault`, handed over as `ServeConfig` | the "open in browser" action |
+
+Both build their router through `sevenshell_web::host_router`, the one construction path, so the
+contract a browser tab sees is the same either way and neither can drift from the other. What the
+embedded host buys is that a handover is a handover: the browser sees *this* application's sessions,
+forwards and desktop, not a second vault configured again.
+
+**Lifecycle.** The host is off until something asks for it, and the shape of "off" is the point —
+no listener, no router, no runtimes, no token. `WebHost::start` binds on the first open;
+`WebHost::stop` is explicit and idempotent. The watcher is event-driven rather than polled: the
+library counts every open `/events` socket as one browser session through an RAII guard whose drop
+is the only place the count falls, and zero sessions arms a single deadline 120 seconds out. There
+is no tick — the counter's change notification is the only thing that moves the watcher, and the
+deadline re-reads the count before acting, so a tab that came back in the same instant the timer
+fired wins. The grace exists for the refresh race — a reloading tab drops its socket for a moment —
+and for the tab that was opened and never connected: a host nobody came to stops itself rather than
+keeping a listener all day. The window's destroy path stops the host with everything else that
+answers on a socket, so nothing outlives the process.
+
+The one resident cost when the host has never run is the terminal event tap's channel buffer, which
+exists from start-up because the desktop's own pump is born holding it — one allocation of
+sixty-four slots. While the host *is* serving, each core event is copied once for the second
+consumer; that copy is the unavoidable minimum for an event type that was not `Clone` until the
+host needed it (`crates/sevenshell-session/src/lib.rs:32,41`).
+
+**Security.** Three properties hold together, and none of them is enough alone:
+
+1. **Loopback only.** The listener binds `127.0.0.1`, never a routable address. A busy preferred
+   port (4225) falls back to an ephemeral one rather than failing the open.
+2. **A token per application run,** minted the first time the host starts and kept across restarts
+   so a tab from before an idle stop can re-authenticate without a new URL. Comparison is
+   constant-time (`mcp::auth::tokens_match`). A request without it is a 401 — `/invoke`, the event
+   socket, `/upload` and `/download` all go through the same predicate. The static page itself is
+   deliberately not behind the token: the prompt lives in the page, the gate is on the API.
+3. **The token travels in the fragment.** The URL is
+   `http://127.0.0.1:<port>/#token=…&open=desktop:<id>`. A fragment is read by the page out of
+   `location.hash` and is never sent to the server, never lands in the address bar's query string
+   and never rides a `Referer`. The page then immediately rewrites the URL without it
+   (`lib/hosted/handover.ts` consumes the fragment once and leaves `pathname + search`), so the
+   token is out of the address bar as soon as it has a reader. Calls made from the page carry the
+   token in an `Authorization: Bearer` header; the event socket's handshake keeps its query channel,
+   which is the shape it has always had.
+
+**The desktop red line, and where it stops.** Closing a window closes its connection: that is the
+desktop's rule and it is unchanged. A browser tab closing is not that. It only ends the handover —
+the connection keeps running under the stub card in the application, which can hand out the URL
+again or take the desktop back. The two are deliberately different acts, and the interface says so
+rather than leaving somebody to guess whether closing a tab killed their session.
+
+**A known gap, stated plainly.** The MCP listener refuses a request whose `Host` header does not
+name `127.0.0.1` (`src-tauri/src/mcp/auth.rs:88 host_is_loopback`, which is what closes the DNS
+rebinding door), and it refuses a non-JSON `Content-Type` on writes. The web host has **not**
+inherited either check: there is no `Host` or `Origin` middleware on its router. What holds today
+is the bind address, the token and the fragment, and the token is what actually carries the weight —
+a rebinding attack that reaches the listener still has no token. It is still a gap rather than a
+design decision, and it is recorded as one: the check is cheap, it belongs in the router beside the
+existing layers, and a page that could read `index.html` from a rebound origin would learn the
+shape of the API even without a token.
+
+Static assets come from where the build put them: release builds ship the built interface as Tauri
+bundle resources and resolve through `resource_dir`, development builds fall back to
+`apps/desktop/dist`, and `SEVENSHELL_WEB_STATIC` overrides both — the same variable the standalone
+binary answers. Compression is a gap of its own: the `compression-gzip` feature is enabled on the
+crate's `tower-http` dependency but no `CompressionLayer` is on the router, so the interface is
+served uncompressed.
 
 ## Opening a session
 
@@ -158,6 +261,80 @@ and is shown next to the forwards that did come up. Each forward counts the conn
 and the ones it could not, because "the tunnel is up but nothing works" is exactly the state that
 needs explaining, and a library has no business writing to somebody's log.
 
+**One connection keeps a channel budget.** A server answers every channel open with its own
+`MaxSessions` arithmetic, and the long-lived streams a window follows (logs, the engine's events, a
+terminal, an sftp browser) are what fill it. So the connection keeps a ledger: every session
+channel is counted under the feature that asked — `events`, `logs`, `pty`, `exec`, and `sentinel`
+for a watchdog's second channel — the count is released by the same RAII slot the channel's lifetime
+rides on, and an open that would cross the ceiling (eight, against OpenSSH's default ten, keeping
+two slots for the unscheduled asks) is refused before the server sees it, with the holders named in
+the refusal's diagnostics. A watchdogged follow takes **two** slots atomically — one for its data
+channel under the feature, one for its sentinel under `sentinel` — and the `Events` yield path yields
+the pair together: a refusal never leaves one slot held with a half-open stream on the server.
+Feasibility probe Gate 3 made this mandatory: on a host with `maxsessions 10`, four simultaneous
+follows reach ten channels and starve if the pairs are not accounted for. The events stream is the
+designated yielder: the budget closes it through a hook its owner registered, its end event says
+`yielded: events`, and the container list follows by refreshing instead — the reconnect is the
+person's, once other streams are closed. `direct-tcpip` hops are not charged: `MaxSessions` governs
+session channels only.
+
+**How each long-lived stream ends.** The ending has two halves that answer two different failures:
+the channel's end frees the server's session slot, and the process's end keeps a quiet engine from
+collecting orphans. Every stream holds its channel's write half and ends it with an awaited EOF and
+Close on every stop path; only the follows never end on their own, so only they add a second,
+always-open channel whose death is the kill signal.
+
+| Stream | Channels | The far side's process |
+|---|---|---|
+| Engine's events (`docker events`) | data (`Events`) + sentinel (`Sentinel`) | sentinel reads the PID A printed and kills it when its stdin ends |
+| Log follow (`docker logs -f`, compose dialect) | data (`Logs`) + sentinel (`Sentinel`) | the same sentinel |
+| File tail (`tail -F`) | data (`Exec`) + sentinel (`Sentinel`) | the same sentinel |
+| Image transfer, attached compose up | one bare channel (`Exec`) | ends when its work ends; nothing is wrapped |
+| One-shot capture (`docker ps`, an inspect) | `exec_capture`, bare | ends when its work ends |
+| Terminal, container exec | one pty | ends with the channel; wrapping is forbidden — the sentinel would eat the keystrokes |
+
+The client consumes exactly one random-token marker line from A's output (forwarding every other
+byte in order), writes the PID to B as its first and only message, then releases A's gate with one
+byte on A's own stdin (a channel the client never uses for stream data) and never writes to B again.
+Both channel templates are constants in `sevenshell-ssh` with their rule recorded in the security
+model; they are complementary to the close, not a replacement for it. The residual pre-PID-write
+window is closed by the gate: A holds its child at the starting line until the client has handed the
+PID to B and released the gate. A client that dies before the PID write therefore leaves B with no
+number but A's own gate EOF still kills the child; a client that dies after the PID write but before
+the gate byte is covered by B's PID kill and A's gate EOF together. No remote tempfile or
+cross-channel ACK is invented; in every death shape before handoff, no child outlives the client and
+the delivered data is unchanged.
+
+**A host keeps a carrier pool, because that budget is per connection.** `MaxSessions` is an
+arithmetic each connection runs under, not one the server runs for everybody — so the answer to a
+full carrier is not a refusal if a second authentication will do. The carriers a fresh open would
+have opened one at a time belong to a pool keyed by the peer they serve: host, port, account,
+credential kind and the route they take. Every channel a pooled carrier is asked for is placed on
+the member with the most room — on that carrier, not on the one it was asked on — and when the
+freest member's count shows `limit - 1`, the next channel brings up another connection rather than
+taking the last slot, so the ask after it never waits on a handshake. The group is bounded (three,
+unless the caller chose another number); a connect that failed earns its slot a pause, doubled per
+failure and capped, the same schedule the fresh-carrier gate runs; a carrier whose connection died
+is marked down by the first open that meets the death and refilled *in place* — its slot, its
+place in the group, the same pinned key and the same stored credential, never a second question to
+a person; and carriers nobody holds a channel on are closed when the pool next hands one out, so
+the connections a burst grew do not outlive the burst.
+
+Three things the pool deliberately does not do. It does not keep a second ledger: each carrier's
+budget is the real arithmetic, the totals across carriers are a diagnostic (`pools`, beside the
+refusal's `carriers` and `pool_held`) and nothing more — `MaxSessions` is itself the allocator. It
+does not route the events stream: that stream opens on the carrier it was asked on, the pool
+neither moves it nor grows for it, its yield hook lives on the same ledger its slot does, and at
+most one events stream rides each carrier — a pool multiplies connections, never events streams.
+And it does not touch terminals: a terminal's connection is the terminal's, opened outside any
+pool, and a carrier shared with an open terminal is chosen by the same rule as before. What a
+caller sees is unchanged — a carrier is a carrier, and the routing is the pool's business. The
+borrowing rule itself is one small gate: a non-terminal borrower (a container command, a generic
+file browser, a tail) may ride an open terminal's connection only while that connection still has
+two free slots; once it has fewer, the borrower goes to the pool instead of queueing behind the
+terminal's monitor on a connection that cannot grow. An explicit `open_files_for_terminal` still
+rides its terminal regardless — the gate is on the generic, pool-eligible path only.
+
 ## Remote files
 
 A file browser rides on a connection of its own — or on a terminal's, when one is already open for
@@ -204,6 +381,16 @@ Two rules the interface depends on:
 - **A transfer outlives the command that started it.** The record keeps its progress, its state and
   its task; the interface polls the list while something is running, which costs a read of a few
   counters and saves a second event channel whose only job would be to move a number.
+
+**The text editor reads a version and saves against it.** `files_read_text` answers with the file's
+content and the modification time it carried, and `files_write_text` takes an optional
+`expectedMtime` — the stamp from the read. When the far side's current time differs, the write is
+refused with `FILE-MODIFIED-SINCE-READ` and nothing is touched; the interface then asks which of
+three things to do, and each is its own request: write again with no stamp (overwrite deliberately),
+write beside it under a different name (save a copy), or read again and hand the buffer back to the
+person. The agent interface sends none: its read and its write are
+separate requests with no state held between them, so a stamp it could check would be a stamp it
+would have to invent.
 
 **Downloads can be given a folder once, and then they stop asking.** The folder is chosen through the
 same native picker and kept beside the settings rather than in them — the settings travel to the
@@ -269,6 +456,28 @@ Two consequences worth knowing:
   — one round trip each, which is the price of never showing a stale tree.
 
 The layout is a preference (`tree` or `list`), because a narrow window wants the listing alone.
+
+### Deleting, and where it lands
+
+`filesDeleteMode` is a setting with two answers, and the delete path reads it — a setting the delete
+path ignored would be a setting that lied about what a press does.
+
+| Mode | An SFTP browser | Every other backend |
+|---|---|---|
+| `trash` (the default) | rename into the machine's freedesktop trash, with a `.trashinfo` sidecar | delete where it stands |
+| `direct` | delete where it stands | delete where it stands |
+
+Which of the two a browser can offer is a fact about the **door the browser came through**, not about
+the answer it gave: `packed` alone does not identify an SFTP channel, because a container's file
+listing answers `packed: true` as well. The store therefore records the door when a browser opens
+(`open()` for SFTP, `openContainer()` and `openPod()` for the others) and `removeMany` asks that
+record. A WebDAV folder and a container have no home directory on the far side and no rename that
+reports what it refused, so the trash is not a fallback they can be given.
+
+A move is reversible, so it is `Caution` on the policy matrix and runs by default; each path is
+answered on its own, and a path that could not be moved is reported by name rather than quietly
+turned into a delete. An entry whose sidecar cannot be paired is listed and deletable but not
+restorable — putting it back would be a guess that writes somewhere.
 
 ## Terminal events
 
@@ -360,7 +569,19 @@ Everything else on a page comes from the same sample the panel reads, so a numbe
 the same number on a page are one reading rather than two that agree.
 
 Sampling runs while something is asking for it, and stops when the last of them has gone: the panel
-asks while it is mounted, a page asks while it is the tab on screen, and one poll serves them both.
+asks while it is mounted, a page asks while it is the tab on screen, and the Linux desktop's vitals
+column asks while its desktop is the tab on screen and the window is visible. One poll serves them
+all.
+
+**Whatever draws a reading is a caller, never a sampler.** A connection the backend holds carries
+one sample at a time — `SamplingGate` in `crates/sevenshell-core/src/backoff.rs` refuses a second
+claim while one is out, because two overlapping reads are two SSH channels for nothing. So a second
+timer of its own is not a second opinion, it is a permanent refusal: the desk's column and the panel
+both ran a 2000 ms pump on one handle, and whichever won the slot each interval grew real readings
+while the other was answered `APP-BUSY` (the panel drew dashes and a red banner for as long as both
+were open). The column now joins the store's refcounted poll and gates only what it *draws* to its
+own conditions — the desktop on screen, the window visible, the sample about this handle — which is
+what keeps two viewers one poll rather than two owners.
 
 The commands are the only place in this build where something runs on a remote host without somebody
 typing it, so they are held to their own rule — see "Commands nobody typed are a constant, not a

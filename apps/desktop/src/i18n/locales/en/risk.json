@@ -32,7 +32,16 @@
       "change": "Changes a container",
       "stop": "Stops a running container",
       "remove": "Removes a container or an image",
+      "networkCreate": "Creates a Docker network",
+      "networkRemove": "Removes a Docker network",
       "unknown": "A container action this version does not recognise"
+    },
+    "compose": {
+      "up": "Starts a Compose project from its file",
+      "restart": "Restarts a Compose project's containers",
+      "down": "Stops a Compose project: its containers will stop and be removed",
+      "writeYaml": "Writes a Compose file to the host",
+      "unknown": "A Compose action this version does not recognise"
     },
     "vm": {
       "start": "Starts a virtual machine",
@@ -63,6 +72,25 @@
       "namespaceDelete": "Deletes a namespace and everything in it",
       "evict": "Evicts a pod from its node",
       "unknown": "A cluster request this version does not recognise"
+    },
+    "workbench": {
+      "reboot": "Restarts the machine",
+      "shutdown": "Powers the machine off",
+      "unknown": "A workbench action this version does not recognise"
+    },
+    "trash": {
+      "empty": "Empties the trash, deleting every entry in it permanently",
+      "remove": "Deletes one trash entry permanently",
+      "unknown": "A trash action this version does not recognise"
+    },
+    "process": {
+      "kill": "Ends a running process"
+    },
+    "service": {
+      "change": "Changes a service's run or boot state",
+      "restart": "Restarts a service",
+      "stop": "Stops a running service",
+      "unknown": "A service action this version does not recognise"
     }
   }
 }

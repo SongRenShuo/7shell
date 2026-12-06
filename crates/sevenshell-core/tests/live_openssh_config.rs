@@ -102,6 +102,7 @@ fn lab_session_record() -> Session {
         vmware: sevenshell_types::VmwareSettings::default(),
         jump: Vec::new(),
         forwards: Vec::new(),
+        workbench: sevenshell_types::WorkbenchSettings::default(),
         updated_at: 0,
     }
 }
@@ -278,8 +279,14 @@ async fn a_proxy_jump_route_is_followed_with_every_key_verified() {
         return;
     };
     let far = remote_port(port);
+    // The lab's sshd is both the hop and the target. The compose file maps the host and the
+    // container port to the same number, so a config that named the same host twice would let the
+    // hop's trust answer for the target and the second question would never be asked. The two
+    // entries need different names: the runner reaches the hop at `host`, and the hop reaches the
+    // same sshd at `localhost` (or 127.0.0.1 when the runner itself said localhost).
+    let target_host = if host == "localhost" { "127.0.0.1" } else { "localhost" };
     let config = format!(
-        "Host lab\n  HostName {host}\n  Port {far}\n  User {user}\n  ProxyJump lab-jump\n\
+        "Host lab\n  HostName {target_host}\n  Port {far}\n  User {user}\n  ProxyJump lab-jump\n\
          Host lab-jump\n  HostName {host}\n  Port {port}\n  User {user}\n"
     );
     let Some((_directory, _vault, core, session_id, mut events)) = lab_session(config) else {
@@ -446,6 +453,7 @@ async fn an_identity_file_in_the_config_authenticates_the_session() {
         vmware: sevenshell_types::VmwareSettings::default(),
         jump: Vec::new(),
         forwards: Vec::new(),
+        workbench: sevenshell_types::WorkbenchSettings::default(),
         updated_at: 0,
     };
     vault.save_session(session, None).expect("save session");

@@ -110,6 +110,7 @@ import {
   type DockedPanelPlacement,
   type EditorIndentStyle,
   type FileBookmark,
+  type FilesDeleteMode,
   type FilesLayout,
   normalizeEditorIndentWidth,
   type McpAccessPolicy,
@@ -210,6 +211,7 @@ const FRESH: Omit<AppSettings, "locale"> = {
   customColorsDark: DEFAULT_CUSTOM_COLORS_DARK,
   terminalTheme: "system",
   filesLayout: "tree",
+  filesDeleteMode: "trash",
   editorIndentWidth: DEFAULT_EDITOR_INDENT_WIDTH,
   editorIndentStyle: "spaces",
   editorAutoIndent: false,
@@ -376,6 +378,14 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const filesTreeVisible = ref(true);
   /** Columns the file browser has folded away; names rather than a closed enum, as the wire type says. */
   const filesHiddenColumns = ref<readonly string[]>([...DEFAULT_FILES_HIDDEN_COLUMNS]);
+  /**
+   * Where a delete in the file browser lands.
+   *
+   * The trash by default, because a delete that can be undone is the safer shape for the button
+   * that sits next to "rename"; the direct delete stays one switch away. A browser that is not
+   * SFTP deletes the way it always has either way — the trash is not something every backend has.
+   */
+  const filesDeleteMode = ref<FilesDeleteMode>("trash");
   /**
    * How a session opens: a terminal on its own, or a terminal with its file panel under it.
    *
@@ -979,6 +989,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
       customColorsDark.value = settings.customColorsDark ?? { ...DEFAULT_CUSTOM_COLORS_DARK };
       terminalTheme.value = settings.terminalTheme;
       filesLayout.value = settings.filesLayout;
+      filesDeleteMode.value = settings.filesDeleteMode;
       editorIndentWidth.value = normalizeEditorIndentWidth(settings.editorIndentWidth ?? DEFAULT_EDITOR_INDENT_WIDTH);
       editorIndentStyle.value = settings.editorIndentStyle === "tabs" ? "tabs" : "spaces";
       editorAutoIndent.value = settings.editorAutoIndent ?? false;
@@ -1142,6 +1153,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
         customColorsDark: customColorsDark.value,
         terminalTheme: terminalTheme.value,
         filesLayout: filesLayout.value,
+        filesDeleteMode: filesDeleteMode.value,
         editorIndentWidth: editorIndentWidth.value,
         editorIndentStyle: editorIndentStyle.value,
         editorAutoIndent: editorAutoIndent.value,
@@ -1682,6 +1694,11 @@ export const usePreferencesStore = defineStore("preferences", () => {
 
   async function setFilesLayout(layout: FilesLayout): Promise<void> {
     filesLayout.value = layout;
+    dirty.value = true;
+  }
+
+  async function setFilesDeleteMode(mode: FilesDeleteMode): Promise<void> {
+    filesDeleteMode.value = mode;
     dirty.value = true;
   }
 
@@ -2422,6 +2439,9 @@ export const usePreferencesStore = defineStore("preferences", () => {
         case "filesLayout":
           filesLayout.value = FRESH.filesLayout;
           break;
+        case "filesDeleteMode":
+          filesDeleteMode.value = FRESH.filesDeleteMode;
+          break;
         case "editorIndentWidth":
           editorIndentWidth.value = FRESH.editorIndentWidth;
           break;
@@ -2567,6 +2587,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     customColorsDark,
     terminalTheme,
     filesLayout,
+    filesDeleteMode,
     editorIndentWidth,
     editorIndentStyle,
     editorAutoIndent,
@@ -2683,6 +2704,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     resetCustomColors,
     setTerminalTheme,
     setFilesLayout,
+    setFilesDeleteMode,
     setEditorIndentWidth,
     setEditorIndentStyle,
     setEditorAutoIndent,

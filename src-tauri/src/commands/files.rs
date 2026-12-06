@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use sevenshell_error::ShellError;
 use sevenshell_platform::downloads::{self, DownloadFolder};
 use sevenshell_types::{
-    DownloadFolderView, EntryKind, SftpListing, SftpOutcome, SftpPasteOutcome, TransferInfo, UploadAnswer,
+    DownloadFolderView, EntryKind, SftpListing, SftpOutcome, SftpPasteOutcome, TextFile, TransferInfo, UploadAnswer,
     UploadOutcome,
 };
 use tauri::{AppHandle, State};
@@ -144,20 +144,36 @@ pub async fn files_delete(
     state.core().delete_entry(&handle, &path, kind).await
 }
 
-/// Reads a text file for the editor.
+/// Reads a text file for the editor: the content, and the version it was.
+///
+/// The modification time travels with it because the save that follows has to name what it read.
+/// A transport with no time to report leaves it out, and a save checked against nothing is a save.
 #[tauri::command]
-pub async fn files_read_text(state: State<'_, ShellState>, handle: String, path: String) -> Result<String, ShellError> {
+pub async fn files_read_text(
+    state: State<'_, ShellState>,
+    handle: String,
+    path: String,
+) -> Result<TextFile, ShellError> {
     state.core().read_text_file(&handle, &path).await
 }
 
+/// Writes text back, refusing when the file changed since the caller read it.
+///
+/// `expected_mtime` is optional on the wire, so an interface that does not send one gets exactly the
+/// write this command used to be; one that does gets a refusal rather than an overwrite when
+/// somebody else's change would be lost.
 #[tauri::command]
 pub async fn files_write_text(
     state: State<'_, ShellState>,
     handle: String,
     path: String,
     text: String,
+    expected_mtime: Option<u64>,
 ) -> Result<(), ShellError> {
-    state.core().write_text_file(&handle, &path, &text).await
+    state
+        .core()
+        .write_text_file(&handle, &path, &text, expected_mtime)
+        .await
 }
 
 /// Closes a file browser. Whatever it was moving keeps moving.

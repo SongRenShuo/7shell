@@ -95,9 +95,11 @@ export interface TerminalSettings {
  * What kind of forward a saved forward is.
  *
  * `local` is the `ssh -L` shape: one port, one destination. `dynamic` is `ssh -D`: one port that
- * speaks SOCKS5, and whoever connects says where it wants to go.
+ * speaks SOCKS5, and whoever connects says where it wants to go. `remote` is the `ssh -R` shape:
+ * a port listened for on the far side, handed to something on this machine — which is how a
+ * service on the user's machine becomes reachable by whoever can reach the server.
  */
-export type ForwardMode = "local" | "dynamic";
+export type ForwardMode = "local" | "dynamic" | "remote";
 
 /** A local port answered from the far side of a connection: the `ssh -L` shape. */
 export interface LocalForward {
@@ -111,6 +113,13 @@ export interface LocalForward {
   readonly targetHost: string;
   readonly targetPort: number;
 }
+
+/**
+ * What opening a forward at runtime asks for: the same shape as the saved one, without the id the
+ * vault would give it. The open answer is the runtime entry, which carries the id and the port that
+ * was actually bound.
+ */
+export type ForwardRequest = Omit<LocalForward, "id">;
 
 /** A saved way to reach a machine. */
 export interface Session {
@@ -133,6 +142,8 @@ export interface Session {
   readonly terminal: TerminalSettings;
   /** What a remote desktop asks of the system client. Absent on SSH sessions and older exports. */
   readonly desktop?: DesktopSettings;
+  /** What the desktop workbench draws. Absent on every other protocol and on older exports. */
+  readonly workbench?: WorkbenchSettings;
   /** What a Telnet console expects on the wire. Absent on every other protocol. */
   readonly telnet?: TelnetSettings;
   /** The serial port and its line parameters. Absent on every other protocol. */
@@ -158,6 +169,18 @@ export interface Session {
   readonly updatedAt: number;
 }
 
+/**
+ * How the desktop workbench draws this machine.
+ *
+ * The ids are a contract shared with the workbench pane: the editor offers them and the pane draws
+ * them, so neither may rename one without the other. The wire type carries a plain string, and an
+ * id a build does not know is that build's default backdrop rather than an error.
+ */
+export interface WorkbenchSettings {
+  /** Which built-in backdrop the workbench draws. Absent means the interface's default. */
+  readonly wallpaper?: string;
+}
+
 /** The fields the RDP editor groups under "display" and "mapping". */
 export interface DesktopSettings {
   /** Window size in pixels; ignored when `fullscreen` is on. */
@@ -166,6 +189,12 @@ export interface DesktopSettings {
   fullscreen: boolean;
   /** Whether the local drives are mapped into the session. */
   redirectDrives: boolean;
+}
+
+/** What the desktop workbench draws. Nothing here was typed into a terminal. */
+export interface WorkbenchSettings {
+  /** Which built-in backdrop the workbench draws. Absent asks for the interface's own default. */
+  readonly wallpaper?: string;
 }
 
 /** What the Enter key puts on a Telnet wire: the teletype pair, a bare CR, or a bare LF. */
@@ -459,6 +488,55 @@ export interface SftpPasteOutcome {
   readonly results: readonly SftpPasteItem[];
 }
 
+/**
+ * A text file as the editor read it, from `sevenshell_types::TextFile`.
+ *
+ * `modifiedAt` is the far side's own modification time in seconds and is what the save carries back,
+ * so a file somebody else changed in between is a question rather than an overwrite. It is absent
+ * when the transport had no time to report — a container tar header spelling zero, an FTP server
+ * that omits the `MLST` time — and a save with no stamp is simply a save.
+ */
+export interface TextFile {
+  readonly content: string;
+  readonly modifiedAt?: number;
+  /** The length of what was read, which is what the editor's read-only threshold decides on. */
+  readonly size: number;
+}
+
+/**
+ * One entry in the remote trash, from `sevenshell_types::TrashEntry`.
+ *
+ * `originalPath` is absent when no trashinfo could be paired with the entry — such an entry can be
+ * removed but not restored, because where it came from is nobody's guess to make.
+ */
+export interface TrashEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly originalPath?: string;
+  readonly deletedAt?: number;
+  readonly isDir: boolean;
+  readonly size?: number;
+}
+
+/** One path a delete sent to the trash, with whether it is a folder. */
+export interface TrashMoveRequest {
+  readonly path: string;
+  readonly isDir: boolean;
+}
+
+/** What became of one path a delete sent to the trash. */
+export interface TrashMoveOutcome {
+  readonly path: string;
+  readonly ok: boolean;
+  readonly trashPath?: string;
+  readonly error?: string;
+}
+
+/** Whether the trash was emptied, and what it held. */
+export interface TrashEmptyOutcome {
+  readonly removed: number;
+}
+
 /** What opening a file browser answered. */
 export type SftpOutcome =
   | { readonly kind: "hostKeyUnknown"; readonly key: PresentedHostKey }
@@ -471,6 +549,11 @@ export type SftpOutcome =
       /** Whether this backend offers packed transfers. SFTP does; the others do not. */
       readonly packed: boolean;
     };
+
+/** What a workbench power action answered: the command left, or it did not. */
+export interface WorkbenchPowerOutcome {
+  readonly issued: boolean;
+}
 
 export type TransferDirection = "download" | "upload";
 

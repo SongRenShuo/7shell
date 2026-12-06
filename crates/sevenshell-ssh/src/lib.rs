@@ -16,10 +16,12 @@
 //! failing in a way nobody can read: agent authentication (`ssh-agent`, Pageant), FIDO
 //! security keys, and host certificates.
 
+mod budget;
 mod credential;
 mod hostkey;
 mod keygen;
 pub mod openssh;
+mod pool;
 mod session;
 
 mod agent;
@@ -28,17 +30,22 @@ mod route;
 pub mod scp;
 pub mod scp_listing;
 mod socks5;
+#[cfg(feature = "test-window-hook")]
+pub mod test_hooks;
+pub mod watchdog;
 
 use std::time::Duration;
 
 use sevenshell_types::PresentedHostKey;
 
 pub use agent::agent_public_keys;
+pub use budget::{ChannelHolder, ChannelLedger, DEFAULT_CHANNEL_LIMIT, HeldChannel, HeldChannels, HeldPair, YieldHook};
 pub use credential::{Credential, KeyDescription, describe_key};
 pub use exec::{ExecCapture, ExecOutcome, MAX_OUTPUT_BYTES};
 pub use hostkey::{fingerprint, probe_host_key, probe_host_key_via};
 pub use keygen::{GeneratedKey, generate, public_line};
-pub use route::{BoxedStream, LocalForward, Route, TunnelHandle, TunnelStream};
+pub use pool::{CarrierPool, ConnectFactory, DEFAULT_POOL_SIZE, PoolSnapshot};
+pub use route::{BoxedStream, LocalForward, RemoteDial, RemoteDialer, Route, TcpDialer, TunnelHandle, TunnelStream};
 pub use scp::{ByteProgress, TransferOptions, TransferReport, TransferredEntry};
 pub use scp_listing::{ListingFormat, ShellCapabilities, ShellEntry, ShellListing};
 pub use session::{ExecCommand, ExecInput, ExecOutput, PtyExecChannel, SshSession};

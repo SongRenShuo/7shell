@@ -22,7 +22,10 @@ mod session;
 mod settings;
 mod snippet;
 mod sync;
+mod sysinfo;
 mod system;
+mod tail;
+mod trash;
 mod update;
 mod vmware;
 mod words;
@@ -48,10 +51,13 @@ pub use completion::{
     COMPLETION_TIMEOUT_MAX_MS, COMPLETION_TIMEOUT_MIN_MS, CompletionExecuteRequest, CompletionExecuteResult,
 };
 pub use container::{
-    ContainerCommitRequest, ContainerCreateRequest, ContainerDetail, ContainerImage, ContainerImageTransfer,
-    ContainerMount, ContainerPort, ContainerPortMapping, ContainerRegistryLogin, ContainerRuntime,
-    ContainerRuntimeInfo, ContainerSettings, ContainerStateCount, ContainerStats, ContainerStreamEnd,
-    ContainerStreamLine, ContainerSummary, ContainerTransport, ContainerVolume, ImageLayer,
+    ComposeProject, ComposeServiceRow, ContainerActionOutcome, ContainerChannelBudget, ContainerChannelHolders,
+    ContainerCommitRequest, ContainerCpuWeight, ContainerCreateRequest, ContainerDetail, ContainerDiskUsage,
+    ContainerDiskUsageKind, ContainerEvent, ContainerImage, ContainerImageRemoteDigest, ContainerImageTransfer,
+    ContainerMount, ContainerPort, ContainerPortMapping, ContainerPruneReport, ContainerRegistryLogin,
+    ContainerRegistrySettings, ContainerRuntime, ContainerRuntimeInfo, ContainerSettings, ContainerStateCount,
+    ContainerStats, ContainerStreamEnd, ContainerStreamLine, ContainerSummary, ContainerTransport, ContainerVolume,
+    ImageLayer, NetworkAttachedContainer, NetworkCreateRequest, NetworkDetail, NetworkSummary, VolumeSummary,
 };
 pub use generated::{
     AUTH_METHODS, AuthMethod, AuthMethodSpec, CAPABILITIES, Capability, CapabilityGroup, CapabilitySpec,
@@ -83,37 +89,39 @@ pub use session::{
     OpenOutcome, OpenTunnel, PresentedHostKey, SecretInput, SerialFlowControl, SerialParity, SerialPortInfo,
     SerialSettings, SerialStopBits, Session, SessionAuth, SessionExportSummary, SessionGroup, SessionImportOutcome,
     SessionImportSummary, SftpEntry, SftpListing, SftpOutcome, SftpPasteItem, SftpPasteOutcome, SshConfigHost,
-    TelnetSettings, TerminalEncoding, TerminalSettings, TransferDirection, TransferInfo, TransferState, TunnelFailure,
-    UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, WebDavSettings, WslSettings,
+    TelnetSettings, TerminalEncoding, TerminalSettings, TextFile, TransferDirection, TransferInfo, TransferState,
+    TunnelFailure, UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState, WebDavSettings,
+    WorkbenchPowerOutcome, WorkbenchSettings, WslSettings,
 };
 pub use settings::{
     AI_SESSION_RETENTION_DAYS_DEFAULT, AI_SESSION_RETENTION_DAYS_MAX, AI_SESSION_RETENTION_DAYS_MIN, AppLayout,
     AppSettings, BACKGROUND_BLUR_MAX, BACKGROUND_TRANSPARENCY_MAX, BackgroundDisplayMode, BackgroundImage, CornerStyle,
     CustomColors, EDITOR_INDENT_WIDTH_DEFAULT, EDITOR_INDENT_WIDTH_MAX, EDITOR_INDENT_WIDTH_MIN, EditorIndentStyle,
-    FILE_BOOKMARK_LABEL_MAX, FILE_BOOKMARK_LIMIT, FILE_BOOKMARK_PATH_MAX, FileBookmark, FilesLayout, HomeLayout,
-    MCP_APPROVAL_TIMEOUT_SECONDS_DEFAULT, MCP_APPROVAL_TIMEOUT_SECONDS_MAX, MCP_APPROVAL_TIMEOUT_SECONDS_MIN,
-    MCP_AUDIT_RETENTION_DAYS_DEFAULT, MCP_AUDIT_RETENTION_DAYS_MAX, MCP_AUDIT_RETENTION_DAYS_MIN,
-    MCP_MAX_RESULT_BYTES_DEFAULT, MCP_MAX_RESULT_BYTES_MAX, MCP_MAX_RESULT_BYTES_MIN, McpAccessPolicy, McpScope,
-    McpToolPolicy, SYNC_AUTO_UPLOAD_MINUTES_DEFAULT, SYNC_AUTO_UPLOAD_MINUTES_MAX, SYNC_AUTO_UPLOAD_MINUTES_MIN,
-    SchemeImportFile, SessionLayout, SessionReopen, TERMINAL_CUSTOM_SCHEME_LIMIT, TERMINAL_FONT_SIZE_MAX,
-    TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_WEIGHT_MAX, TERMINAL_FONT_WEIGHT_MIN, TERMINAL_HIGHLIGHT_PATTERN_MAX_CHARS,
-    TERMINAL_HIGHLIGHT_RULE_LIMIT, TERMINAL_LETTER_SPACING_MAX, TERMINAL_LETTER_SPACING_MIN, TERMINAL_LINE_HEIGHT_MAX,
-    TERMINAL_LINE_HEIGHT_MIN, TERMINAL_MIN_CONTRAST_MAX, TERMINAL_MIN_CONTRAST_MIN, TERMINAL_PADDING_MAX,
-    TERMINAL_PADDING_MIN, TERMINAL_SCHEME_PROFILE_LIMIT, TabGroupMode, TabLayout, TabMaxWidth, TabPlacement,
-    TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle, TerminalCustomScheme, TerminalHighlightMode,
-    TerminalHighlightRule, TerminalPanelPlacement, TerminalSchemeBackground, TerminalSchemeProfile,
-    TerminalSchemeSource, ThemeMode, ThemePalette, UI_SCALE_PERCENTS, ai_session_retention_days_default,
-    background_blur_default, background_transparency_default, command_completion_on, default_terminal_highlight_rules,
-    editor_indent_width_default, files_columns_hidden_by_default, files_tree_on, mcp_approval_timeout_seconds_default,
-    mcp_audit_retention_days_default, mcp_max_result_bytes_default, monitor_on, normalize_ai_session_retention_days,
-    normalize_editor_indent_width, normalize_mcp_approval_timeout_seconds, normalize_mcp_audit_retention_days,
-    normalize_mcp_max_result_bytes, normalize_sync_auto_upload_minutes, normalize_terminal_bold_font_weight,
-    normalize_terminal_font_size, normalize_terminal_font_weight, normalize_terminal_letter_spacing,
-    normalize_terminal_line_height, normalize_terminal_min_contrast, normalize_terminal_padding, normalize_ui_scale,
-    sidebar_on, sync_auto_upload_minutes_default, terminal_bold_bright_on, terminal_bold_font_weight_default,
-    terminal_cursor_blink_on, terminal_font_size_default, terminal_font_weight_default,
-    terminal_letter_spacing_default, terminal_line_height_default, terminal_min_contrast_default,
-    terminal_padding_x_default, terminal_padding_y_default, tray_icon_on, ui_scale_default, update_check_on,
+    FILE_BOOKMARK_LABEL_MAX, FILE_BOOKMARK_LIMIT, FILE_BOOKMARK_PATH_MAX, FileBookmark, FilesDeleteMode, FilesLayout,
+    HomeLayout, MCP_APPROVAL_TIMEOUT_SECONDS_DEFAULT, MCP_APPROVAL_TIMEOUT_SECONDS_MAX,
+    MCP_APPROVAL_TIMEOUT_SECONDS_MIN, MCP_AUDIT_RETENTION_DAYS_DEFAULT, MCP_AUDIT_RETENTION_DAYS_MAX,
+    MCP_AUDIT_RETENTION_DAYS_MIN, MCP_MAX_RESULT_BYTES_DEFAULT, MCP_MAX_RESULT_BYTES_MAX, MCP_MAX_RESULT_BYTES_MIN,
+    McpAccessPolicy, McpScope, McpToolPolicy, SYNC_AUTO_UPLOAD_MINUTES_DEFAULT, SYNC_AUTO_UPLOAD_MINUTES_MAX,
+    SYNC_AUTO_UPLOAD_MINUTES_MIN, SchemeImportFile, SessionLayout, SessionReopen, TERMINAL_CUSTOM_SCHEME_LIMIT,
+    TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_WEIGHT_MAX, TERMINAL_FONT_WEIGHT_MIN,
+    TERMINAL_HIGHLIGHT_PATTERN_MAX_CHARS, TERMINAL_HIGHLIGHT_RULE_LIMIT, TERMINAL_LETTER_SPACING_MAX,
+    TERMINAL_LETTER_SPACING_MIN, TERMINAL_LINE_HEIGHT_MAX, TERMINAL_LINE_HEIGHT_MIN, TERMINAL_MIN_CONTRAST_MAX,
+    TERMINAL_MIN_CONTRAST_MIN, TERMINAL_PADDING_MAX, TERMINAL_PADDING_MIN, TERMINAL_SCHEME_PROFILE_LIMIT, TabGroupMode,
+    TabLayout, TabMaxWidth, TabPlacement, TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle,
+    TerminalCustomScheme, TerminalHighlightMode, TerminalHighlightRule, TerminalPanelPlacement,
+    TerminalSchemeBackground, TerminalSchemeProfile, TerminalSchemeSource, ThemeMode, ThemePalette, UI_SCALE_PERCENTS,
+    ai_session_retention_days_default, background_blur_default, background_transparency_default, command_completion_on,
+    default_terminal_highlight_rules, editor_indent_width_default, files_columns_hidden_by_default, files_tree_on,
+    mcp_approval_timeout_seconds_default, mcp_audit_retention_days_default, mcp_max_result_bytes_default, monitor_on,
+    normalize_ai_session_retention_days, normalize_editor_indent_width, normalize_mcp_approval_timeout_seconds,
+    normalize_mcp_audit_retention_days, normalize_mcp_max_result_bytes, normalize_sync_auto_upload_minutes,
+    normalize_terminal_bold_font_weight, normalize_terminal_font_size, normalize_terminal_font_weight,
+    normalize_terminal_letter_spacing, normalize_terminal_line_height, normalize_terminal_min_contrast,
+    normalize_terminal_padding, normalize_ui_scale, sidebar_on, sync_auto_upload_minutes_default,
+    terminal_bold_bright_on, terminal_bold_font_weight_default, terminal_cursor_blink_on, terminal_font_size_default,
+    terminal_font_weight_default, terminal_letter_spacing_default, terminal_line_height_default,
+    terminal_min_contrast_default, terminal_padding_x_default, terminal_padding_y_default, tray_icon_on,
+    ui_scale_default, update_check_on,
 };
 pub use snippet::{
     CommandHistoryEntry, DEFAULT_GROUP_ID, SLOT_HISTORY, SNIPPET_SLOTS, SendFailure, SendOutcome, SendReport,
@@ -123,7 +131,13 @@ pub use sync::{
     SnippetProvider, SnippetStatus, SnippetUploadReceipt, SyncApplySummary, SyncCatalog, SyncContents,
     SyncDownloadOutcome, SyncInspectOutcome, SyncReceipt, SyncSelection, SyncServiceStatus, SyncUploadReceipt,
 };
+pub use sysinfo::{
+    AccountEntry, DiskDevice, FirewallStatus, InterfaceAddress, InterfaceEntry, JournalLine, JournalTail, LoginRecord,
+    RouteEntry, ServiceEntry, SystemListener, SystemOverview,
+};
 pub use system::HostSystem;
+pub use tail::{TailStreamEnd, TailStreamLine};
+pub use trash::{TrashEmptyOutcome, TrashEntry, TrashMoveOutcome, TrashMoveRequest};
 pub use update::{AvailableRelease, UpdateCheck, UpdateProgress};
 pub use vmware::{VmInfo, VmPowerAction, VmStatus, VmwareSettings, default_vm_rdp_port, default_vm_ssh_port};
 pub use words::CompletionWord;

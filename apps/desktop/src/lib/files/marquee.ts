@@ -16,17 +16,32 @@ export interface Point {
   readonly y: number;
 }
 
-/** One row, as measured: where it starts and ends down the listing. */
+/**
+ * One row, as measured: where it starts and ends down the listing.
+ *
+ * The horizontal extent is only ever set for a listing drawn as a grid, where a row of tiles does
+ * not span the width and a rectangle has to be told which tile it is over. A list's rows span the
+ * listing, so its bands carry no x and the vertical overlap is the whole answer.
+ */
 export interface RowBand {
   readonly path: string;
   readonly top: number;
   readonly bottom: number;
+  readonly left?: number;
+  readonly right?: number;
 }
 
-/** The rectangle's extent down the listing. The width does not matter: rows span it. */
+/**
+ * The rectangle's extent over the listing.
+ *
+ * A list only needs the vertical part — its rows span the width — while a grid needs both, because
+ * a rectangle over one tile of a row must not take its neighbours.
+ */
 export interface Band {
   readonly top: number;
   readonly bottom: number;
+  readonly left?: number;
+  readonly right?: number;
 }
 
 /** How close to an edge the pointer has to be before the listing starts moving. */
@@ -40,6 +55,22 @@ export function bandBetween(from: Point, to: Point): Band {
   return { top: Math.min(from.y, to.y), bottom: Math.max(from.y, to.y) };
 }
 
+/**
+ * The same corners, with the horizontal extent kept as well.
+ *
+ * What a grid needs: the rows there are tiles, and a rectangle drawn across the middle of one row
+ * covers exactly the tiles it passes over rather than the whole row. A list uses
+ * {@link bandBetween} instead, because there the width is the listing's.
+ */
+export function rectBetween(from: Point, to: Point): Band {
+  return {
+    top: Math.min(from.y, to.y),
+    bottom: Math.max(from.y, to.y),
+    left: Math.min(from.x, to.x),
+    right: Math.max(from.x, to.x),
+  };
+}
+
 /** Whether a drag is worth calling a drag: below this it is a click that moved. */
 export function isDrag(from: Point, to: Point): boolean {
   return Math.abs(from.y - to.y) > 4 || Math.abs(from.x - to.x) > 4;
@@ -50,9 +81,24 @@ export function isDrag(from: Point, to: Point): boolean {
  *
  * Touching is enough — a rectangle overlapping a row by one pixel selects it, which is what the
  * platform does and what a person aiming at the edge of a row expects.
+ *
+ * The horizontal test only applies where both sides carry one: a list's rows span the listing, so
+ * asking whether the rectangle is over a row's *width* would take every row in the band away.
  */
 export function rowsInBand(rows: readonly RowBand[], band: Band): string[] {
-  return rows.filter((row) => row.bottom > band.top && row.top < band.bottom).map((row) => row.path);
+  return rows
+    .filter((row) => row.bottom > band.top && row.top < band.bottom)
+    .filter((row) => {
+      const left = row.left;
+      const right = row.right;
+      const bandLeft = band.left;
+      const bandRight = band.right;
+      if (left === undefined || right === undefined || bandLeft === undefined || bandRight === undefined) {
+        return true;
+      }
+      return right > bandLeft && left < bandRight;
+    })
+    .map((row) => row.path);
 }
 
 /**

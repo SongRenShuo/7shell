@@ -19,6 +19,8 @@ vi.mock("@/lib/backend/tauri", () => ({
   filesClose: vi.fn(),
   transfersOpen: vi.fn(),
   desktopOpen: vi.fn(),
+  desktopBrowserOpen: vi.fn(),
+  desktopBrowserUrl: vi.fn(),
   desktopTrust: vi.fn(),
   desktopInput: vi.fn(),
   desktopResize: vi.fn(),
@@ -42,6 +44,8 @@ vi.mock("@/lib/terminal/bus", async (importOriginal) => {
 });
 
 import {
+  desktopBrowserOpen,
+  desktopBrowserUrl,
   filesClose,
   filesList,
   filesOpen,
@@ -64,7 +68,9 @@ import { usePreferencesStore } from "@/stores/preferences";
 import {
   type FilesTab,
   type TerminalTab,
+  type WorkbenchTab,
   containerFilesSessionId,
+  isWindowedTab,
   podFilesSessionId,
   tunnelFailureKey,
   useTerminalsStore,
@@ -85,6 +91,8 @@ const filesOpenPodMock = vi.mocked(filesOpenPod);
 const filesListMock = vi.mocked(filesList);
 const filesCloseMock = vi.mocked(filesClose);
 const transfersOpenMock = vi.mocked(transfersOpen);
+const desktopBrowserOpenMock = vi.mocked(desktopBrowserOpen);
+const desktopBrowserUrlMock = vi.mocked(desktopBrowserUrl);
 const onTerminalEndedMock = vi.mocked(onTerminalEnded);
 const endedTerminalMock = vi.mocked(endedTerminal);
 
@@ -344,6 +352,19 @@ describe("terminals store", () => {
 
     expect(terminalTab(store)?.status).toBe("ended");
     expect(terminalTab(store)?.reason).toBe("the server refused the channel");
+  });
+
+  it("marks a handle that arrives through openHandle as an exec channel, not the session's own shell", () => {
+    // The only door a backend-opened handle arrives through: a container or cluster exec channel,
+    // opened for one command. The mark is what tells a caller that needs the session's connection —
+    // the host monitor sampling through the handle — that this tab is not the one to ask.
+    useTerminalsStore().openHandle(session, "exec-1");
+
+    const store = useTerminalsStore();
+    expect(store.tabs).toHaveLength(1);
+    expect(terminalTab(store)?.handle).toBe("exec-1");
+    expect(terminalTab(store)?.status).toBe("open");
+    expect(terminalTab(store)?.channel, "an exec channel, so no session channel can be opened on it").toBe("exec");
   });
 
   it("keeps a failed open on the row it was made from, and opens nothing", async () => {
@@ -1551,6 +1572,111 @@ describe("pages about a host", () => {
 });
 
 /**
+ * The desktop's windowed tabs: a container engine opened as a window on the desktop, beside the
+ * windowed terminal that already worked this way.
+ *
+ * The connection itself is the container pane's to open on mount — what is checked here is only
+ * what the strip depends on: a windowed tab exists without taking the application's active tab,
+ * the predicate that leaves it out of the strip answers about it, and an engine that is already
+ * open is answered with the tab that shows it rather than a second connection.
+ */
+describe("the desktop's windowed tabs", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    usePreferencesStore().sessionLayout = "terminal";
+    localStorage.clear();
+    sessionOpenMock.mockReset();
+    sessionSystemMock.mockReset().mockResolvedValue({ name: null, kernel: null, distro: null, distroLike: [] });
+    tunnelsOpenMock.mockReset().mockResolvedValue([]);
+  });
+
+  const desktop: Session = {
+    id: "desktop-1",
+    name: "desk",
+    protocol: "linuxDesk",
+    host: "desk.test",
+    port: 22,
+    user: "root",
+    auth: { method: "password", hasSecret: true },
+    terminal: {
+      terminalType: "xterm-256color",
+      keepaliveSeconds: 0,
+      encoding: "utf-8",
+      backspace: "del",
+      forwardAgent: false,
+      record: false,
+    },
+    updatedAt: 0,
+  };
+
+  const engine: Session = {
+    id: "engine-1",
+    name: "lab engine",
+    protocol: "container",
+    host: "",
+    port: 0,
+    user: "",
+    auth: { method: "password", hasSecret: false },
+    terminal: {
+      terminalType: "xterm-256color",
+      keepaliveSeconds: 0,
+      encoding: "utf-8",
+      backspace: "del",
+      forwardAgent: false,
+      record: false,
+    },
+    updatedAt: 0,
+  };
+
+  it("opens a windowed container tab without taking the active tab", async () => {
+    const store = useTerminalsStore();
+    const id = await store.openContainerTab(desktop, { windowed: true });
+
+    expect(id).not.toBeNull();
+    const tab = store.tabs.find((entry) => entry.id === id);
+    expect(tab?.kind).toBe("container");
+    expect(tab && isWindowedTab(tab)).toBe(true);
+    expect(store.activeTabId).toBeNull();
+  });
+
+  it("an ordinary container tab is still drawn in the strip, and still takes the active tab", async () => {
+    const store = useTerminalsStore();
+    const id = await store.openContainerTab(engine);
+
+    const tab = store.tabs.find((entry) => entry.id === id);
+    expect(tab && isWindowedTab(tab)).toBe(false);
+    expect(store.activeTabId).toBe(id);
+  });
+
+  it("answers an engine that is already open with the tab that shows it, not a second connection", async () => {
+    const store = useTerminalsStore();
+    const first = await store.openContainerTab(desktop, { windowed: true });
+    const again = await store.openContainerTab(desktop, { windowed: true });
+
+    expect(again).toBe(first);
+    expect(store.tabs.filter((tab) => tab.kind === "container")).toHaveLength(1);
+    expect(store.activeTabId).toBeNull();
+  });
+
+  it("the predicate answers about a windowed terminal too, and not about a strip terminal", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+    const store = useTerminalsStore();
+    open();
+    await store.openTerminalTab(session, { windowed: true });
+    expect(store.tabs).toHaveLength(1);
+    expect(store.tabs[0] && isWindowedTab(store.tabs[0])).toBe(true);
+    expect(store.activeTabId).toBeNull();
+
+    setActivePinia(createPinia());
+    sessionOpenMock.mockResolvedValue(opened());
+    const strip = useTerminalsStore();
+    open();
+    await strip.openTerminalTab(session);
+    expect(strip.tabs[0] && isWindowedTab(strip.tabs[0])).toBe(false);
+  });
+});
+
+/**
  * Two ways into a session, and what each does with one that is already open.
  *
  * The menu's own open asks — the remembered answers live in the settings, and a fresh install asks,
@@ -1780,5 +1906,359 @@ describe("opening a session that is already open", () => {
     await store.closeToTheLeft(drawn[2] as string, drawn);
 
     expect(store.tabs.map((entry) => entry.id)).toEqual([drawn[2]]);
+  });
+});
+
+describe("the desktop workbench", () => {
+  /** A Linux desktop session: an SSH session underneath, a workbench on top. */
+  const desk: Session = { ...session, id: "desk-1", name: "lab desk", protocol: "linuxDesk" };
+
+  /** The workbench tab in the workspace, for assertions that are about the workbench. */
+  function workbenchTab(store: ReturnType<typeof useTerminalsStore>): WorkbenchTab | undefined {
+    return store.tabs.find((tab): tab is WorkbenchTab => tab.kind === "workbench");
+  }
+
+  /** The workbench tab, or a failure: a test with no workbench tab has nothing to assert about one. */
+  function workbenchTabOrFail(store: ReturnType<typeof useTerminalsStore>): WorkbenchTab {
+    const tab = workbenchTab(store);
+    if (!tab) {
+      throw new Error("the workspace has no workbench tab");
+    }
+    return tab;
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    usePreferencesStore().sessionLayout = "terminal";
+    endedListeners.length = 0;
+    localStorage.clear();
+    sessionOpenMock.mockReset();
+    sessionSystemMock.mockReset().mockResolvedValue({ name: null, kernel: null, distro: null, distroLike: [] });
+    terminalCloseMock.mockReset().mockResolvedValue(undefined);
+    tunnelsOpenMock.mockReset().mockResolvedValue([]);
+    filesOpenMock.mockReset();
+    filesCloseMock.mockReset().mockResolvedValue(undefined);
+    filesListMock.mockReset().mockResolvedValue({ path: "/home/user", entries: [] });
+    transfersOpenMock.mockReset().mockResolvedValue([]);
+    onTerminalEndedMock.mockReset().mockImplementation((listener: (handle: string, reason?: string) => void) => {
+      endedListeners.push(listener);
+      return () => {};
+    });
+    endedTerminalMock.mockReset().mockReturnValue(undefined);
+  });
+
+  it("opens a Linux desktop session as a workbench tab, not a terminal tab", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+
+    expect(sessionOpenMock, "the same SSH open a terminal would have made").toHaveBeenCalledWith(desk.id);
+    expect(store.tabs).toHaveLength(1);
+    const tab = workbenchTabOrFail(store);
+    expect(tab.handle).toBe("handle-1");
+    expect(tab.failure).toBeNull();
+    expect(terminalTab(store), "no terminal tab stands beside it").toBeUndefined();
+  });
+
+  it("opens an SSH session as a terminal tab, which is what no workbench capability means", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(session);
+
+    expect(store.tabs).toHaveLength(1);
+    expect(terminalTabOrFail(store).handle).toBe("handle-1");
+    expect(workbenchTab(store)).toBeUndefined();
+  });
+
+  it("the taskbar's activateTab brings the session's tab forward when it is there", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+    filesOpenMock.mockResolvedValue(filesOpened());
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    const workbenchId = workbenchTabOrFail(store).id;
+    await store.openFiles(desk);
+    const filesId = filesTab(store)?.id ?? "";
+
+    store.activateTab(workbenchId);
+    expect(store.activeTabId).toBe(workbenchId);
+
+    store.activateTab(filesId);
+    expect(store.activeTabId).toBe(filesId);
+  });
+
+  it("the taskbar's activateTab changes nothing for an id no tab carries any more", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    const workbenchId = workbenchTabOrFail(store).id;
+
+    store.activateTab("a-tab-that-is-gone");
+    expect(store.activeTabId, "the answer for what is on screen stays true").toBe(workbenchId);
+  });
+
+  it("raises the host key decision for the workbench, and opens it once answered", async () => {
+    sessionOpenMock.mockResolvedValueOnce({ kind: "hostKeyUnknown", key: presented }).mockResolvedValueOnce(opened());
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    expect(store.decision?.kind).toBe("hostKeyUnknown");
+    expect(store.decision?.target).toEqual({ to: "workbench" });
+    expect(store.tabs).toHaveLength(0);
+
+    await store.confirmTrust();
+
+    expect(store.tabs).toHaveLength(1);
+    expect(workbenchTabOrFail(store).handle).toBe("handle-1");
+  });
+
+  it("counts an open workbench as the session being open, so a row click does not dial again", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    await store.goTo(desk);
+
+    expect(sessionOpenMock, "the row click went to the tab instead").toHaveBeenCalledTimes(1);
+    expect(store.tabs).toHaveLength(1);
+  });
+
+  it("reads a workbench whose machine ended the connection as the session not being open", async () => {
+    sessionOpenMock.mockResolvedValueOnce(opened()).mockResolvedValueOnce({ ...opened(), handle: "handle-2" });
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    for (const listener of endedListeners) {
+      listener("handle-1");
+    }
+    expect(workbenchTabOrFail(store).handle, "the tab says the connection is gone").toBeNull();
+    expect(store.openTabsOf(desk.id), "and the row reads as closed").toHaveLength(0);
+
+    // A row click now dials again, because "the session is open" has nothing to point at.
+    await store.goTo(desk);
+    expect(sessionOpenMock).toHaveBeenCalledTimes(2);
+    expect(store.tabs).toHaveLength(2);
+  });
+
+  it("closes the session's file tabs first when the workbench tab is closed, then the connection", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+    filesOpenMock.mockResolvedValue(filesOpened());
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    await store.openFiles(desk);
+    const workbench = workbenchTabOrFail(store);
+    const browser = filesTab(store);
+    if (!browser) {
+      throw new Error("the workspace has no file tab");
+    }
+
+    await store.closeTab(workbench.id);
+
+    expect(filesCloseMock, "the browser riding the connection goes first").toHaveBeenCalledWith("f1");
+    expect(terminalCloseMock, "then the connection itself").toHaveBeenCalledWith("handle-1");
+    expect(filesCloseMock.mock.invocationCallOrder[0]).toBeLessThan(terminalCloseMock.mock.invocationCallOrder[0] ?? 0);
+    expect(tunnelsOpenMock, "and the forwards the connection carried are re-read").toHaveBeenCalledTimes(2);
+    expect(store.tabs).toHaveLength(0);
+  });
+
+  it("leaves the workbench tab, saying why, when a file browser refuses to close", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+    filesOpenMock.mockResolvedValue(filesOpened());
+    filesCloseMock.mockRejectedValue(refused);
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    await store.openFiles(desk);
+    const workbench = workbenchTabOrFail(store);
+
+    await store.closeTab(workbench.id);
+
+    expect(terminalCloseMock, "the connection was not cut under the browser").not.toHaveBeenCalled();
+    expect(store.tabs.some((tab) => tab.kind === "files")).toBe(true);
+    expect(store.tabs.some((tab) => tab.id === workbench.id)).toBe(true);
+  });
+
+  it("numbers a workbench as its own kind, so it is no copy of the session's terminal", async () => {
+    sessionOpenMock
+      .mockResolvedValueOnce(opened())
+      .mockResolvedValueOnce({ ...opened(), handle: "handle-2" })
+      .mockResolvedValueOnce({ ...opened(), handle: "handle-3" });
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    await store.open(desk);
+    await store.open(session);
+
+    const first = workbenchTabOrFail(store);
+    const second = store.tabs.filter((tab): tab is WorkbenchTab => tab.kind === "workbench")[1];
+    if (!second) {
+      throw new Error("the second open did not make a second workbench");
+    }
+    expect(store.copyOf(first.id)).toBe(0);
+    expect(store.copyOf(second.id)).toBe(1);
+    expect(store.copyOf(terminalTabOrFail(store).id), "a terminal of the same session starts at its own zero").toBe(0);
+  });
+
+  it("opens a terminal for a workbench session without the fork answering with another workbench", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+
+    const store = useTerminalsStore();
+    await store.openTerminalTab(desk);
+
+    const terminal = store.tabs.find((tab): tab is TerminalTab => tab.kind === "terminal");
+    expect(terminal, "the entry said terminal, so a terminal is what mounts").toBeTruthy();
+    expect(
+      store.tabs.some((tab) => tab.kind === "workbench"),
+      "the workbench fork has no say in this path",
+    ).toBe(false);
+  });
+
+  it("reconnects a workbench whose connection is gone by opening the session again", async () => {
+    sessionOpenMock.mockResolvedValueOnce(opened()).mockResolvedValueOnce({ ...opened(), handle: "handle-2" });
+
+    const store = useTerminalsStore();
+    open();
+    await store.open(desk);
+    const id = workbenchTabOrFail(store).id;
+    for (const listener of endedListeners) {
+      listener("handle-1");
+    }
+
+    await store.reconnect(id);
+
+    expect(store.tabs, "the dead tab went, a fresh one took its answer").toHaveLength(1);
+    expect(workbenchTabOrFail(store).handle).toBe("handle-2");
+  });
+});
+
+describe("the browser handover of a desktop", () => {
+  /** A Linux desktop session: the shape a handover hands over. */
+  const desk: Session = { ...session, id: "desk-1", name: "lab desk", protocol: "linuxDesk" };
+
+  /** The handover URL the shell answers with, token in the fragment and the desktop named after it. */
+  const handoverUrl = "http://127.0.0.1:4225/#token=t-1&open=desktop:desk-1";
+
+  function workbenchTab(store: ReturnType<typeof useTerminalsStore>): WorkbenchTab | undefined {
+    return store.tabs.find((tab): tab is WorkbenchTab => tab.kind === "workbench");
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    usePreferencesStore().sessionLayout = "terminal";
+    endedListeners.length = 0;
+    localStorage.clear();
+    sessionOpenMock.mockReset();
+    sessionSystemMock.mockReset().mockResolvedValue({ name: null, kernel: null, distro: null, distroLike: [] });
+    terminalCloseMock.mockReset().mockResolvedValue(undefined);
+    tunnelsOpenMock.mockReset().mockResolvedValue([]);
+    transfersOpenMock.mockReset().mockResolvedValue([]);
+    desktopBrowserOpenMock.mockReset();
+    desktopBrowserUrlMock.mockReset();
+    onTerminalEndedMock.mockReset().mockImplementation((listener: (handle: string, reason?: string) => void) => {
+      endedListeners.push(listener);
+      return () => {};
+    });
+    endedTerminalMock.mockReset().mockReturnValue(undefined);
+  });
+
+  it("hosts a desktop with the URL the shell answers, keyed by the session, and keeps the connection", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+    desktopBrowserOpenMock.mockResolvedValue(handoverUrl);
+
+    const store = useTerminalsStore();
+    await store.open(desk);
+    const tab = workbenchTab(store);
+    if (tab === undefined) {
+      throw new Error("the workspace has no workbench tab");
+    }
+
+    await store.hostInBrowser(tab.id);
+
+    expect(desktopBrowserOpenMock).toHaveBeenCalledWith(desk.id);
+    expect(store.hostedUrl(desk.id), "the fact is the session's, not the tab's").toBe(handoverUrl);
+    expect(tab.handle, "the stub keeps the connection; closing the browser tab does not end it").toBe("handle-1");
+  });
+
+  it("does nothing for an id that is not a workbench tab", async () => {
+    const store = useTerminalsStore();
+
+    await store.hostInBrowser("no-such-tab");
+
+    expect(desktopBrowserOpenMock).not.toHaveBeenCalled();
+    expect(store.hostedUrl("desk-1")).toBeNull();
+  });
+
+  it("leaves the tab unhosted and says so when the shell refuses the handover", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+    desktopBrowserOpenMock.mockRejectedValue({
+      code: "VAULT-LOCKED",
+      messageKey: "errors.vault.locked",
+      messageParams: {},
+    });
+
+    const store = useTerminalsStore();
+    await store.open(desk);
+    const tab = workbenchTab(store);
+    if (tab === undefined) {
+      throw new Error("the workspace has no workbench tab");
+    }
+
+    await store.hostInBrowser(tab.id);
+
+    expect(store.hostedUrl(desk.id)).toBeNull();
+    expect(tab.handle).toBe("handle-1");
+    expect(useToast().tier.value, "the refusal is said where the ask was made").toBe("failure");
+  });
+
+  it("taking the URL again replaces the remembered one, for a host that stopped itself", async () => {
+    const again = "http://127.0.0.1:51777/#token=t-2&open=desktop:desk-1";
+    sessionOpenMock.mockResolvedValue(opened());
+    desktopBrowserOpenMock.mockResolvedValue(handoverUrl);
+    desktopBrowserUrlMock.mockResolvedValue(again);
+
+    const store = useTerminalsStore();
+    await store.open(desk);
+    const tab = workbenchTab(store);
+    if (tab === undefined) {
+      throw new Error("the workspace has no workbench tab");
+    }
+    await store.hostInBrowser(tab.id);
+
+    await store.refreshHostedUrl(desk.id);
+
+    expect(desktopBrowserUrlMock).toHaveBeenCalledWith(desk.id);
+    expect(store.hostedUrl(desk.id)).toBe(again);
+  });
+
+  it("taking the desktop back ends the hosting, and the connection is still the tab's", async () => {
+    sessionOpenMock.mockResolvedValue(opened());
+    desktopBrowserOpenMock.mockResolvedValue(handoverUrl);
+
+    const store = useTerminalsStore();
+    await store.open(desk);
+    const tab = workbenchTab(store);
+    if (tab === undefined) {
+      throw new Error("the workspace has no workbench tab");
+    }
+    await store.hostInBrowser(tab.id);
+
+    store.unhost(desk.id);
+
+    expect(store.hostedUrl(desk.id)).toBeNull();
+    expect(tab.handle).toBe("handle-1");
   });
 });

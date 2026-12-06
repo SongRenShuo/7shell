@@ -7,7 +7,15 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { EDGE_MARGIN_PX, type RowBand, bandBetween, isDrag, rowsInBand, scrollStep } from "@/lib/files/marquee";
+import {
+  EDGE_MARGIN_PX,
+  type RowBand,
+  bandBetween,
+  isDrag,
+  rectBetween,
+  rowsInBand,
+  scrollStep,
+} from "@/lib/files/marquee";
 
 /** Four rows of 28 pixels, starting under a 24-pixel header. */
 const rows: RowBand[] = [
@@ -75,5 +83,51 @@ describe("scrolling while a drag is held past an edge", () => {
   it("moves downwards near the bottom, and no further than the margin", () => {
     expect(scrollStep(400 - EDGE_MARGIN_PX + 5, viewport)).toBe(5);
     expect(scrollStep(500, viewport)).toBe(EDGE_MARGIN_PX);
+  });
+});
+
+/**
+ * The same drag over a grid of tiles.
+ *
+ * The list's rows span the width, so the vertical extent of the rectangle is the whole answer there.
+ * A tile is only as wide as itself, which is why the grid passes both extents: a rectangle over the
+ * middle of a row of tiles takes exactly the ones it passes over.
+ */
+describe("the rectangle a grid's drag makes", () => {
+  const tiles: RowBand[] = [
+    { path: "a", top: 0, bottom: 90, left: 0, right: 80 },
+    { path: "b", top: 0, bottom: 90, left: 84, right: 164 },
+    { path: "c", top: 0, bottom: 90, left: 168, right: 248 },
+    { path: "d", top: 90, bottom: 180, left: 0, right: 80 },
+  ];
+
+  it("takes the horizontal extent as well as the vertical one", () => {
+    expect(rectBetween({ x: 10, y: 10 }, { x: 100, y: 50 })).toEqual({ top: 10, bottom: 50, left: 10, right: 100 });
+  });
+
+  it("reads the same dragged up-left as down-right", () => {
+    expect(rectBetween({ x: 100, y: 50 }, { x: 10, y: 10 })).toEqual({ top: 10, bottom: 50, left: 10, right: 100 });
+  });
+
+  it("takes only the tiles the rectangle crosses in its row", () => {
+    expect(rowsInBand(tiles, { top: 10, bottom: 50, left: 0, right: 90 })).toEqual(["a", "b"]);
+  });
+
+  it("takes a whole column when the rectangle runs down it", () => {
+    expect(rowsInBand(tiles, { top: 0, bottom: 180, left: 10, right: 60 })).toEqual(["a", "d"]);
+  });
+
+  it("takes nothing when it lands in the gutter between two tiles", () => {
+    expect(rowsInBand(tiles, { top: 10, bottom: 50, left: 81, right: 83 })).toEqual([]);
+  });
+
+  it("keeps the list's own reading where the rows carry no width", () => {
+    // A list's bands have no horizontal extent, and the whole row is the tile there: the vertical
+    // overlap is the answer, and asking about the width would take every row away.
+    const listRows: RowBand[] = [
+      { path: "a", top: 0, bottom: 30 },
+      { path: "b", top: 30, bottom: 60 },
+    ];
+    expect(rowsInBand(listRows, { top: 0, bottom: 60, left: 500, right: 600 })).toEqual(["a", "b"]);
   });
 });

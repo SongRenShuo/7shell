@@ -7,9 +7,10 @@
 
 use sevenshell_error::ShellError;
 use sevenshell_types::{
-    ContainerCommitRequest, ContainerCreateRequest, ContainerDetail, ContainerImage, ContainerImageTransfer,
-    ContainerRegistryLogin, ContainerRuntimeInfo, ContainerStats, ContainerStreamEnd, ContainerStreamLine,
-    ContainerSummary, ImageLayer,
+    ContainerActionOutcome, ContainerChannelBudget, ContainerCommitRequest, ContainerCreateRequest, ContainerDetail,
+    ContainerDiskUsage, ContainerImage, ContainerImageRemoteDigest, ContainerImageTransfer, ContainerPruneReport,
+    ContainerRegistryLogin, ContainerRegistrySettings, ContainerRuntimeInfo, ContainerStats, ContainerStreamEnd,
+    ContainerStreamLine, ContainerSummary, ImageLayer, VolumeSummary,
 };
 use tauri::{AppHandle, Emitter as _, State};
 use tauri_plugin_dialog::DialogExt;
@@ -20,6 +21,13 @@ use crate::state::ShellState;
 #[tauri::command]
 pub async fn container_connect(state: State<'_, ShellState>, session_id: String) -> Result<String, ShellError> {
     state.core().container_connect(&session_id).await
+}
+
+/// Opens the Docker engine of a Linux desktop session on the session's own connection, for the
+/// desktop's Docker manager. Idempotent per session; everything else is the container surface above.
+#[tauri::command]
+pub async fn desktop_engine_open(state: State<'_, ShellState>, session_id: String) -> Result<String, ShellError> {
+    state.core().desktop_engine_open(&session_id).await
 }
 
 #[tauri::command]
@@ -52,7 +60,7 @@ pub async fn container_action(
     container_id: String,
     action: String,
     acknowledged: bool,
-) -> Result<(), ShellError> {
+) -> Result<ContainerActionOutcome, ShellError> {
     state
         .core()
         .container_action(&connection_id, &container_id, &action, acknowledged)
@@ -134,6 +142,27 @@ pub async fn container_logs_start(
 }
 
 #[tauri::command]
+pub async fn container_events_start(
+    app: AppHandle,
+    state: State<'_, ShellState>,
+    connection_id: String,
+) -> Result<String, ShellError> {
+    let (events, lines) = tokio::sync::mpsc::unbounded_channel();
+    let (end, ends) = tokio::sync::mpsc::unbounded_channel();
+    let stream_id = state.core().container_events_start(&connection_id, events, end).await?;
+    forward_stream(app, lines, ends);
+    Ok(stream_id)
+}
+
+#[tauri::command]
+pub async fn container_channels(
+    state: State<'_, ShellState>,
+    connection_id: String,
+) -> Result<Option<ContainerChannelBudget>, ShellError> {
+    state.core().container_channels(&connection_id)
+}
+
+#[tauri::command]
 pub async fn container_stream_stop(state: State<'_, ShellState>, stream_id: String) -> Result<(), ShellError> {
     state.core().container_stream_stop(&stream_id).await;
     Ok(())
@@ -178,6 +207,17 @@ pub async fn container_image_history(
     state.core().container_image_history(&connection_id, &image).await
 }
 
+/// Every tag one repository has on the engine — the image drawer's tags section. A read; whether
+/// a tag has moved on the registry is `image_remote_digest`'s own question.
+#[tauri::command]
+pub async fn container_image_tags(
+    state: State<'_, ShellState>,
+    connection_id: String,
+    repository: String,
+) -> Result<Vec<ContainerImage>, ShellError> {
+    state.core().container_image_tags(&connection_id, &repository).await
+}
+
 #[tauri::command]
 pub async fn container_image_pull(
     app: AppHandle,
@@ -218,6 +258,73 @@ pub async fn container_image_prune(
     acknowledged: bool,
 ) -> Result<(), ShellError> {
     state.core().container_image_prune(&connection_id, acknowledged).await
+}
+
+/// The engine's own disk-usage reading, which the cleanup page draws before any prune is offered.
+#[tauri::command]
+pub async fn system_df(
+    state: State<'_, ShellState>,
+    connection_id: String,
+) -> Result<Vec<ContainerDiskUsage>, ShellError> {
+    state.core().container_system_df(&connection_id).await
+}
+
+/// Removes the stopped containers, and answers what went with them.
+#[tauri::command]
+pub async fn container_prune(
+    state: State<'_, ShellState>,
+    connection_id: String,
+    acknowledged: bool,
+) -> Result<ContainerPruneReport, ShellError> {
+    state.core().container_prune(&connection_id, acknowledged).await
+}
+
+/// The volumes the engine holds — the volumes page's own read.
+#[tauri::command]
+pub async fn volume_list(
+    state: State<'_, ShellState>,
+    connection_id: String,
+) -> Result<Vec<VolumeSummary>, ShellError> {
+    state.core().container_volume_list(&connection_id).await
+}
+
+/// Removes one named volume. A volume a container still mounts is refused by the engine, and the
+/// refusal arrives exactly as the daemon worded it.
+#[tauri::command]
+pub async fn volume_remove(
+    state: State<'_, ShellState>,
+    connection_id: String,
+    name: String,
+    acknowledged: bool,
+) -> Result<(), ShellError> {
+    state
+        .core()
+        .container_volume_remove(&connection_id, &name, acknowledged)
+        .await
+}
+
+/// Removes the volumes nothing is mounted from; the acknowledged flag is the confirm dialog's
+/// answer that unmounted volumes go with it.
+#[tauri::command]
+pub async fn volume_prune(
+    state: State<'_, ShellState>,
+    connection_id: String,
+    acknowledged: bool,
+) -> Result<ContainerPruneReport, ShellError> {
+    state.core().container_volume_prune(&connection_id, acknowledged).await
+}
+
+/// Drops the build cache, and answers what it gave back.
+#[tauri::command]
+pub async fn build_cache_prune(
+    state: State<'_, ShellState>,
+    connection_id: String,
+    acknowledged: bool,
+) -> Result<ContainerPruneReport, ShellError> {
+    state
+        .core()
+        .container_build_cache_prune(&connection_id, acknowledged)
+        .await
 }
 
 #[tauri::command]
@@ -291,6 +398,27 @@ pub async fn container_registry_login(
     state.core().container_registry_login(&connection_id, &request).await
 }
 
+/// Where the engine pulls from: the mirrors and proxy its daemon was given. A read — the daemon's
+/// registry settings are this build's to report, never to write.
+#[tauri::command]
+pub async fn docker_info(
+    state: State<'_, ShellState>,
+    connection_id: String,
+) -> Result<ContainerRegistrySettings, ShellError> {
+    state.core().docker_info(&connection_id).await
+}
+
+/// The digest the registry serves for one image tag now, beside the digests the engine recorded.
+/// A registry that would not speak arrives as its own code below this line.
+#[tauri::command]
+pub async fn image_remote_digest(
+    state: State<'_, ShellState>,
+    connection_id: String,
+    image: String,
+) -> Result<ContainerImageRemoteDigest, ShellError> {
+    state.core().image_remote_digest(&connection_id, &image).await
+}
+
 async fn transfer(
     app: &AppHandle,
     state: &State<'_, ShellState>,
@@ -309,7 +437,7 @@ async fn transfer(
 }
 
 /// Delivers a stream's lines to the window, and its end after them.
-fn forward_stream(
+pub(crate) fn forward_stream(
     app: AppHandle,
     mut lines: UnboundedReceiver<ContainerStreamLine>,
     mut end: UnboundedReceiver<ContainerStreamEnd>,

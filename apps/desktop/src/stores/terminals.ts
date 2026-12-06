@@ -46,6 +46,10 @@
  *
  * The fourth is the settings page — about the application rather than about a host, which is why it
  * is the one shape with no session in it. See [`SettingsTab`] and [`sessionOf`].
+ *
+ * A Linux desktop session opens as a fifth: the workbench, which holds a handle like a terminal
+ * does — the connection underneath is the same SSH one — but draws no stream, so it has no status
+ * machine to move and no panel to split. See [`WorkbenchTab`].
  */
 
 import { defineStore } from "pinia";
@@ -151,6 +155,7 @@ export type OpenTarget =
   | { readonly to: "terminal"; readonly tabId?: string; readonly split?: TerminalSplitTarget }
   | { readonly to: "files"; readonly origin?: "placement" }
   | { readonly to: "panel"; readonly tabId: string }
+  | { readonly to: "workbench" }
   // A batch is not about the session that raised the decision: it is about the request, which the
   // batch store kept for exactly this — so the answer asks it to repeat that request.
   | { readonly to: "batch" };
@@ -192,6 +197,27 @@ export interface TerminalTab {
   /** The file panel below this terminal, or null when it is not shown. */
   panel: TerminalPanel | null;
   /**
+   * Whether this terminal lives in a window on the desktop rather than in the tab strip.
+   *
+   * A workbench session's front page is a desktop, and the reference desktop opens its apps as
+   * floating windows — so a terminal asked for there is drawn inside one. It is still an ordinary
+   * tab underneath (the same open order, the same handle, the same close), which is why this is a
+   * flag rather than a second kind: the strip leaves it out, the desktop draws it, and closing the
+   * window closes the tab.
+   */
+  readonly windowed?: boolean;
+  /**
+   * What kind of channel this tab's handle rides, when it is not the session's own shell.
+   *
+   * A container or cluster exec channel is opened by its own command and arrives as a handle; the
+   * tab for it is an ordinary terminal from that moment on. It is not an SSH session, though — an
+   * exec channel has no channels of its own to open — and a caller that wants to run something on
+   * the session's connection, the way the host monitor samples through the handle, has to know
+   * that this tab is not the one to ask. Absent means the handle is the session's own shell, the
+   * one the ordinary open path produces.
+   */
+  readonly channel?: "exec";
+  /**
    * Where this tab's files are shown. Chosen from the tab's own strip menu, so two terminals on
    * the same host can look different; a tab that has not chosen follows the remembered default.
    */
@@ -231,6 +257,33 @@ export interface FilesTab {
    * session, and a session outlives any one tab.
    */
   readonly ownerId?: string;
+  /**
+   * A path the open was asked to land on, or nothing for the session's own default.
+   *
+   * Read once by the browser when it is drawn — it is a request about where to start rather than a
+   * state to keep, which is why it lives on the tab and nowhere a settings file could reach. A
+   * browser that is already up is navigated instead; see `openFiles`.
+   */
+  readonly initialPath?: string;
+}
+
+/**
+ * The desktop workbench, drawn as a tab: the face a Linux desktop session opens as.
+ *
+ * The connection underneath is an ordinary SSH one — the same open, the same handle a terminal would
+ * have kept — but this tab draws no stream, so it has no status machine: there is a handle, or there
+ * is the failure that left the tab without one. When the machine itself ends the connection (a power
+ * action does exactly that), the bus reports the handle closed and the handle going is what tells the
+ * tab the session is over.
+ */
+export interface WorkbenchTab {
+  readonly kind: "workbench";
+  id: string;
+  readonly session: Session;
+  /** The handle the backend knows this connection by, once there is one. */
+  handle: string | null;
+  /** The envelope of the failure that left the tab without a connection, when there was one. */
+  failure: ShellError | null;
 }
 
 /** The host pages the monitor opens: a closer look at one machine, in a tab of its own. */
@@ -288,6 +341,15 @@ export interface ContainerTab {
   id: string;
   readonly session: Session;
   connectionId: string | null;
+  /**
+   * Whether this engine lives in a window on the desktop rather than in the tab strip.
+   *
+   * The same flag a windowed terminal carries, and for the same reason: a desktop's Docker door
+   * opens the container workspace as a floating window, and a window drawn on the desktop must not
+   * take the application's active tab with it. The tab underneath is an ordinary container tab —
+   * the same connection, the same close — so this is a flag rather than a second kind.
+   */
+  readonly windowed?: boolean;
 }
 
 /** A Kubernetes cluster, as a tab. Same lifecycle as the container tab. */
@@ -313,6 +375,7 @@ export interface VmwareTab {
 export type WorkspaceTab =
   | TerminalTab
   | FilesTab
+  | WorkbenchTab
   | InspectTab
   | SettingsTab
   | BatchTab
@@ -329,6 +392,30 @@ export type WorkspaceTab =
  */
 export function sessionOf(tab: WorkspaceTab): Session | null {
   return tab.kind === "settings" || tab.kind === "batch" ? null : tab.session;
+}
+
+/**
+ * Whether a tab is drawn on a desktop as a window rather than in the tab strip.
+ *
+ * Two shapes carry the flag — a windowed terminal and a windowed container — and one predicate is
+ * what lets the strip leave both out with a single line. Anything else is drawn in the strip: the
+ * pages, the workbench and the batch panel have no window on any desktop.
+ */
+export function isWindowedTab(tab: WorkspaceTab): boolean {
+  return (tab.kind === "terminal" || tab.kind === "container") && tab.windowed === true;
+}
+
+/**
+ * Whether a terminal tab's handle is an exec channel opened for one command, rather than the
+ * session's own shell.
+ *
+ * `openHandle` is the only door a backend-opened handle arrives through, and it marks what it
+ * hands over; this is the reading side. The host monitor is the caller today: a sample rides the
+ * session's connection, and an exec channel has none to offer — asking it is what used to answer
+ * `APP-UNSUPPORTED` in a red banner beside a container shell.
+ */
+export function isExecChannel(tab: TerminalTab): boolean {
+  return tab.channel === "exec";
 }
 
 /** A host key the backend is waiting on before it will send anything at all. */
@@ -379,13 +466,22 @@ export const useTerminalsStore = defineStore("terminals", () => {
   const openedOrder = ref<string[]>([]);
   const activeTabId = ref<string | null>(null);
   const terminalTabs = computed(() => tabs.value.filter((tab): tab is TerminalTab => tab.kind === "terminal"));
+  /**
+   * The terminal workspaces the workspace frame draws: every terminal except the ones a desktop
+   * window carries.
+   *
+   * A windowed terminal is drawn by the window that holds it, and one handle has one sink — two
+   * mounted panes for the same handle would leave one of them without output. Leaving those tabs
+   * out here is what keeps the split layout and the desktop windows from both drawing the same PTY.
+   */
   const terminalWorkspaces = computed<TerminalWorkspace[]>(() => {
-    const ids = new Set(terminalTabs.value.map((tab) => tab.id));
+    const stripTabs = terminalTabs.value.filter((tab) => !isWindowedTab(tab));
+    const ids = new Set(stripTabs.map((tab) => tab.id));
     const saved = layouts.value.filter((workspace) => terminalPaneIds(workspace.layout).every((id) => ids.has(id)));
     const placed = new Set(saved.flatMap((workspace) => terminalPaneIds(workspace.layout)));
     return [
       ...saved,
-      ...terminalTabs.value
+      ...stripTabs
         .filter((tab) => !placed.has(tab.id))
         .map(
           (tab): TerminalWorkspace => ({
@@ -645,6 +741,17 @@ export const useTerminalsStore = defineStore("terminals", () => {
     void refreshTunnels();
     const tab = tabs.value.find((entry): entry is TerminalTab => entry.kind === "terminal" && entry.handle === handle);
     if (!tab) {
+      // A workbench draws no stream, but it rides one: the connection ending is what its tab has to
+      // reflect, and the handle going is what says the session no longer has anywhere to be. There
+      // is no envelope for "the machine went away", so the tab keeps its failure empty and its
+      // missing handle is the whole of what it says.
+      const workbench = tabs.value.find(
+        (entry): entry is WorkbenchTab => entry.kind === "workbench" && entry.handle === handle,
+      );
+      if (workbench) {
+        workbench.handle = null;
+        return;
+      }
       // No tab draws this handle. Anything that creates one later asks the bus what happened,
       // which is why the reason is remembered rather than dropped here.
       return;
@@ -717,7 +824,14 @@ export const useTerminalsStore = defineStore("terminals", () => {
         }
         return;
       }
-      opened = acceptTerminal(session, outcome, split);
+      // A Linux desktop session is an SSH session in every mechanical sense — the same open on the
+      // same connection — but what it opens as is the workbench, not a terminal. The capability, not
+      // a name comparison, decides: every protocol that says it has a workbench opens as one.
+      if (protocolSupports(session.protocol, "workbench")) {
+        acceptWorkbench(session, outcome);
+      } else {
+        opened = acceptTerminal(session, outcome, { split });
+      }
       forgetFailure(session.id);
     } catch (error) {
       recordFailure(session, asShellError(error, "session_open"));
@@ -744,6 +858,33 @@ export const useTerminalsStore = defineStore("terminals", () => {
   }
 
   /**
+   * Opens a plain terminal for a session whose front page is the workbench.
+   *
+   * The workbench's terminal entry asks for a terminal, and [`open`](#open) would answer it with
+   * another workbench: the fork that gives a workbench session its front page catches every open
+   * of that session, this one included. This is the way around it — the same open order, the same
+   * host-key decisions, mounted as the thing the button said. A terminal a person asked for from
+   * the workbench is the one tab this session opens without the fork's opinion.
+   */
+  async function openTerminalTab(session: Session, options: { windowed?: boolean } = {}): Promise<string | null> {
+    if (connectingSessionIds.value.includes(session.id)) {
+      return null;
+    }
+    recents.record(session.id);
+    connectingSessionIds.value.push(session.id);
+    try {
+      const tab = acceptTerminal(session, await backend.terminal.open(session.id), options);
+      forgetFailure(session.id);
+      return tab?.id ?? null;
+    } catch (error) {
+      recordFailure(session, asShellError(error, "session_open"));
+      return null;
+    } finally {
+      connectingSessionIds.value = connectingSessionIds.value.filter((id) => id !== session.id);
+    }
+  }
+
+  /**
    * Opens the file manager for a saved session: its own tab, whatever shape a session opens in.
    *
    * The entry stands beside the terminal rather than being something the terminal brings with it,
@@ -755,12 +896,18 @@ export const useTerminalsStore = defineStore("terminals", () => {
    */
   async function openFiles(
     session: Session,
-    options: { origin?: "manual" | "placement"; focus?: boolean } = {},
+    options: { origin?: "manual" | "placement"; focus?: boolean; initialPath?: string } = {},
   ): Promise<void> {
     // A remote desktop has no SFTP side; the menu does not offer this, and a caller that reaches it
     // some other way gets nothing rather than an SSH attempt against an RDP port. A WebDAV folder
-    // is the opposite: the file browser is the whole session.
-    if (session.protocol !== "ssh" && session.protocol !== "webdav" && session.protocol !== "ftp") {
+    // is the opposite: the file browser is the whole session. A Linux desktop session is an SSH one
+    // underneath, so its SFTP side is real and the workbench's file area opens onto it.
+    if (
+      session.protocol !== "ssh" &&
+      session.protocol !== "linuxDesk" &&
+      session.protocol !== "webdav" &&
+      session.protocol !== "ftp"
+    ) {
       return;
     }
     // A browser that is already up is still this session being used, which is why the record is
@@ -780,6 +927,12 @@ export const useTerminalsStore = defineStore("terminals", () => {
       if (options.origin !== "placement") {
         showing.origin = "manual";
       }
+      // A path handed in with the ask is a place to be, not only a place to open: a browser that is
+      // already up walks there through the navigation it already uses — the same walk the address
+      // bar takes — and writes nothing down anywhere for it.
+      if (options.initialPath !== undefined && showing.handle !== null) {
+        await files.navigate(showing.handle, options.initialPath);
+      }
       return;
     }
     if (connectingSessionIds.value.includes(session.id)) {
@@ -788,7 +941,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
 
     connectingSessionIds.value.push(session.id);
     try {
-      acceptFiles(session, await files.open(session.id), options.origin, options.focus);
+      acceptFiles(session, await files.open(session.id), options.origin, options.focus, options.initialPath);
       forgetFailure(session.id);
     } catch (error) {
       recordFailure(session, asShellError(error, "files_open"));
@@ -1115,16 +1268,23 @@ export const useTerminalsStore = defineStore("terminals", () => {
   }
 
   /**
-   * The tabs a session has open right now: a shell that is running, or a browser that is up.
+   * The tabs a session has open right now: a shell that is running, a browser that is up, or a
+   * workbench whose connection is still held.
    *
    * Not the monitor's pages, which are about a host without being connected to it, and not a tab
    * that ended or failed: "the session is open" is a question about a connection, and a tab whose
-   * only content is the reason there is none is not an answer to it.
+   * only content is the reason there is none is not an answer to it. The workbench has no stream
+   * that could end, so its answer is the handle itself — a machine that took its connection down
+   * reports through the bus, which clears the handle (see `markEnded`), and a tab without one is
+   * the session being closed, not open.
    */
   function openTabsOf(sessionId: string): WorkspaceTab[] {
-    return tabs.value.filter((tab) =>
-      tab.kind === "terminal" || tab.kind === "files" ? tab.session.id === sessionId && tab.status === "open" : false,
-    );
+    return tabs.value.filter((tab) => {
+      if (tab.kind === "terminal" || tab.kind === "files") {
+        return tab.session.id === sessionId && tab.status === "open";
+      }
+      return tab.kind === "workbench" && tab.session.id === sessionId && tab.handle !== null && tab.failure === null;
+    });
   }
 
   /**
@@ -1260,7 +1420,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
   const sessionCopies = computed<Record<string, number>>(() =>
     sessionCopyIndex(
       tabs.value.flatMap((tab) =>
-        tab.kind === "terminal" || tab.kind === "files"
+        tab.kind === "terminal" || tab.kind === "files" || tab.kind === "workbench"
           ? [{ id: tab.id, sessionId: tab.session.id, kind: tab.kind }]
           : [],
       ),
@@ -1353,27 +1513,33 @@ export const useTerminalsStore = defineStore("terminals", () => {
     }
   }
 
-  function acceptTerminal(session: Session, outcome: OpenOutcome, split?: TerminalSplitTarget): TerminalTab | null {
+  function acceptTerminal(
+    session: Session,
+    outcome: OpenOutcome,
+    options: { windowed?: boolean; split?: TerminalSplitTarget } = {},
+  ): TerminalTab | null {
     if (outcome.kind === "opened") {
       rememberTunnels(outcome.tunnels);
       rememberTunnelFailures(outcome.tunnelFailures);
       // A terminal that died before its tab existed is shown as ended, with the reason it gave.
       const ended = endedTerminal(outcome.handle);
+      const id = crypto.randomUUID();
       const tab: TerminalTab = {
         kind: "terminal",
-        id: crypto.randomUUID(),
+        id,
         session,
         handle: outcome.handle,
         status: ended ? "ended" : "open",
         reason: ended?.reason,
         failure: null,
         panel: null,
+        windowed: options.windowed,
         panelPlacement: preferences.terminalPanelPlacement,
         commandPlacement: preferences.terminalCommandPanelPlacement,
       };
       addTab(tab);
-      if (split) {
-        movePaneIntoSplit(tab.id, split.paneId, split.direction);
+      if (options.split) {
+        movePaneIntoSplit(tab.id, options.split.paneId, options.split.direction);
       }
       // Asked once the terminal is up rather than as part of opening it: which mark a row draws is
       // not worth a moment of the connection somebody is waiting for.
@@ -1383,11 +1549,17 @@ export const useTerminalsStore = defineStore("terminals", () => {
       return terminalTab(tab.id) ?? null;
     }
 
-    raiseDecision(session, { to: "terminal", split }, outcome);
+    raiseDecision(session, { to: "terminal", split: options.split }, outcome);
     return null;
   }
 
-  function acceptFiles(session: Session, outcome: SftpOutcome, origin?: "manual" | "placement", focus = true): void {
+  function acceptFiles(
+    session: Session,
+    outcome: SftpOutcome,
+    origin?: "manual" | "placement",
+    focus = true,
+    initialPath?: string,
+  ): void {
     if (outcome.kind === "opened") {
       addTab(
         {
@@ -1399,6 +1571,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
           failure: null,
           packed: outcome.packed,
           origin,
+          initialPath,
         },
         focus,
       );
@@ -1406,6 +1579,34 @@ export const useTerminalsStore = defineStore("terminals", () => {
     }
 
     raiseDecision(session, { to: "files", origin: origin === "placement" ? "placement" : undefined }, outcome);
+  }
+
+  /**
+   * Draws the workbench a Linux desktop session opens as.
+   *
+   * The handle is an ordinary SSH connection's — the same one a terminal would have kept — but the
+   * tab holding it draws no stream, so nothing here waits on a terminal bus and there is no status
+   * to move. A decision is raised the way every open raises one; the answer re-enters through
+   * `open`, and the fork there decides the shape again, which is why the target carries no tab id.
+   */
+  function acceptWorkbench(session: Session, outcome: OpenOutcome): void {
+    if (outcome.kind === "opened") {
+      rememberTunnels(outcome.tunnels);
+      rememberTunnelFailures(outcome.tunnelFailures);
+      addTab({
+        kind: "workbench",
+        id: crypto.randomUUID(),
+        session,
+        handle: outcome.handle,
+        failure: null,
+      });
+      // Asked once the connection is up rather than as part of opening it, exactly as a terminal's
+      // is: which mark a row draws is not worth a moment of the connection somebody is waiting for.
+      void describeHost(session, outcome.handle);
+      return;
+    }
+
+    raiseDecision(session, { to: "workbench" }, outcome);
   }
 
   /**
@@ -1431,6 +1632,65 @@ export const useTerminalsStore = defineStore("terminals", () => {
     } finally {
       connectingSessionIds.value = connectingSessionIds.value.filter((id) => id !== session.id);
     }
+  }
+
+  // -- the browser handover ---------------------------------------------------
+
+  /**
+   * The desktops a system browser is drawing, by session id, each with the handover URL that opened
+   * it. Keyed by session rather than by tab because the browser rides the session's connection —
+   * the fact "this desktop is hosted" is the session's, whichever of its views is on screen. Never
+   * written anywhere: a handover is a fact about the running application, not about the person's
+   * library, and an application restart ends it the way the host's own idle stop does.
+   */
+  const hostedUrls = ref<Record<string, string>>({});
+
+  /** The handover URL the browser tab was opened with, or null when this desktop is not hosted. */
+  function hostedUrl(sessionId: string): string | null {
+    return hostedUrls.value[sessionId] ?? null;
+  }
+
+  /**
+   * Hands one desktop to the system browser and puts its tab into the hosted state.
+   *
+   * The tab stays and its connection is not touched: the stub keeps it, which is what "closing the
+   * browser tab does not end the connection" means. A refusal — an unknown session, a locked vault,
+   * a host that will not start — is toasted here, where the ask was made, and the tab stays
+   * unhosted.
+   */
+  async function hostInBrowser(tabId: string): Promise<void> {
+    const tab = tabs.value.find((entry): entry is WorkbenchTab => entry.kind === "workbench" && entry.id === tabId);
+    if (tab === undefined) {
+      return;
+    }
+    try {
+      const url = await backend.desktopBrowser.open(tab.session.id);
+      hostedUrls.value = { ...hostedUrls.value, [tab.session.id]: url };
+    } catch (error) {
+      toast(describeShellError(translate, asShellError(error, "desktop_browser_open")).message, "failure");
+    }
+  }
+
+  /**
+   * Asks for the handover URL again, for the card's "take the URL again".
+   *
+   * The host stops itself when the last browser session leaves, and a fresh start may answer on
+   * another port — so the card shows what comes back now rather than what was remembered.
+   */
+  async function refreshHostedUrl(sessionId: string): Promise<void> {
+    try {
+      const url = await backend.desktopBrowser.url(sessionId);
+      hostedUrls.value = { ...hostedUrls.value, [sessionId]: url };
+    } catch (error) {
+      toast(describeShellError(translate, asShellError(error, "desktop_browser_url")).message, "failure");
+    }
+  }
+
+  /** Takes the desktop back into the application: the stub goes and the pane draws again. */
+  function unhost(sessionId: string): void {
+    const next = { ...hostedUrls.value };
+    delete next[sessionId];
+    hostedUrls.value = next;
   }
 
   /**
@@ -1532,6 +1792,37 @@ export const useTerminalsStore = defineStore("terminals", () => {
     addTab({ kind: "container", id: crypto.randomUUID(), session, connectionId: null });
   }
 
+  /**
+   * Opens the container engine a session reaches, in the shape the caller asked for.
+   *
+   * The desktop's Docker door asks for this with `windowed: true`, and gets a tab the strip leaves
+   * out and the desktop draws as a window — the same mechanism a windowed terminal follows, down to
+   * `addTab` being the one place that decides whether a tab takes the application's active tab with
+   * it. The connection itself is not made here: the pane the window hosts opens the engine on mount,
+   * exactly as a container tab in the strip does, so there is one lifecycle and it lives with the
+   * thing on screen.
+   *
+   * An engine that is already open is answered with the tab that shows it rather than a second one —
+   * one connection per engine, wherever it is drawn — but a windowed ask does not move the active
+   * tab: the desktop raising its window is the focus, and jumping the strip under it would be a
+   * second opinion about what the person is looking at.
+   */
+  async function openContainerTab(session: Session, options: { windowed?: boolean } = {}): Promise<string | null> {
+    const showing = tabs.value.find(
+      (entry): entry is ContainerTab => entry.kind === "container" && entry.session.id === session.id,
+    );
+    if (showing) {
+      if (!options.windowed) {
+        activeTabId.value = showing.id;
+      }
+      return showing.id;
+    }
+
+    const id = crypto.randomUUID();
+    addTab({ kind: "container", id, session, connectionId: null, windowed: options.windowed });
+    return id;
+  }
+
   /** Opens a cluster for a session, or goes to the tab already showing it. */
   function openKubernetes(session: Session): void {
     const showing = tabs.value.find(
@@ -1563,7 +1854,11 @@ export const useTerminalsStore = defineStore("terminals", () => {
    *
    * A container or cluster exec channel is opened by its own command and arrives as a handle; the
    * tab for it is an ordinary terminal tab from that moment on, which is what lets resize, write,
-   * search and close work without a second code path.
+   * search and close work without a second code path. Every handle through this door arrives that
+   * way — opened *for* the application, never the session's own shell — so the tab is marked as
+   * one, and a caller that needs the session's connection knows to look further. The default is
+   * the point: the next kind of handle that arrives here is counted among the ones that cannot
+   * host a session command until somebody says otherwise, at the one place the difference is known.
    */
   function openHandle(session: Session, handle: string): void {
     const showing = tabs.value.find(
@@ -1582,6 +1877,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
       status: "open",
       failure: null,
       panel: null,
+      channel: "exec",
     });
   }
 
@@ -1657,7 +1953,9 @@ export const useTerminalsStore = defineStore("terminals", () => {
     tabs.value.push(tab);
     openedOrder.value.push(tab.id);
     workspaceOrder.value.push(tab.id);
-    if (tab.kind === "terminal") {
+    // A windowed terminal is not part of the split workspace: the window that holds it draws it,
+    // so it gets no layout of its own here either.
+    if (tab.kind === "terminal" && !isWindowedTab(tab)) {
       layouts.value.push({
         id: tab.id,
         layout: { kind: "pane", paneId: tab.id },
@@ -1665,7 +1963,10 @@ export const useTerminalsStore = defineStore("terminals", () => {
         zoomedId: null,
       });
     }
-    if (focus) {
+    // A windowed terminal is drawn on the desktop rather than in the strip, so it must not take
+    // the application's active tab with it: the desktop stays the tab on screen, and the window
+    // in front is the desktop's own idea of focus.
+    if (focus && !isWindowedTab(tab)) {
       activeTabId.value = tab.id;
     }
   }
@@ -1744,6 +2045,12 @@ export const useTerminalsStore = defineStore("terminals", () => {
       await openFiles(session, { origin: target.origin });
       return;
     }
+    if (target.to === "workbench") {
+      // The open again rather than an accept: the fork decides the shape, and if the session's
+      // settings changed in the meantime it is the settings that win.
+      await open(session);
+      return;
+    }
     if (target.to === "panel") {
       // The tab may be gone: a decision does not hold a tab open, and the person may have closed
       // it rather than answer.
@@ -1780,6 +2087,12 @@ export const useTerminalsStore = defineStore("terminals", () => {
     }
     if (target.to === "files") {
       addFiles(session, { handle: null, status: "failed", failure });
+      return;
+    }
+    if (target.to === "workbench") {
+      // The workbench is where the person who asked is looking, so the failure is drawn there —
+      // the same rule the terminal branch below follows, in a tab of the shape they asked for.
+      addTab({ kind: "workbench", id: crypto.randomUUID(), session, handle: null, failure });
       return;
     }
     if (target.to === "panel") {
@@ -1865,6 +2178,35 @@ export const useTerminalsStore = defineStore("terminals", () => {
           // The connection is gone from the interface either way; a backend that already forgot it
           // has nothing left to report.
         }
+      }
+      return;
+    }
+
+    // A workbench tab is one backend connection, exactly as a container tab is: an SSH connection
+    // with a face on it instead of a shell. The file tabs this session opened ride that connection,
+    // and their browsers' channel is cut the moment it goes — so they are closed first, the same
+    // order a terminal's panel follows, and a browser that refuses to close stops the whole close,
+    // because cutting the connection under a browser that is still moving files is not better than
+    // leaving the tab for a retry.
+    if (tab.kind === "workbench") {
+      const owned = tabs.value.filter(
+        (entry): entry is FilesTab => entry.kind === "files" && entry.session.id === tab.session.id,
+      );
+      for (const filesTab of owned) {
+        await closeTab(filesTab.id);
+        if (filesTab.status === "failed") {
+          return;
+        }
+      }
+      try {
+        if (tab.handle !== null) {
+          await backend.terminal.close(tab.handle);
+        }
+        forget(tab.id);
+        // Closing a connection closes the forwards that were carrying its traffic.
+        await refreshTunnels();
+      } catch (error) {
+        tab.failure = asShellError(error, "terminal_close");
       }
       return;
     }
@@ -2020,12 +2362,14 @@ export const useTerminalsStore = defineStore("terminals", () => {
     if (tab.kind === "files") {
       return tab.handle;
     }
-    // A page about a host draws no browser, and neither does the settings page, the batch panel or
-    // a remote desktop, so there is nowhere for a dropped file to land in any of them.
+    // A page about a host draws no browser, and neither does the settings page, the batch panel,
+    // the workbench or a remote desktop, so there is nowhere for a dropped file to land in any of
+    // them.
     if (
       tab.kind === "inspect" ||
       tab.kind === "settings" ||
       tab.kind === "batch" ||
+      tab.kind === "workbench" ||
       tab.kind === "container" ||
       tab.kind === "kubernetes" ||
       tab.kind === "vmware"
@@ -2187,6 +2531,13 @@ export const useTerminalsStore = defineStore("terminals", () => {
     if (tab.kind === "files") {
       forget(id);
       await openFiles(tab.session);
+      return;
+    }
+    if (tab.kind === "workbench") {
+      // The open again rather than a revive in place: the workbench has no stream to keep on
+      // screen while a new connection is made, so a fresh tab is the whole of what a reconnect is.
+      forget(id);
+      await open(tab.session);
       return;
     }
 
@@ -2476,6 +2827,20 @@ export const useTerminalsStore = defineStore("terminals", () => {
     activeTabId.value = workspace?.focusedId ?? id;
   }
 
+  /**
+   * Brings a tab forward only when there is a tab to bring.
+   *
+   * The workbench's taskbar draws its entries from the tabs about one session, computed as the strip
+   * draws them — and a click can land just after the tab it named went away. An id with no tab behind
+   * it changes nothing, rather than moving the answer for "what is on screen" to something that is
+   * not there.
+   */
+  function activateTab(id: string): void {
+    if (tabs.value.some((entry) => entry.id === id)) {
+      activeTabId.value = id;
+    }
+  }
+
   function activatePane(id: string): void {
     if (terminalTab(id)) {
       activeTabId.value = id;
@@ -2651,7 +3016,12 @@ export const useTerminalsStore = defineStore("terminals", () => {
     }
   }
 
-  /** Replies from the terminal parser address one PTY even while user input is being broadcast. */
+  /**
+   * Keystrokes and pastes, in the bytes the terminal produced.
+   *
+   * Replies from the terminal parser come through here too, and address one PTY even while user
+   * input is being broadcast.
+   */
   async function send(handle: string, bytes: Uint8Array): Promise<void> {
     const tab = tabs.value.find((entry): entry is TerminalTab => entry.kind === "terminal" && entry.handle === handle);
     if (!tab || tab.status !== "open") {
@@ -2773,6 +3143,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
     tunnelProblem,
     initialize,
     open,
+    openTerminalTab,
     openFiles,
     releasePlacementFiles,
     effectivePlacement,
@@ -2792,6 +3163,10 @@ export const useTerminalsStore = defineStore("terminals", () => {
     openContainerFiles,
     openPodFiles,
     openDesktop,
+    hostedUrl,
+    hostInBrowser,
+    refreshHostedUrl,
+    unhost,
     reopen,
     goTo,
     openTabsOf,
@@ -2804,6 +3179,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
     closeSettings,
     openBatch,
     openContainer,
+    openContainerTab,
     openKubernetes,
     openVmware,
     openHandle,
@@ -2834,6 +3210,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
     disconnect,
     closeAll,
     activate,
+    activateTab,
     send,
     sendText,
     resize,

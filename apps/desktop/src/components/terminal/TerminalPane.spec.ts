@@ -970,6 +970,20 @@ describe("the keys the terminal keeps for itself", () => {
     expect(kept).toBe(false);
   });
 
+  it("raises the find bar the key opens, under a name a test can find", async () => {
+    // The bar is drawn by the same handler that answers the key, and it is marked with data
+    // attributes rather than only an aria label: every other search field in the interface carries
+    // a stable hook (`data-search-input` in the file panel), and a check that greps for the file
+    // panel's mark would never see this bar rise.
+    expect(keyHandler?.(key({ key: "f", ctrlKey: true }))).toBe(false);
+    await nextTick();
+
+    const field = document.querySelector<HTMLInputElement>("input[data-terminal-find-input]");
+    expect(field, "the bar is up").not.toBeNull();
+    expect(document.querySelector("[data-terminal-find]"), "the bar itself is marked too").not.toBeNull();
+    expect(field?.getAttribute("aria-label"), "and still speaks its name").toBe("Find in terminal");
+  });
+
   it("takes Command+F on a Mac, and leaves Ctrl+F to the shell there", () => {
     useAppStore().info = {
       name: "7Shell",
@@ -989,6 +1003,21 @@ describe("the keys the terminal keeps for itself", () => {
     // Ctrl+F is the find key; Ctrl+Shift+F is not, and a combination the shell may want is not ours
     // to take.
     expect(keyHandler?.(key({ key: "f", ctrlKey: true, shiftKey: true }))).toBe(true);
+  });
+
+  it("hands the scroll keys to the terminal, however many modifiers ride with them", () => {
+    // Shift+PageUp is xterm's own scroll-back key: the pane must neither swallow it nor answer it —
+    // `true` is what lets xterm's key evaluation run scrollLines for it. A handler that claimed
+    // these keys (the completion list's escape hatch is the historical near-miss) would leave a
+    // terminal whose scrollbar moves while the rows stand still, and no other test would catch it.
+    for (const held of [
+      { key: "PageUp", shiftKey: true },
+      { key: "PageDown", shiftKey: true },
+      { key: "PageUp" },
+      { key: "PageDown", ctrlKey: true },
+    ]) {
+      expect(keyHandler?.(key(held)), `the terminal keeps ${JSON.stringify(held)}`).toBe(true);
+    }
   });
 
   it("passes everything else through", () => {

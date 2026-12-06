@@ -18,6 +18,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use sevenshell_error::ErrorCode;
 use sevenshell_sftp::{SftpSession, TransferProgress, local_part_of, part_of};
 use sevenshell_ssh::{Credential, OpenRequest, Purpose, Route, SshSession, Target, TerminalSize, probe_host_key};
 use tempfile::{TempDir, tempdir};
@@ -107,6 +108,92 @@ fn marker(bytes: usize) -> String {
     "X".repeat(bytes)
 }
 
+/// A save made against a version somebody has since replaced.
+///
+/// The editor's whole reason for carrying a stamp: it read the file, typed over it, and by the time
+/// it saved, another hand had written. The write must be refused — not attempted and reported as a
+/// failure afterwards, because by then the other version is gone.
+#[tokio::test]
+#[ignore = "needs the SSH lab: see deploy/lab/README.md"]
+async fn a_save_against_a_version_that_was_replaced_is_refused() {
+    let Some(lab) = lab("stale-save").await else {
+        return;
+    };
+    let remote = format!("{}/notes.txt", lab.root);
+    lab.sftp
+        .write_text(&remote, "first version\n", None)
+        .await
+        .expect("write it");
+
+    let read = lab.sftp.read_text(&remote).await.expect("read it");
+    let stamp = read.modified_at.expect("this server reports modification times");
+
+    // Somebody else writes, and the far side's clock moves forward by a second at least: the test
+    // waits for that rather than trusting sub-second granularity, because SFTP carries whole
+    // seconds and a same-second replacement is not a change this protocol can express.
+    std::thread::sleep(std::time::Duration::from_millis(1_100));
+    lab.sftp
+        .write_text(&remote, "second version\n", None)
+        .await
+        .expect("the other hand writes");
+
+    let error = lab
+        .sftp
+        .write_text(&remote, "my version\n", Some(stamp))
+        .await
+        .expect_err("the file is not the one that was read");
+    assert_eq!(error.code(), ErrorCode::FileModifiedSinceRead);
+    assert_eq!(
+        lab.sftp.read_text(&remote).await.expect("read it back").content,
+        "second version\n",
+        "a refused save wrote nothing"
+    );
+
+    // And the same write against the version that is really there goes through.
+    let current = lab
+        .sftp
+        .read_text(&remote)
+        .await
+        .expect("read it")
+        .modified_at
+        .expect("a stamp");
+    lab.sftp
+        .write_text(&remote, "my version\n", Some(current))
+        .await
+        .expect("the version that was read is the one saved over");
+    assert_eq!(
+        lab.sftp.read_text(&remote).await.expect("read it back").content,
+        "my version\n"
+    );
+}
+
+/// A save with nothing to check against, which is what a caller with no stamp makes.
+///
+/// The editor sends one on every save it can; the agent interface and a first write send none, and
+/// neither may be refused for the lack — a save that is checked against nothing is a save.
+#[tokio::test]
+#[ignore = "needs the SSH lab: see deploy/lab/README.md"]
+async fn a_save_with_no_stamp_writes_whatever_is_there() {
+    let Some(lab) = lab("unstamped-save").await else {
+        return;
+    };
+    let remote = format!("{}/notes.txt", lab.root);
+    lab.sftp
+        .write_text(&remote, "first version\n", None)
+        .await
+        .expect("write it");
+    lab.sftp
+        .write_text(&remote, "second version\n", None)
+        .await
+        .expect("an unstamped save replaces what is there");
+    let read = lab.sftp.read_text(&remote).await.expect("read it");
+    assert_eq!(read.content, "second version\n");
+    assert_eq!(
+        read.size, 15,
+        "the answer says how long what was read is, which is what the preview decides on"
+    );
+}
+
 #[tokio::test]
 #[ignore = "needs the SSH lab: see deploy/lab/README.md"]
 async fn a_download_continues_into_the_part_file_it_finds() {
@@ -115,7 +202,7 @@ async fn a_download_continues_into_the_part_file_it_finds() {
     };
     let text = payload(4_000);
     let remote = format!("{}/payload.txt", lab.root);
-    lab.sftp.write_text(&remote, &text).await.expect("write it");
+    lab.sftp.write_text(&remote, &text, None).await.expect("write it");
 
     // A part file holding the beginning of *something* — deliberately not this file's own beginning,
     // because that is the only way to tell a transfer that continued from one that started again.
@@ -158,7 +245,10 @@ async fn an_upload_continues_into_the_part_file_on_the_far_side() {
     let remote = format!("{}/payload.txt", lab.root);
     let part = part_of(&remote);
     let already = marker(text.len() / 3);
-    lab.sftp.write_text(&part, &already).await.expect("write the part file");
+    lab.sftp
+        .write_text(&part, &already, None)
+        .await
+        .expect("write the part file");
 
     let progress = TransferProgress::new(0);
     lab.sftp
@@ -167,6 +257,7 @@ async fn an_upload_continues_into_the_part_file_on_the_far_side() {
         .expect("the upload finished");
 
     let landed = lab.sftp.read_text(&remote).await.expect("read it back");
+    let landed = landed.content;
     assert_eq!(landed.len(), text.len());
     assert!(
         landed.starts_with(&already),
@@ -191,7 +282,7 @@ async fn the_name_that_was_asked_for_is_written_last_and_a_cancelled_one_leaves_
     };
     let text = payload(400);
     let remote = format!("{}/payload.txt", lab.root);
-    lab.sftp.write_text(&remote, &text).await.expect("write it");
+    lab.sftp.write_text(&remote, &text, None).await.expect("write it");
 
     let local = lab._local.path().join("payload.txt");
     let part = local_part_of(&local);
@@ -235,7 +326,7 @@ async fn a_cancelled_transfer_leaves_the_file_that_was_already_there() {
     };
     let text = payload(400);
     let remote = format!("{}/payload.txt", lab.root);
-    lab.sftp.write_text(&remote, &text).await.expect("write it");
+    lab.sftp.write_text(&remote, &text, None).await.expect("write it");
 
     // Both ends already hold a complete file — this is the download half first.
     let older = "the version that was here before\n";
@@ -257,7 +348,7 @@ async fn a_cancelled_transfer_leaves_the_file_that_was_already_there() {
     // And the upload half, where the file that must survive is on the far side.
     let occupied = format!("{}/occupied.txt", lab.root);
     lab.sftp
-        .write_text(&occupied, older)
+        .write_text(&occupied, older, None)
         .await
         .expect("write the remote file");
     let source = lab._local.path().join("occupied.txt");
@@ -269,7 +360,7 @@ async fn a_cancelled_transfer_leaves_the_file_that_was_already_there() {
     assert!(refused.is_err(), "a cancelled transfer is not a finished one");
 
     assert_eq!(
-        lab.sftp.read_text(&occupied).await.expect("read it back"),
+        lab.sftp.read_text(&occupied).await.expect("read it back").content,
         older,
         "a cancelled upload wrote over the file that was already there"
     );

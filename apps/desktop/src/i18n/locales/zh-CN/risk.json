@@ -32,7 +32,16 @@
       "change": "修改容器",
       "stop": "停止正在运行的容器",
       "remove": "删除容器或镜像",
+      "networkCreate": "创建 Docker 网络",
+      "networkRemove": "删除 Docker 网络",
       "unknown": "当前版本不认识的容器操作"
+    },
+    "compose": {
+      "up": "启动一个 Compose 项目",
+      "restart": "重启 Compose 项目的容器",
+      "down": "停止 Compose 项目：容器将停止并被移除",
+      "writeYaml": "向主机写入 Compose 配置文件",
+      "unknown": "当前版本不认识的 Compose 操作"
     },
     "vm": {
       "start": "启动虚拟机",
@@ -63,6 +72,25 @@
       "namespaceDelete": "删除命名空间及其中的全部内容",
       "evict": "把 Pod 从节点上驱逐",
       "unknown": "当前版本不认识的集群请求"
+    },
+    "workbench": {
+      "reboot": "重启机器",
+      "shutdown": "关闭机器电源",
+      "unknown": "当前版本不认识的工作台操作"
+    },
+    "trash": {
+      "empty": "清空回收站，永久删除其中的全部条目",
+      "remove": "永久删除单个回收站条目",
+      "unknown": "当前版本不认识的回收站操作"
+    },
+    "process": {
+      "kill": "结束一个正在运行的进程"
+    },
+    "service": {
+      "change": "改变服务的运行或开机状态",
+      "restart": "重启服务",
+      "stop": "停止正在运行的服务",
+      "unknown": "当前版本不认识的服务操作"
     }
   }
 }

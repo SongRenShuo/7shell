@@ -16,24 +16,27 @@ use sevenshell_types::{
     AgentOrigin, AiContextSummary, AiProviderConfig, AiProviderKind, AiProviderView, AiSessionDetail, AiSessionSummary,
     AiToolOutcome, AppLayout, AppSettings, AuthMethod, BackgroundDisplayMode, BackgroundImage, BatchHostOutcome,
     BatchHostRef, BatchHostResult, BatchOutcome, BatchRequest, CommandHistoryEntry, CompletionExecuteResult,
-    CompletionWord, ConnectionTestOutcome, ContainerDetail, ContainerMount, ContainerPort, ContainerRuntime,
-    ContainerSettings, ContainerSummary, ContainerTransport, CornerStyle, CpuCounters, CpuModel, CpuStates, CreatedKey,
-    CustomColors, DiskUsage, DownloadFolderView, EnvironmentEntry, FileBookmark, FilesLayout, ForwardMode, HomeLayout,
-    HostFailure, HostMetrics, HostSystem, K8sMethod, K8sRequest, K8sResponse, KeyAlgorithm, KeyInfo, KnownHostEntry,
-    KubeContextInfo, KubeconfigSource, KubernetesSettings, LoadAverage, LocalForward, McpAccessPolicy, McpPrompt,
-    McpPromptArgument, McpPromptMessage, McpPromptRole, McpPromptText, McpResource, McpResourceContent,
-    McpResourceRead, McpResourceTemplate, McpScope, McpServerConfig, McpServerContent, McpServerState, McpServerStatus,
-    McpServerTransport, McpToolPolicy, MemoryUsage, NetworkCounters, OpenOutcome, OpenTunnel, PolicyAction,
-    PolicyMatrix, PolicyRule, PresentedHostKey, ProcessDetail, ProcessPage, ProcessSample, Protocol, RiskAssessment,
-    RiskLevel, RiskReason, SchemeImportFile, SendFailure, SendOutcome, SendReport, SendTarget, Session, SessionAuth,
-    SessionExportSummary, SessionGroup, SessionImportOutcome, SessionImportSummary, SessionLayout, SessionReopen,
-    SftpPasteItem, SftpPasteOutcome, Snippet, SnippetGroup, SnippetProvider, SnippetStatus, SnippetUploadReceipt,
-    SocketRow, SshConfigHost, SyncApplySummary, SyncCatalog, SyncContents, SyncDownloadOutcome, SyncInspectOutcome,
-    SyncReceipt, SyncSelection, SyncServiceStatus, SyncUploadReceipt, TabGroupMode, TabLayout, TabMaxWidth,
-    TabPlacement, TabSortMode, TerminalCursorInactiveStyle, TerminalCursorStyle, TerminalCustomScheme,
-    TerminalEncoding, TerminalHighlightMode, TerminalHighlightRule, TerminalPanelPlacement, TerminalSchemeBackground,
-    TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings, ThemeMode, ThemePalette, TunnelFailure, UpdateCheck,
-    UpdateProgress, UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus, VaultState,
+    CompletionWord, ConnectionTestOutcome, ContainerDetail, ContainerDiskUsage, ContainerDiskUsageKind, ContainerMount,
+    ContainerPort, ContainerPruneReport, ContainerRuntime, ContainerSettings, ContainerSummary, ContainerTransport,
+    CornerStyle, CpuCounters, CpuModel, CpuStates, CreatedKey, CustomColors, DiskUsage, DownloadFolderView,
+    EnvironmentEntry, FileBookmark, FilesDeleteMode, FilesLayout, ForwardMode, HomeLayout, HostFailure, HostMetrics,
+    HostSystem, K8sMethod, K8sRequest, K8sResponse, KeyAlgorithm, KeyInfo, KnownHostEntry, KubeContextInfo,
+    KubeconfigSource, KubernetesSettings, LoadAverage, LocalForward, McpAccessPolicy, McpPrompt, McpPromptArgument,
+    McpPromptMessage, McpPromptRole, McpPromptText, McpResource, McpResourceContent, McpResourceRead,
+    McpResourceTemplate, McpScope, McpServerConfig, McpServerContent, McpServerState, McpServerStatus,
+    McpServerTransport, McpToolPolicy, MemoryUsage, NetworkAttachedContainer, NetworkCounters, NetworkDetail,
+    OpenOutcome, OpenTunnel, PolicyAction, PolicyMatrix, PolicyRule, PresentedHostKey, ProcessDetail, ProcessPage,
+    ProcessSample, Protocol, RiskAssessment, RiskLevel, RiskReason, SchemeImportFile, SendFailure, SendOutcome,
+    SendReport, SendTarget, Session, SessionAuth, SessionExportSummary, SessionGroup, SessionImportOutcome,
+    SessionImportSummary, SessionLayout, SessionReopen, SftpPasteItem, SftpPasteOutcome, Snippet, SnippetGroup,
+    SnippetProvider, SnippetStatus, SnippetUploadReceipt, SocketRow, SshConfigHost, SyncApplySummary, SyncCatalog,
+    SyncContents, SyncDownloadOutcome, SyncInspectOutcome, SyncReceipt, SyncSelection, SyncServiceStatus,
+    SyncUploadReceipt, TabGroupMode, TabLayout, TabMaxWidth, TabPlacement, TabSortMode, TerminalCursorInactiveStyle,
+    TerminalCursorStyle, TerminalCustomScheme, TerminalEncoding, TerminalHighlightMode, TerminalHighlightRule,
+    TerminalPanelPlacement, TerminalSchemeBackground, TerminalSchemeProfile, TerminalSchemeSource, TerminalSettings,
+    TextFile, ThemeMode, ThemePalette, TrashEmptyOutcome, TrashEntry, TrashMoveOutcome, TrashMoveRequest,
+    TunnelFailure, UpdateCheck, UpdateProgress, UploadAnswer, UploadOutcome, VaultArchive, VaultKeychainStatus,
+    VaultState, VolumeSummary,
 };
 
 /// Fails on any key that is not camelCase, however deep it sits.
@@ -530,6 +533,7 @@ fn a_session_with_a_route_and_forwards_serializes_with_camel_case_fields() {
         },
         terminal: TerminalSettings::default(),
         desktop: sevenshell_types::DesktopSettings::default(),
+        workbench: sevenshell_types::WorkbenchSettings::default(),
         telnet: sevenshell_types::TelnetSettings::default(),
         serial: sevenshell_types::SerialSettings::default(),
         local: sevenshell_types::LocalSettings::default(),
@@ -591,6 +595,44 @@ fn desktop_settings_serialize_with_camel_case_fields() {
 }
 
 #[test]
+fn a_workbench_session_serializes_with_camel_case_fields() {
+    // The workbench session is an SSH session on the wire: the same fields, with the protocol
+    // naming the machine the interface draws a workbench for. Nothing here is workbench-shaped
+    // yet except the protocol id, which is the point — the descriptor's `workbench` capability,
+    // not a new wire shape, is what tells the interface which pane to mount.
+    let session = Session {
+        id: "workbench-1".to_owned(),
+        name: "lab".to_owned(),
+        group_id: None,
+        protocol: Protocol::LinuxDesk,
+        host: "host.example".to_owned(),
+        port: 22,
+        user: "root".to_owned(),
+        auth: SessionAuth::with_password(AuthMethod::Password),
+        terminal: TerminalSettings::default(),
+        desktop: sevenshell_types::DesktopSettings::default(),
+        workbench: sevenshell_types::WorkbenchSettings::default(),
+        telnet: sevenshell_types::TelnetSettings::default(),
+        serial: sevenshell_types::SerialSettings::default(),
+        local: sevenshell_types::LocalSettings::default(),
+        wsl: sevenshell_types::WslSettings::default(),
+        container: sevenshell_types::ContainerSettings::default(),
+        kubernetes: sevenshell_types::KubernetesSettings::default(),
+        webdav: sevenshell_types::WebDavSettings::default(),
+        ftp: sevenshell_types::FtpSettings::default(),
+        jump: Vec::new(),
+        forwards: Vec::new(),
+        order: None,
+        vmware: sevenshell_types::VmwareSettings::default(),
+        updated_at: 1,
+    };
+
+    let json = check(&session, "Session");
+    assert_eq!(json["protocol"], serde_json::json!("linuxDesk"));
+    assert_eq!(json["host"], serde_json::json!("host.example"));
+}
+
+#[test]
 fn a_created_key_carries_its_fingerprint_and_one_public_line() {
     // The one key-shaped thing that crosses this boundary, and only the half that is meant to be
     // copied onto machines. The kind is a short lower-case word — `ed25519`, not `ssh-ed25519` —
@@ -639,6 +681,7 @@ fn the_remaining_wire_types_serialize_with_camel_case_fields() {
             theme_mode: ThemeMode::Dark,
             terminal_theme: ThemeMode::System,
             files_layout: FilesLayout::List,
+            files_delete_mode: FilesDeleteMode::Direct,
             editor_indent_width: 2,
             editor_indent_style: sevenshell_types::EditorIndentStyle::Tabs,
             editor_auto_indent: true,
@@ -824,6 +867,11 @@ fn the_remaining_wire_types_serialize_with_camel_case_fields() {
     assert_eq!(
         settings["fileBookmarks"][0]["path"],
         serde_json::json!("/var/log/nginx")
+    );
+    assert_eq!(
+        settings["filesDeleteMode"],
+        serde_json::json!("direct"),
+        "the delete mode travels under the name the settings page reads"
     );
     // The terminal's typography travels under the names the page reads, and the two cursor shapes
     // are the lower-case words the menu matches.
@@ -1760,6 +1808,113 @@ fn a_paste_outcome_serializes_with_camel_case_fields() {
 }
 
 #[test]
+fn a_text_file_carries_its_content_and_the_version_it_was() {
+    let stamped = check(
+        &TextFile {
+            content: "one line\n".to_owned(),
+            modified_at: Some(1_763_445_087),
+            size: 9,
+        },
+        "TextFile::stamped",
+    );
+    assert_eq!(stamped["content"], serde_json::json!("one line\n"));
+    assert_eq!(stamped["modifiedAt"], serde_json::json!(1_763_445_087));
+    assert_eq!(stamped["size"], serde_json::json!(9));
+
+    // A transport with no time to report omits the field rather than sending a zero the interface
+    // would have to know to mean "unknown" — a stamp of 1970 is a version, and a wrong one.
+    let unstamped = check(
+        &TextFile {
+            content: String::new(),
+            modified_at: None,
+            size: 0,
+        },
+        "TextFile::unstamped",
+    );
+    assert!(
+        unstamped.get("modifiedAt").is_none(),
+        "an absent stamp is an absent key, not a zero: {unstamped}"
+    );
+}
+
+#[test]
+fn a_trash_entry_serializes_with_camel_case_fields_and_an_unknown_shape() {
+    let known = check(
+        &TrashEntry {
+            id: "notes.txt".to_owned(),
+            name: "notes.txt".to_owned(),
+            original_path: Some("/home/user/notes.txt".to_owned()),
+            deleted_at: Some(1_763_445_087),
+            is_dir: false,
+            size: Some(42),
+        },
+        "TrashEntry::known",
+    );
+    assert_eq!(known["originalPath"], serde_json::json!("/home/user/notes.txt"));
+    assert_eq!(known["deletedAt"], serde_json::json!(1_763_445_087));
+    assert_eq!(known["isDir"], serde_json::json!(false));
+    assert_eq!(known["size"], serde_json::json!(42));
+
+    // An entry with no paired trashinfo is listed but cannot be restored: the absent fields stay
+    // off the wire rather than arriving as nulls the interface has to filter.
+    let unknown = check(
+        &TrashEntry {
+            id: "orphan".to_owned(),
+            name: "orphan".to_owned(),
+            original_path: None,
+            deleted_at: None,
+            is_dir: true,
+            size: None,
+        },
+        "TrashEntry::unknown",
+    );
+    assert!(!serde_json::to_string(&unknown).unwrap().contains("originalPath"));
+    assert!(!serde_json::to_string(&unknown).unwrap().contains("deletedAt"));
+    assert!(!serde_json::to_string(&unknown).unwrap().contains("size"));
+}
+
+#[test]
+fn trash_move_and_empty_types_keep_their_camel_case_fields() {
+    let request = check(
+        &TrashMoveRequest {
+            path: "/home/user/logs".to_owned(),
+            is_dir: true,
+        },
+        "TrashMoveRequest",
+    );
+    assert_eq!(request["isDir"], serde_json::json!(true));
+
+    let moved = check(
+        &TrashMoveOutcome {
+            path: "/home/user/logs".to_owned(),
+            ok: true,
+            trash_path: Some("/home/user/.local/share/Trash/files/logs".to_owned()),
+            error: None,
+        },
+        "TrashMoveOutcome::ok",
+    );
+    assert_eq!(
+        moved["trashPath"],
+        serde_json::json!("/home/user/.local/share/Trash/files/logs")
+    );
+
+    let failed = check(
+        &TrashMoveOutcome {
+            path: "/mnt/other-disk/file".to_owned(),
+            ok: false,
+            trash_path: None,
+            error: Some("rename failed: cross-device link".to_owned()),
+        },
+        "TrashMoveOutcome::failed",
+    );
+    assert_eq!(failed["error"], serde_json::json!("rename failed: cross-device link"));
+    assert!(!serde_json::to_string(&failed).unwrap().contains("trashPath"));
+
+    let empty = check(&TrashEmptyOutcome { removed: 3 }, "TrashEmptyOutcome");
+    assert_eq!(empty["removed"], serde_json::json!(3));
+}
+
+#[test]
 fn container_and_cluster_wire_types_keep_their_camel_case_fields() {
     let summary = check(
         &ContainerSummary {
@@ -1770,10 +1925,28 @@ fn container_and_cluster_wire_types_keep_their_camel_case_fields() {
             status: "Up 2 hours".to_owned(),
             ports: "0.0.0.0:8080->80/tcp".to_owned(),
             created_at: "2026-11-10 10:00:00".to_owned(),
+            health: "healthy".to_owned(),
         },
         "ContainerSummary",
     );
     assert_eq!(summary["createdAt"], serde_json::json!("2026-11-10 10:00:00"));
+    assert_eq!(summary["health"], serde_json::json!("healthy"));
+    // An empty health is no healthcheck, and the field stays off the wire entirely — the mirror
+    // reads it as optional, so a row without one must not send `"health": ""`.
+    let no_health = check(
+        &ContainerSummary {
+            id: "abc".to_owned(),
+            name: "web".to_owned(),
+            image: "nginx:latest".to_owned(),
+            state: "running".to_owned(),
+            status: "Up 2 hours".to_owned(),
+            ports: "0.0.0.0:8080->80/tcp".to_owned(),
+            created_at: "2026-11-10 10:00:00".to_owned(),
+            health: String::new(),
+        },
+        "ContainerSummary::no_health",
+    );
+    assert!(no_health.get("health").is_none());
 
     let detail = check(
         &ContainerDetail {
@@ -1873,6 +2046,111 @@ fn container_and_cluster_wire_types_keep_their_camel_case_fields() {
         "K8sResponse",
     );
     assert_eq!(response["status"], serde_json::json!(200));
+}
+
+/// The network drawer's two shapes: the detail and the container row inside it. Both are read by a
+/// table of `field` names in the interface, so a snake_case one would leave a column blank rather
+/// than fail — which is the failure this test exists to catch before a person sees it.
+#[test]
+fn the_network_detail_and_its_attached_containers_keep_their_camel_case_fields() {
+    let detail = check(
+        &NetworkDetail {
+            name: "mem-net".to_owned(),
+            id: "8f2b1c".to_owned(),
+            driver: "bridge".to_owned(),
+            scope: "local".to_owned(),
+            subnet: "172.30.0.0/24".to_owned(),
+            gateway: "172.30.0.1".to_owned(),
+            ip_range: "172.30.0.0/25".to_owned(),
+            ipv6: true,
+            internal: false,
+            attached: vec![NetworkAttachedContainer {
+                id: "aaa111".to_owned(),
+                name: "web".to_owned(),
+                ipv4_address: "172.30.0.2".to_owned(),
+            }],
+        },
+        "NetworkDetail",
+    );
+    assert_eq!(detail["name"], serde_json::json!("mem-net"));
+    assert_eq!(detail["ipRange"], serde_json::json!("172.30.0.0/25"));
+    assert_eq!(detail["attached"][0]["ipv4Address"], serde_json::json!("172.30.0.2"));
+    assert!(
+        detail.get("ip_range").is_none(),
+        "the snake_case key is not on the wire"
+    );
+
+    // A network with nothing attached leaves the field off, and the mirror reads it as optional —
+    // which is what a drawer draws an empty list from, not a refusal.
+    let empty = check(&NetworkDetail::default(), "NetworkDetail::empty");
+    assert!(empty.get("attached").is_none());
+    assert!(empty.get("subnet").is_none());
+}
+
+/// The lifecycle batch's wire shapes: the disk-usage row the cleanup page draws, the volume row the
+/// volumes page draws, and the prune report that answers what a prune took with it.
+#[test]
+fn disk_usage_volumes_and_prune_reports_keep_their_camel_case_fields() {
+    let usage = check(
+        &ContainerDiskUsage {
+            kind: ContainerDiskUsageKind::BuildCache,
+            count: 12,
+            size: 209_715_200,
+            reclaimable: 188_743_680,
+        },
+        "ContainerDiskUsage",
+    );
+    assert_eq!(usage["kind"], serde_json::json!("buildCache"));
+    assert_eq!(usage["reclaimable"], serde_json::json!(188743680));
+
+    let volume = check(
+        &VolumeSummary {
+            name: "site-data".to_owned(),
+            driver: "local".to_owned(),
+            mountpoint: "/var/lib/docker/volumes/site-data/_data".to_owned(),
+            size: "1.5GB".to_owned(),
+            created_at: "2026-11-10T10:00:00Z".to_owned(),
+            containers: vec!["aaa111".to_owned(), "bbb222".to_owned()],
+        },
+        "VolumeSummary",
+    );
+    assert_eq!(
+        volume["mountpoint"],
+        serde_json::json!("/var/lib/docker/volumes/site-data/_data")
+    );
+    assert_eq!(
+        volume["containers"],
+        serde_json::json!(["aaa111", "bbb222"]),
+        "the reference list travels as the field the page draws its count from"
+    );
+    // A listing that prints no sizes leaves the field off the wire, and the mirror reads it as
+    // optional — a zero would read as "nothing stored", which nobody said.
+    let unsized_row = check(
+        &VolumeSummary {
+            name: "site-data".to_owned(),
+            driver: "local".to_owned(),
+            mountpoint: "/var/lib/docker/volumes/site-data/_data".to_owned(),
+            size: String::new(),
+            created_at: String::new(),
+            containers: Vec::new(),
+        },
+        "VolumeSummary::no_size",
+    );
+    assert!(unsized_row.get("size").is_none());
+    assert!(unsized_row.get("createdAt").is_none());
+    assert!(unsized_row.get("containers").is_none());
+
+    let report = check(
+        &ContainerPruneReport {
+            reclaimed: 57_996_544,
+            deleted: vec!["4d1a1d0c8bd0".to_owned(), "6c5d0b5f3e2a".to_owned()],
+        },
+        "ContainerPruneReport",
+    );
+    assert_eq!(report["reclaimed"], serde_json::json!(57996544));
+    assert_eq!(report["deleted"][0], serde_json::json!("4d1a1d0c8bd0"));
+    let empty = check(&ContainerPruneReport::default(), "ContainerPruneReport::empty");
+    assert!(empty.get("deleted").is_none());
 }
 
 /// An external MCP server's two shapes: the configuration the settings file holds, and the state

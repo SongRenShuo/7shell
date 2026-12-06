@@ -1,23 +1,26 @@
 //! Opening, driving and closing terminals, the routes they take, and the forwards they bring up.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sevenshell_error::ShellError;
 use sevenshell_session::{OpenTerminal, RecordingSpec, SessionRegistry};
 use sevenshell_ssh::openssh::SystemHostKey;
 use sevenshell_ssh::{
-    ChannelEvent, Credential, LocalForward as HopForward, OpenRequest, Purpose, Route, SshSession, Target,
-    TerminalSize, TunnelHandle,
+    CarrierPool, ChannelEvent, ConnectFactory, Credential, DEFAULT_POOL_SIZE, HeldChannels, LocalForward as HopForward,
+    OpenRequest, Purpose, Route, SshSession, Target, TcpDialer, TerminalSize, TunnelHandle,
 };
 use sevenshell_term::{LocalSpec, SerialSpec, TcpSpec, TelnetSpec, WslSpec};
 use sevenshell_types::{
     AuthMethod, ConnectionTestOutcome, ForwardMode, KnownHostEntry, LocalForward, LocalShell, OpenOutcome, OpenTunnel,
-    PresentedHostKey, Protocol, SecretInput, SerialPortInfo, Session, TerminalEncoding, TransferInfo, TunnelFailure,
+    PolicyAction, PresentedHostKey, Protocol, SecretInput, SerialPortInfo, Session, TerminalEncoding, TransferInfo,
+    TunnelFailure,
 };
 use sevenshell_vault::Vault;
 use tokio::sync::{Mutex, Notify, mpsc};
+
+use crate::container::decision_error;
 
 /// One event from an open terminal, on its way to the host.
 pub use sevenshell_session::SessionEvent as CoreEvent;
@@ -47,7 +50,7 @@ pub(crate) enum HostKeyDecision {
 /// without the interface ever learning a path. `proxy` is the `ProxyJump` route the same file
 /// names, outermost hop first; it is empty when the session keeps its own saved jump list, which
 /// is the person's explicit route.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct PreparedSession {
     pub(crate) session: Session,
     pub(crate) config: Option<sevenshell_ssh::openssh::ResolvedHost>,
@@ -202,11 +205,40 @@ pub struct Core {
     /// Stops for the line streams a container tab is following. Keyed by the id the host emitted,
     /// so a stop button and a closing window use the same path.
     pub(crate) container_streams: Arc<Mutex<ContainerStreamStops>>,
+    /// The events stream each container connection follows, connection id to stream id. This is
+    /// the yield bookkeeping: when a later open would cross the connection's channel budget, the
+    /// budget stops this stream first through the hook the start registered, and a stop here
+    /// takes the hook down with it.
+    pub(crate) container_events_streams: Mutex<HashMap<String, String>>,
+    /// The desktop engine each Linux desktop session opened, session id to connection id. The
+    /// desktop's Docker manager asks for its engine by session; opening again answers the
+    /// connection the first open made.
+    pub(crate) desktop_engines: Mutex<HashMap<String, String>>,
+    /// What each desktop engine turned out to have, probed once at open: whether the Compose
+    /// plugin answers. Keyed by connection id, dropped with the connection.
+    pub(crate) desktop_engine_caps: Mutex<HashMap<String, crate::compose::DesktopEngineCaps>>,
+    /// Stops for the line streams a tail window is following. Keyed by the id the host emitted,
+    /// so a stop button and a closing window use the same path.
+    pub(crate) tail_streams: Arc<Mutex<crate::tail::TailStreamStops>>,
     /// Tokens for places on this machine a native dialog picked. Paths stay here; the token is
     /// what the interface and the tools see.
     pub(crate) vmrest_auth: std::sync::Mutex<Option<(String, String)>>,
     pub(crate) next_file: std::sync::atomic::AtomicU64,
     pub(crate) next_transfer: std::sync::atomic::AtomicU64,
+    /// The sampling throttle: one read in flight per connection, and a pause after a connection
+    /// starts refusing channels. See [`crate::backoff`].
+    pub(crate) sampling: crate::backoff::SamplingGate,
+    /// The reconnect throttle: a host whose fresh connections keep failing is not attempted again
+    /// before its pause is over. See [`crate::backoff`].
+    pub(crate) reconnects: crate::backoff::ReconnectGate,
+    /// The connection groups a fresh carrier joins, keyed by the peer they serve: host, port,
+    /// account, credential kind and the route they take. Each group's carriers are the pool's to
+    /// grow, refill and close; a caller handed a carrier never learns there was more than one
+    /// connection behind it.
+    pools: std::sync::Mutex<HashMap<String, Arc<CarrierPool>>>,
+    /// A weak handle on this core, for the connect factories a pool calls long after the open
+    /// that built them has returned. Set once, right after the core is constructed.
+    self_ref: OnceLock<Weak<Core>>,
     /// The matrix and the audit trail behind every unattended action. Replaced together, read
     /// without waiting on a disk because the journal is called after the snapshot is released.
     pub(crate) policy: std::sync::Mutex<crate::policy::PolicySnapshot>,
@@ -224,27 +256,36 @@ impl Core {
     /// Builds the core around a vault, and returns it with the receiver its terminal output arrives on.
     pub fn new(vault: Arc<Vault>) -> (Arc<Self>, mpsc::Receiver<CoreEvent>) {
         let (registry, events) = SessionRegistry::start();
-        (
-            Arc::new(Self {
-                vault,
-                registry,
-                files: Mutex::new(HashMap::new()),
-                transfers: Arc::new(Mutex::new(HashMap::new())),
-                containers: Arc::new(sevenshell_container::ContainerManager::new()),
-                clusters: Arc::new(sevenshell_k8s::K8sManager::new()),
-                container_streams: Arc::new(Mutex::new(HashMap::new())),
-                vmrest_auth: std::sync::Mutex::new(None),
-                next_file: std::sync::atomic::AtomicU64::new(1),
-                next_transfer: std::sync::atomic::AtomicU64::new(1),
-                // The default rule until a host replaces it: safe and caution run, the destructive
-                // levels ask, and nothing is journaled because there is no trail yet.
-                policy: std::sync::Mutex::new(crate::policy::PolicySnapshot::default()),
-                tunnels: Mutex::new(HashMap::new()),
-                opens_in_flight: Mutex::new(HashMap::new()),
-                timeout: OPEN_TIMEOUT,
-            }),
-            events,
-        )
+        let core = Arc::new(Self {
+            vault,
+            registry,
+            files: Mutex::new(HashMap::new()),
+            transfers: Arc::new(Mutex::new(HashMap::new())),
+            containers: Arc::new(sevenshell_container::ContainerManager::new()),
+            clusters: Arc::new(sevenshell_k8s::K8sManager::new()),
+            container_streams: Arc::new(Mutex::new(HashMap::new())),
+            container_events_streams: Mutex::new(HashMap::new()),
+            desktop_engines: Mutex::new(HashMap::new()),
+            desktop_engine_caps: Mutex::new(HashMap::new()),
+            tail_streams: Arc::new(Mutex::new(HashMap::new())),
+            vmrest_auth: std::sync::Mutex::new(None),
+            next_file: std::sync::atomic::AtomicU64::new(1),
+            next_transfer: std::sync::atomic::AtomicU64::new(1),
+            sampling: crate::backoff::SamplingGate::new(),
+            reconnects: crate::backoff::ReconnectGate::new(),
+            pools: std::sync::Mutex::new(HashMap::new()),
+            self_ref: OnceLock::new(),
+            // The default rule until a host replaces it: safe and caution run, the destructive
+            // levels ask, and nothing is journaled because there is no trail yet.
+            policy: std::sync::Mutex::new(crate::policy::PolicySnapshot::default()),
+            tunnels: Mutex::new(HashMap::new()),
+            opens_in_flight: Mutex::new(HashMap::new()),
+            timeout: OPEN_TIMEOUT,
+        });
+        core.self_ref
+            .set(Arc::downgrade(&core))
+            .expect("the core's weak handle is set once, here, before anything can read it");
+        (core, events)
     }
 
     /// The vault this core reads from, for the commands that only touch storage.
@@ -311,7 +352,10 @@ impl Core {
         let prepared = self.prepare_session(&self.session(session_id)?)?;
         let session = &prepared.session;
         match session.protocol {
-            Protocol::Ssh => {}
+            // The workbench session is an SSH session in every mechanical sense: the open order —
+            // credential, host-key probe, decision, re-verify, authenticate — is the same order,
+            // and the only difference is the tab the interface mounts first.
+            Protocol::Ssh | Protocol::LinuxDesk => {}
             Protocol::Rdp => {
                 return Err(ShellError::app_unsupported(
                     "this session is a remote desktop, not a terminal",
@@ -679,6 +723,7 @@ impl Core {
                 until_cancelled(sevenshell_term::open_wsl(spec, size), cancel).await?
             }
             Protocol::Ssh
+            | Protocol::LinuxDesk
             | Protocol::Rdp
             | Protocol::WebDav
             | Protocol::Ftp
@@ -793,6 +838,170 @@ impl Core {
         }
     }
 
+    /// Opens a forward at runtime, on the connection this session already holds.
+    ///
+    /// This is the "add a forward while the desktop is up" surface the forwards window drives, in
+    /// contrast to `bring_up_forwards`, which starts the forwards a session document saved. The
+    /// request arrives as the serialized [`LocalForward`] shape — an empty id means the interface
+    /// did not name it, and the registry names it `runtime-<uuid>` itself.
+    ///
+    /// The order is the one every gated action takes: session, protocol, policy, carrier, and
+    /// only then the listener. `tunnel.open` is `Caution` for a loopback bind; an address other
+    /// machines could reach stops for a person, which is the "exposing a port" question — and a
+    /// remote forward is `Destructive` wherever it binds, so it always needs the person. The
+    /// `acknowledged` flag is how the person answers: the forwards window asks, and the call that
+    /// carries its answer opens. This is the container gate's shape — a verdict that asks without
+    /// the acknowledgement is a refusal naming the rule that fired, and a destructive verdict is
+    /// never looser than a person, whatever the matrix says.
+    ///
+    /// The tunnel is registered in the same registry the session's own forwards use, and its
+    /// record's handle is the terminal that shared this session's connection when the tunnel came
+    /// up — so `close_terminal` closes a runtime forward exactly like a saved one. A forward on a
+    /// carrier of its own (no terminal was open) has no handle to die with a terminal; it is
+    /// stopped by `tunnel_runtime_stop`, by `close_all`, or when the interface goes away.
+    pub async fn tunnel_open(
+        &self,
+        session_id: &str,
+        request: LocalForward,
+        acknowledged: bool,
+    ) -> Result<OpenTunnel, ShellError> {
+        let session = self.session(session_id)?;
+        match session.protocol {
+            // The workbench session speaks SSH in every mechanical sense, exactly as the terminal
+            // open does; only SSH carries the channels a forward is built from.
+            Protocol::Ssh | Protocol::LinuxDesk => {}
+            _ => {
+                return Err(ShellError::app_unsupported(
+                    "a forward can be opened only on a session that speaks SSH",
+                ));
+            }
+        }
+
+        let mode = match request.mode {
+            ForwardMode::Local => "local",
+            ForwardMode::Dynamic => "dynamic",
+            ForwardMode::Remote => "remote",
+        };
+        let verdict = sevenshell_policy::tunnel_open(mode, &request.bind_host);
+        let subject = format!("{}:{}", request.bind_host, request.bind_port);
+        let session_target = self.session_policy_target(session_id);
+        let target = session_target
+            .as_ref()
+            .map(|session| session.as_target())
+            .unwrap_or_default();
+        let decision = self.policy_decision("tunnel.open", &verdict, target, Some(session_id), Some(&subject));
+        match decision.action {
+            PolicyAction::Deny => return Err(ShellError::policy_denied("tunnel.open")),
+            PolicyAction::Ask if !acknowledged => {
+                let rule = verdict
+                    .reasons
+                    .first()
+                    .map_or("tunnel.unknown", |reason| reason.rule_id.as_str());
+                return Err(ShellError::policy_approval_required(rule));
+            }
+            _ => {}
+        }
+
+        // Which terminal shares this session decides what dies with the tunnel. The lookup runs
+        // before the carrier so the same terminal that `open_carrier` will find is the one named.
+        let shared = self
+            .registry
+            .open_sessions()
+            .await
+            .into_iter()
+            .find(|open| open.session_id == session.id)
+            .map(|open| open.handle);
+        let handle = shared.unwrap_or_default();
+
+        let carrier = match self.open_carrier(&session).await? {
+            ConnectionOutcome::Ready(carrier) => carrier,
+            ConnectionOutcome::Decision(decision) => return Err(decision_error(*decision)),
+        };
+
+        // Which kind of listener to bring up is the whole difference: a local forward sends
+        // everything to one address, a dynamic one is told by whoever connects, and a remote one
+        // opens the port on the server and answers each connection the server accepts from here —
+        // the dialer is the plain socket reach, which is what a target on this machine is.
+        let requested = HopForward {
+            bind_host: request.bind_host.clone(),
+            bind_port: request.bind_port,
+            target_host: request.target_host.clone(),
+            target_port: request.target_port,
+        };
+        let tunnel = match request.mode {
+            ForwardMode::Local => Arc::clone(&carrier.connection).forward_local(requested).await?,
+            ForwardMode::Dynamic => Arc::clone(&carrier.connection).forward_dynamic(requested).await?,
+            ForwardMode::Remote => {
+                Arc::clone(&carrier.connection)
+                    .forward_remote(requested, Arc::new(TcpDialer))
+                    .await?
+            }
+        };
+
+        let id = if request.id.trim().is_empty() {
+            format!("runtime-{}", uuid::Uuid::new_v4())
+        } else {
+            request.id.clone()
+        };
+        let open = OpenTunnel {
+            id: id.clone(),
+            handle: handle.clone(),
+            session_id: session.id.clone(),
+            bind_host: tunnel.listener.ip().to_string(),
+            bind_port: tunnel.listener.port(),
+            mode: request.mode,
+            target_host: request.target_host.clone(),
+            target_port: request.target_port,
+            connections: tunnel.connections(),
+        };
+
+        let replaced = self.tunnels.lock().await.insert(
+            id.clone(),
+            TunnelRecord {
+                id: id.clone(),
+                handle,
+                session_id: session.id.clone(),
+                spec: request.clone(),
+                tunnel,
+            },
+        );
+        if replaced.is_some() {
+            return Err(ShellError::app_internal(format!(
+                "a forward called {id} is already up; stop it before opening one with the same name"
+            )));
+        }
+        Ok(open)
+    }
+
+    /// Stops a forward at runtime, after the policy verdict for stopping one.
+    ///
+    /// The stop itself is the same `close_tunnel` path a saved forward's stop button drives, and
+    /// asking to stop a forward that is not up is an error here rather than a shrug: the interface
+    /// holds a row that names an id, and an id that answers nothing has a reason to.
+    pub async fn tunnel_runtime_stop(&self, tunnel_id: &str) -> Result<(), ShellError> {
+        let known = {
+            let tunnels = self.tunnels.lock().await;
+            tunnels
+                .get(tunnel_id)
+                .map(|record| (record.session_id.clone(), record.tunnel.listener.to_string()))
+        };
+        let Some((session_id, listener)) = known else {
+            return Err(ShellError::app_unsupported(&format!(
+                "the forward {tunnel_id} is not up, so there is nothing to stop"
+            )));
+        };
+
+        let verdict = sevenshell_policy::tunnel_stop();
+        let session_target = self.session_policy_target(&session_id);
+        let target = session_target
+            .as_ref()
+            .map(|session| session.as_target())
+            .unwrap_or_default();
+        self.unattended_gate("tunnel.stop", &verdict, target, Some(&session_id), Some(&listener))?;
+
+        self.close_tunnel(tunnel_id).await
+    }
+
     /// Closes every terminal and every forward, for when the interface goes away.
     pub async fn close_all(&self) {
         let ids: Vec<String> = self.tunnels.lock().await.keys().cloned().collect();
@@ -800,6 +1009,18 @@ impl Core {
             let _ = self.close_tunnel(&id).await;
         }
         self.registry.close_all().await;
+        // The connection groups go last: their carriers are what the tunnels and the terminals'
+        // siblings were riding, and each group closes every connection it still holds.
+        let pools: Vec<Arc<CarrierPool>> = self
+            .pools
+            .lock()
+            .expect("the carrier pools lock")
+            .drain()
+            .map(|(_, pool)| pool)
+            .collect();
+        for pool in pools {
+            pool.close().await;
+        }
     }
 
     /// Records a host key a person has just accepted.
@@ -1066,10 +1287,16 @@ impl Core {
             };
 
             // Which kind of listener to bring up is the whole difference: a local forward sends
-            // everything to one address, a dynamic one is told by whoever connects.
+            // everything to one address, a dynamic one is told by whoever connects. A remote one
+            // is not brought up here at all: it opens a port on the server, and that kind always
+            // stops for a person — which a bring-up at connection time cannot do. It is reported
+            // back as a failure naming why, and the forwards window's open is the path that asks.
             let brought_up = match spec.mode {
                 ForwardMode::Local => Arc::clone(&connection).forward_local(requested).await,
                 ForwardMode::Dynamic => Arc::clone(&connection).forward_dynamic(requested).await,
+                ForwardMode::Remote => Err(ShellError::app_unsupported(
+                    "a remote forward is opened from the forwards window, where it stops for a person first",
+                )),
             };
 
             match brought_up {
@@ -1113,10 +1340,13 @@ impl Core {
 
     /// A connection to this session for something that is not a terminal.
     ///
-    /// Reuses an open terminal's connection when there is one — one authentication is enough, and
-    /// closing that terminal later does not take this connection down, because the caller holds a
-    /// reference of its own. Otherwise it opens a carrier: the same route, the same probe and the
-    /// same verification a terminal gets, without asking the far side for a shell.
+    /// Reuses an open terminal's connection when there is one *and it still has room* — one
+    /// authentication is enough, and closing that terminal later does not take this connection
+    /// down, because the caller holds a reference of its own. A terminal's connection is not in
+    /// the pool and cannot grow, so a borrower that arrives when it is nearly full — for a
+    /// container, a tail, a file browser or a batch read — is handed a pooled carrier instead:
+    /// the same route, probe and verification, but a connection whose group can grow. When no
+    /// terminal is open this opens a carrier as before.
     pub(crate) async fn open_carrier(&self, session: &Session) -> Result<ConnectionOutcome, ShellError> {
         let existing = self
             .registry
@@ -1127,9 +1357,30 @@ impl Core {
             .map(|open| open.handle);
 
         if let Some(handle) = existing {
+            let connection = self.registry.session_of(&handle).await?;
+            // Borrow the terminal's connection only while it can still take the new channel's
+            // watchdog pair. Its budget is a hard ceiling (it is not in the pool), so once the
+            // room is gone the borrower must go to the pool rather than join the queue behind
+            // the terminal's monitor and streams.
+            if should_borrow_terminal(&connection.channel_budget()) {
+                return Ok(ConnectionOutcome::Ready(Carrier {
+                    connection,
+                    shared: true,
+                }));
+            }
+            let prepared = self.prepare_session(session)?;
+            let session = &prepared.session;
+            self.credential(session, prepared.config.as_ref())?;
+            let target = Target {
+                host: session.host.clone(),
+                port: session.port,
+                user: session.user.clone(),
+            };
+            let pool = self.carrier_pool(&prepared, session, &target)?;
+            let connection = pool.carrier().await?;
             return Ok(ConnectionOutcome::Ready(Carrier {
-                connection: self.registry.session_of(&handle).await?,
-                shared: true,
+                connection,
+                shared: false,
             }));
         }
 
@@ -1140,17 +1391,52 @@ impl Core {
     ///
     /// Used when the terminal's connection is the wrong place for a new channel: one SSH
     /// connection carries only so many, and the terminal still needs room for its monitor.
+    ///
+    /// A host whose fresh connections keep failing is not attempted again before its backoff is
+    /// over — the callers of this (file browsers, tails, container and cluster opens, batch) poll
+    /// and retry, and without the pause one refused handshake becomes a stream of them. Within
+    /// the pause the answer is immediate and names the failures; a host key decision is not a
+    /// failure, because a person is being asked, and a success is a forgetting.
     pub(crate) async fn open_fresh_carrier(&self, session: &Session) -> Result<ConnectionOutcome, ShellError> {
         let prepared = self.prepare_session(session)?;
         let session = &prepared.session;
-        let credential = self.credential(session, prepared.config.as_ref())?;
+        // Collected here, before the throttle, so a session with no secret stored for it fails
+        // before any socket and a pausing host does not hide that from the caller. What each
+        // connection of the pool offers is collected again per connect, from the same place.
+        self.credential(session, prepared.config.as_ref())?;
         let target = Target {
             host: session.host.clone(),
             port: session.port,
             user: session.user.clone(),
         };
 
-        let hop = match self.open_route(&prepared, None).await? {
+        self.reconnects.check(&target.host, target.port)?;
+        let opened = self.open_fresh_carrier_connection(&prepared, session, &target).await;
+        match &opened {
+            Ok(ConnectionOutcome::Ready(_)) => self.reconnects.record_success(&target.host, target.port),
+            Err(error) if connection_attempt_failed(error) => {
+                let reason = error.detail().map(str::to_owned).unwrap_or_else(|| error.to_string());
+                self.reconnects.record_failure(&target.host, target.port, &reason);
+            }
+            _ => {}
+        }
+        opened
+    }
+
+    /// The fresh carrier's steps, once the throttle has let them run.
+    ///
+    /// The carrier comes from the peer's connection group — one connection among the several
+    /// that serve it, picked for having the most room, and a fresh one when none of them does —
+    /// so the ceiling one connection runs under stops being the ceiling of the features behind
+    /// it. The trust steps are this open's own, unchanged: the decision returns a caller can
+    /// answer stay returns, because the first open is the one a person is involved in.
+    async fn open_fresh_carrier_connection(
+        &self,
+        prepared: &PreparedSession,
+        session: &Session,
+        target: &Target,
+    ) -> Result<ConnectionOutcome, ShellError> {
+        let hop = match self.open_route(prepared, None).await? {
             RouteOutcome::Ready(hop) => hop,
             RouteOutcome::Decision(decision) => return Ok(ConnectionOutcome::Decision(decision)),
         };
@@ -1188,6 +1474,112 @@ impl Core {
             }
         }
 
+        // The trust is settled, so the pool can hand out a carrier — opening one when its group
+        // is new or every carrier it has is close to full. The factory it grows by repeats
+        // exactly the steps this open just took.
+        let pool = self.carrier_pool(prepared, session, target)?;
+        let connection = pool.carrier().await?;
+        Ok(ConnectionOutcome::Ready(Carrier {
+            connection,
+            shared: false,
+        }))
+    }
+
+    /// The connection group one peer's carriers belong to: keyed by the host, port, account,
+    /// credential kind and route the connections share. An existing group answers; a new one is
+    /// built around a factory that opens a carrier the way this open just did, and is called
+    /// again for every refill the pool does on its own.
+    fn carrier_pool(
+        &self,
+        prepared: &PreparedSession,
+        session: &Session,
+        target: &Target,
+    ) -> Result<Arc<CarrierPool>, ShellError> {
+        let key = pool_key(&self.route_plan(prepared)?, session, target);
+        let mut pools = self.pools.lock().expect("the carrier pools lock");
+        if let Some(pool) = pools.get(&key) {
+            return Ok(Arc::clone(pool));
+        }
+        let pool = Arc::new(CarrierPool::with_limit(
+            self.pooled_carrier_factory(prepared, target),
+            DEFAULT_POOL_SIZE,
+        ));
+        pools.insert(key, Arc::clone(&pool));
+        Ok(pool)
+    }
+
+    /// The factory a pool grows by: the fresh-carrier path this open just walked — the route,
+    /// the probe, the verification, a carrier with no shell on it — and nothing else. It is kept
+    /// by the pool and called again for every refill, and it collects the credential from the
+    /// vault each time: the person is never asked again, and no secret is kept alive between
+    /// connects. An unknown or changed key mid-flight ends the connect as an error, because a
+    /// pool has no prompt to stop at.
+    fn pooled_carrier_factory(&self, prepared: &PreparedSession, target: &Target) -> ConnectFactory {
+        let core = self.self_ref.get().cloned();
+        let prepared = Arc::new(prepared.clone());
+        let target = target.clone();
+        Arc::new(move || {
+            let core = core.clone();
+            let prepared = Arc::clone(&prepared);
+            let target = target.clone();
+            Box::pin(async move {
+                match core.and_then(|weak| weak.upgrade()) {
+                    Some(core) => core.connect_pooled_carrier(&prepared, &target).await,
+                    None => Err(ShellError::app_internal(
+                        "the core was dropped while its carrier pool was connecting",
+                    )),
+                }
+            })
+        })
+    }
+
+    /// One pooled carrier's connection: the fresh-carrier steps in the order the security model
+    /// requires, without the decision returns a *first* open needs. The outer open has already
+    /// settled what the person trusts; a connect that meets an unknown or changed key here ends
+    /// as an error, and the pool's own backoff keeps it from being repeated quickly.
+    pub(crate) async fn connect_pooled_carrier(
+        &self,
+        prepared: &PreparedSession,
+        target: &Target,
+    ) -> Result<Arc<SshSession>, ShellError> {
+        // The credential comes from the vault every time: what the person saved is what every
+        // connection of this group offers, and nothing is kept between connects to leak or go
+        // stale.
+        let credential = self.credential(&prepared.session, prepared.config.as_ref())?;
+        let hop = match self.open_route(prepared, None).await? {
+            RouteOutcome::Ready(hop) => hop,
+            RouteOutcome::Decision(decision) => return Err(decision_error(*decision)),
+        };
+
+        let presented = match &hop {
+            Some(hop) => sevenshell_ssh::probe_host_key_via(hop, &target.host, target.port, self.timeout).await?,
+            None => sevenshell_ssh::probe_host_key(&target.host, target.port, self.timeout).await?,
+        };
+
+        let system = system_known_host(&target.host, target.port, &presented);
+        if system == SystemHostKey::Changed {
+            return Err(ShellError::ssh_host_key_system_mismatch(
+                &target.host,
+                target.port,
+                &presented.key_type,
+                &presented.fingerprint,
+            ));
+        }
+        match standing(
+            self.vault.find_known_host(&target.host, target.port)?,
+            system,
+            &presented,
+        ) {
+            KeyStanding::Accepted => {}
+            KeyStanding::Unknown => return Err(decision_error(HostKeyDecision::Unknown(presented))),
+            KeyStanding::Changed(trusted) => {
+                return Err(decision_error(HostKeyDecision::Mismatch {
+                    key: presented,
+                    trusted,
+                }));
+            }
+        }
+
         let route = match hop {
             Some(hop) => Route::Through {
                 hop,
@@ -1198,10 +1590,16 @@ impl Core {
         };
 
         let request = OpenRequest {
-            target,
+            target: Target {
+                host: target.host.clone(),
+                port: target.port,
+                user: target.user.clone(),
+            },
+            // Cloned per connect by the factory: the same secret, offered again on the
+            // connection that replaces a dead carrier. Nothing here asks a person.
             credential,
             terminal_type: String::new(),
-            keepalive_seconds: session.terminal.keepalive_seconds,
+            keepalive_seconds: prepared.session.terminal.keepalive_seconds,
             forward_agent: false,
             timeout: self.timeout,
             expected_host_key: presented,
@@ -1212,10 +1610,7 @@ impl Core {
         };
 
         let (output, _unused) = mpsc::channel(1);
-        Ok(ConnectionOutcome::Ready(Carrier {
-            connection: Arc::new(SshSession::open(request, output).await?),
-            shared: false,
-        }))
+        Ok(Arc::new(SshSession::open(request, output).await?))
     }
 
     /// Where this session's recording goes, when it is being recorded.
@@ -1476,6 +1871,54 @@ fn elapsed_millis(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Whether an open's failure is one the *host* produced, and so one worth pausing before
+/// repeating.
+///
+/// Unreachable, timed out and refused credentials are all attempts the server saw — the exact
+/// traffic a pause exists to stop repeating. A decision (an untrusted key) is a question to a
+/// person, and a missing password or a refused configuration is answered locally; neither is a
+/// fact about the host's willingness, so neither pausing again makes sense for.
+fn connection_attempt_failed(error: &ShellError) -> bool {
+    matches!(
+        error.code(),
+        sevenshell_error::ErrorCode::SshUnreachable
+            | sevenshell_error::ErrorCode::SshTimeout
+            | sevenshell_error::ErrorCode::SshAuthFailed
+    )
+}
+
+/// Whether a non-terminal feature may borrow an open terminal's connection.
+///
+/// The terminal connection is not in the carrier pool and cannot grow, so one channel's ceiling
+/// is shared by the terminal, its monitor and every borrower. The pool's own `acquire` only takes
+/// a carrier with two free slots (a watchdogged stream needs a data channel and a sentinel); use
+/// the same threshold here, so a borrower is never handed a connection that the pool would have
+/// refused to grow into. Above the threshold the zero-extra-connection fast path is kept.
+fn should_borrow_terminal(budget: &HeldChannels) -> bool {
+    budget.free >= 2
+}
+
+/// The identity of one connection group: everything two connections must share for a channel to
+/// be at home on either — the peer, the account, the credential kind, and the route they reach
+/// the peer by. Two saved sessions that name the same server, account and jumps share a group;
+/// a different credential kind does not, because a group's carriers offer what one factory
+/// collected, and a secret for one account is not an offer on another's behalf.
+fn pool_key(plan: &[HopPlan], session: &Session, target: &Target) -> String {
+    let route = plan
+        .iter()
+        .map(|hop| format!("{}@{}:{}", hop.user, hop.host, hop.port))
+        .collect::<Vec<_>>()
+        .join(">");
+    format!(
+        "{}|{}|{}|{}|{}",
+        target.host,
+        target.port,
+        target.user,
+        session.auth.method.as_str(),
+        route
+    )
+}
+
 /// A `ProxyJump` chain that cannot be followed, in the vocabulary of the error envelope.
 fn proxy_chain_error(error: crate::openssh::ProxyChainError) -> ShellError {
     use crate::openssh::ProxyChainError;
@@ -1549,6 +1992,7 @@ mod tests {
             auth: SessionAuth::with_password(AuthMethod::Password),
             terminal: TerminalSettings::default(),
             desktop: sevenshell_types::DesktopSettings::default(),
+            workbench: sevenshell_types::WorkbenchSettings::default(),
             telnet: sevenshell_types::TelnetSettings::default(),
             serial: sevenshell_types::SerialSettings::default(),
             local: sevenshell_types::LocalSettings::default(),
@@ -1828,6 +2272,151 @@ mod tests {
         let _ = opening.await;
 
         assert!(!core.cancel_open("session-1").await, "nothing is in flight any more");
+    }
+
+    #[tokio::test]
+    async fn a_session_that_does_not_speak_ssh_is_refused_a_runtime_forward() {
+        let (_directory, vault, _) = vault_with_a_session();
+        let mut telnet = sample("session-1", "over telnet");
+        telnet.protocol = sevenshell_types::Protocol::Telnet;
+        vault.save_session(telnet, None).expect("save");
+        let (core, _events) = Core::new(vault);
+
+        let error = core
+            .tunnel_open("session-1", runtime_forward("127.0.0.1"), false)
+            .await
+            .expect_err("the protocol gate refuses");
+
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::AppUnsupported);
+        assert!(
+            format!("{error:?}").contains("only on a session that speaks SSH"),
+            "the refusal says what the session lacks: {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_denied_runtime_forward_is_journaled_with_the_bind_address() {
+        use std::sync::Mutex as StdMutex;
+
+        #[derive(Default)]
+        struct RecordingJournal {
+            events: StdMutex<Vec<sevenshell_policy::PolicyAuditEvent>>,
+        }
+
+        impl RecordingJournal {
+            fn events(&self) -> Vec<sevenshell_policy::PolicyAuditEvent> {
+                self.events.lock().expect("not poisoned").clone()
+            }
+        }
+
+        impl sevenshell_policy::PolicyJournal for RecordingJournal {
+            fn record(&self, event: sevenshell_policy::PolicyAuditEvent) {
+                self.events.lock().expect("not poisoned").push(event);
+            }
+        }
+
+        let (_directory, vault, _) = vault_with_a_session();
+        let (core, _events) = Core::new(vault);
+        let journal = Arc::new(RecordingJournal::default());
+        core.set_policy(
+            sevenshell_types::PolicyMatrix {
+                global: sevenshell_types::PolicyRule {
+                    safe: sevenshell_types::PolicyAction::Deny,
+                    caution: sevenshell_types::PolicyAction::Deny,
+                    destructive: sevenshell_types::PolicyAction::Deny,
+                    catastrophic: sevenshell_types::PolicyAction::Deny,
+                },
+                ..sevenshell_types::PolicyMatrix::default()
+            },
+            Some(Arc::clone(&journal) as Arc<dyn sevenshell_policy::PolicyJournal>),
+        );
+
+        // A loopback bind, so the refusal is the matrix's, not the expose rule's: one action, one
+        // line, and the line names the address the listener would have sat on.
+        let error = core
+            .tunnel_open("session-1", runtime_forward("127.0.0.1"), false)
+            .await
+            .expect_err("a deny refuses the forward");
+
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::PolicyDenied);
+        let recorded = journal.events();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].action, "tunnel.open");
+        assert_eq!(recorded[0].subject.as_deref(), Some("127.0.0.1:8080"));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_forward_that_is_not_up_says_so() {
+        let (_directory, vault, _) = vault_with_a_session();
+        let (core, _events) = Core::new(vault);
+
+        let error = core
+            .tunnel_runtime_stop("runtime-that-never-was")
+            .await
+            .expect_err("an unknown forward is named");
+
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::AppUnsupported);
+        assert!(
+            format!("{error:?}").contains("runtime-that-never-was"),
+            "the refusal names the id that answered nothing: {error:?}"
+        );
+    }
+
+    /// A runtime forward request shaped the way the interface sends it: no id, loopback bind,
+    /// port zero asking the system for a free one.
+    fn runtime_forward(bind_host: &str) -> LocalForward {
+        LocalForward {
+            id: String::new(),
+            bind_host: bind_host.to_owned(),
+            bind_port: 8080,
+            mode: ForwardMode::Local,
+            target_host: "127.0.0.1".to_owned(),
+            target_port: 22,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_remote_forward_without_a_persons_answer_is_refused_at_the_gate() {
+        let (_directory, vault, _) = vault_with_a_session();
+        let (core, _events) = Core::new(vault);
+
+        // Loopback bind and all — the verdict is the remote rule's, not the expose rule's, which
+        // is the point: the server's port always needs a person, wherever it binds.
+        let mut remote = runtime_forward("127.0.0.1");
+        remote.mode = ForwardMode::Remote;
+
+        let error = core
+            .tunnel_open("session-1", remote, false)
+            .await
+            .expect_err("a remote forward stops for a person");
+
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::PolicyApprovalRequired);
+        assert!(
+            format!("{error:?}").contains("tunnel.remote"),
+            "the refusal names the rule that fired: {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_persons_answer_is_what_lets_the_gate_pass() {
+        let (_directory, vault, _) = vault_with_a_session();
+        let (core, _events) = Core::new(vault);
+
+        // The gate runs before the carrier, so the acknowledged open gets past the policy and
+        // fails at the connection instead — which is the difference the acknowledgement makes.
+        let mut remote = runtime_forward("127.0.0.1");
+        remote.mode = ForwardMode::Remote;
+
+        let error = core
+            .tunnel_open("session-1", remote, true)
+            .await
+            .expect_err("the acknowledged open gets past the gate");
+
+        assert_ne!(
+            error.code(),
+            sevenshell_error::ErrorCode::PolicyApprovalRequired,
+            "the refusal is no longer the gate's: {error:?}"
+        );
     }
 
     /// The SSH-directory override is process-wide, so these tests take turns.
@@ -2123,5 +2712,61 @@ mod tests {
             &presented,
         );
         assert!(matches!(answer, KeyStanding::Accepted));
+    }
+
+    /// A budget snapshot with `held` slots taken out of `limit`, and `free` derived the same way
+    /// the ledger derives it.
+    fn budget(held: usize, limit: usize) -> HeldChannels {
+        HeldChannels {
+            limit,
+            held,
+            free: limit.saturating_sub(held),
+            holders: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// T1: a terminal connection with room still takes the zero-extra-connection fast path.
+    #[test]
+    fn a_terminal_with_room_is_still_borrowed() {
+        assert!(
+            should_borrow_terminal(&budget(3, 8)),
+            "held=3 of limit=8 leaves free=5; the shared fast path must stay"
+        );
+        assert!(should_borrow_terminal(&budget(0, 8)));
+    }
+
+    /// T2: a nearly-full terminal connection is not borrowed; the threshold matches the pool's
+    /// `free >= 2` acquire rule (a watchdogged pair needs two slots).
+    #[test]
+    fn a_terminal_without_two_free_slots_is_not_borrowed() {
+        assert!(
+            !should_borrow_terminal(&budget(7, 8)),
+            "held=7 of limit=8 leaves free=1; a borrower would join the terminal's hard ceiling"
+        );
+        assert!(
+            !should_borrow_terminal(&budget(8, 8)),
+            "a full connection can never take another channel"
+        );
+        // The boundary is exactly two free slots: at free=2 the fast path is kept.
+        assert!(should_borrow_terminal(&budget(6, 8)));
+    }
+
+    /// T3: with no terminal open, `open_carrier` keeps the old fresh-carrier path — proved by the
+    /// credential check that path runs (and the borrow path never would) before any socket.
+    #[tokio::test]
+    async fn with_no_terminal_open_the_carrier_path_is_unchanged() {
+        let (_directory, vault, id) = vault_with_a_session();
+        let (core, _events) = Core::new(vault);
+
+        let outcome = core
+            .open_carrier(&core.session(&id).expect("the session is saved"))
+            .await;
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("no password is stored, so the fresh-carrier path fails on its credential step"),
+        };
+
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::SshAuthFailed);
+        assert_eq!(error.detail(), Some("no password is stored for this session"));
     }
 }

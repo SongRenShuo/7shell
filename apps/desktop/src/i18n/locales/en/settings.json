@@ -69,8 +69,9 @@
     "leaving": {
       "title": "Close the settings?",
       "message": "Some changes have not been saved yet. Save them, discard them, or stay on this page.",
-      "write": "Write them and close",
-      "drop": "Drop them"
+      "write": "Save and close",
+      "drop": "Discard changes",
+      "stay": "Stay on this page"
     },
     "search": {
       "placeholder": "Search settings",
@@ -226,7 +227,11 @@
     },
     "files": {
       "tree": "Tree and list",
-      "list": "List only"
+      "list": "List only",
+      "deleteMode": {
+        "trash": "Move to trash",
+        "direct": "Delete directly"
+      }
     },
     "language": {
       "english": "English",
@@ -371,7 +376,7 @@
       "colorTheme": {
         "title": "Colour theme",
         "summary": "The colour the interface is made of, in either of the two themes.",
-        "help": "Overrides the accent and terminal colours; light and dark mode stay independent."
+        "help": "Repaints the window's surfaces, text and accent in one hue, and the terminal after it; light and dark stay a separate choice. Error, warning and success keep their meanings, so the colour that says one of those never moves."
       },
       "uiScale": {
         "title": "Interface scale",
@@ -563,6 +568,11 @@
         "summary": "A tree beside the list, or the list alone.",
         "help": "The tree opens to the current directory, so both panes always show the same place."
       },
+      "filesDeleteMode": {
+        "title": "Deleting files",
+        "summary": "Move deleted entries to the trash, or remove them outright.",
+        "help": "The trash keeps a deleted entry on the server, and the trash browser can put it back. Direct delete removes it for good, the way older versions did. The trash needs an SFTP browser; other connections always delete directly."
+      },
       "packed": {
         "title": "Packed transfer",
         "summary": "Move a folder as one archive, made and opened on the way.",
@@ -744,6 +754,7 @@
         "uploadClipboard": "Upload the files on the clipboard",
         "toggleTransfers": "Show the transfers",
         "toggleAssistant": "Show the assistant",
+        "quickSearch": "Jump to a container, image, project or volume",
         "terminalFind": "Find in the terminal",
         "splitRight": "Split the terminal to the right",
         "splitDown": "Split the terminal downwards",

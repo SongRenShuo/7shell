@@ -291,12 +291,12 @@ describe("wire types", () => {
 
   it("declares the same forward kinds on both sides", () => {
     // A forward's kind decides what the tunnel does, so the two halves have to mean the same thing
-    // by "local" and "dynamic" — and a mode added on one side only would be a tunnel of the wrong
-    // kind rather than a missing line.
+    // by "local", "dynamic" and "remote" — and a mode added on one side only would be a tunnel of
+    // the wrong kind rather than a missing line.
     const rust = read("crates/sevenshell-types/src/session.rs");
     const typescript = read("apps/desktop/src/types/session.ts");
 
-    expect(sorted(rustEnumVariants(rust, "ForwardMode"))).toEqual(["dynamic", "local"]);
+    expect(sorted(rustEnumVariants(rust, "ForwardMode"))).toEqual(["dynamic", "local", "remote"]);
     expect(sorted(tsStringUnion(typescript, "ForwardMode"))).toEqual(sorted(rustEnumVariants(rust, "ForwardMode")));
   });
 
@@ -478,6 +478,36 @@ describe("wire types", () => {
       /#\[serde\(rename_all = "([a-z]+)"\)\]\s*pub enum SnippetProvider/.exec(rust)?.[1],
       "SnippetProvider renames its variants, and lower case is what makes `GitHub` become `github`",
     ).toBe("lowercase");
+  });
+
+  it("declares the same container runtime-info fields on both sides", () => {
+    // The capability bits are read by the pane's degrade rules, so a bit the Rust side stopped
+    // sending — or sent under a name the interface never reads — would trim, or draw, a page for
+    // the wrong reason.
+    const rust = read("crates/sevenshell-types/src/container.rs");
+    const typescript = read("apps/desktop/src/types/container.ts");
+
+    const rustFields = rustStructFields(rust, "ContainerRuntimeInfo").map(camelCase);
+    expect(rustFields.length, "ContainerRuntimeInfo has no fields, so the comparison proves nothing").toBeGreaterThan(0);
+    expect(sorted(rustFields), "ContainerRuntimeInfo differs between Rust and the interface").toEqual(
+      sorted(interfaceFields(typescript, "ContainerRuntimeInfo")),
+    );
+  });
+
+  it("declares the same registry-read fields on both sides", () => {
+    // What the engine pulls from, and what a tag names on the registry now: both shapes are drawn
+    // or quoted verbatim, and every field is optional on the wire because an engine with nothing
+    // to say sends the empty shape.
+    const rust = read("crates/sevenshell-types/src/container.rs");
+    const typescript = read("apps/desktop/src/types/container.ts");
+
+    for (const name of ["ContainerRegistrySettings", "ContainerImageRemoteDigest"]) {
+      const rustFields = rustStructFields(rust, name).map(camelCase);
+      expect(rustFields.length, `${name} has no fields, so the comparison proves nothing`).toBeGreaterThan(0);
+      expect(sorted(rustFields), `${name} differs between Rust and the interface`).toEqual(
+        sorted(interfaceFields(typescript, name)),
+      );
+    }
   });
 
   it("keeps the compiled interfaces aligned with the Rust structs", () => {

@@ -166,7 +166,7 @@ test("the text editor keeps Tab, undo and native paste in the SFTP buffer and sa
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.locator("[data-file-name]").dblclick();
     const dialog = page.getByRole("dialog");
-    const field = dialog.locator("[data-text-editor] .cm-content");
+    const field = dialog.locator("[data-code-editor] .cm-content");
     await expect(field).toHaveAttribute("aria-readonly", "false");
     await expect.poll(() => buffer(field)).toBe(original);
     await field.focus();
@@ -186,9 +186,15 @@ test("the text editor keeps Tab, undo and native paste in the SFTP buffer and sa
     await field.press("Shift+Tab");
     await expect.poll(() => buffer(field)).toBe(original);
 
+    // The file dialog draws CodeEditor, not the form surface: its document is the anchor, and its
+    // tools row is EditorTools. The form's bottom bar and its "Tab: move focus" button are not here.
+    await expect(dialog.locator("[data-code-editor]")).toBeVisible();
+    await expect(dialog.locator("[data-editor-tools] [data-editor-find]")).toBeVisible();
+    await expect(dialog.locator("[data-editor-save]")).toBeVisible();
     await field.press("Control+Shift+M");
     await field.press("Tab");
-    await expect(dialog.getByRole("button", { name: "Tab: move focus", exact: true })).toBeFocused();
+    await expect(field).not.toBeFocused();
+    await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
     await field.focus();
     await field.press("Control+Shift+M");
     await field.press("Control+Home");
