@@ -8,7 +8,7 @@
 //! ```
 //!
 //! The unit tests prove the command a tail builds and the gates in front of it; what only a live
-//! host can show is that `tail -F` really streams an existing log's lines back through the carrier,
+//! host can show is that `tail -F` really streams an existing file's lines back through the carrier,
 //! that the stop ends the stream on both sides, and that a forward opened at runtime — loopback,
 //! a port the system chooses — answers a TCP connect on this machine and reaches sshd on the far
 //! side before the stop takes the listener down. Read-only and reversible, all of it: nothing is
@@ -32,12 +32,25 @@ struct Lab {
     _directory: TempDir,
     core: Arc<Core>,
     session_id: String,
+    /// The port sshd listens on inside the lab; a Docker mapping can make it differ from the one
+    /// this process dials.
+    sshd_port: u16,
     /// Kept alive so the terminal's output has somewhere to go; the tail never reads it.
     _events: mpsc::Receiver<sevenshell_core::CoreEvent>,
 }
 
 fn environment(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.trim().is_empty())
+}
+
+/// The port the lab's sshd listens on inside its own host.
+///
+/// The compose file maps 2222 to 2222, so the two numbers are the same there; a machine that maps
+/// 2222 onto the container's 22 records that with `SEVENSHELL_TEST_REMOTE_PORT`.
+fn remote_port(mapped: u16) -> u16 {
+    environment("SEVENSHELL_TEST_REMOTE_PORT")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(mapped)
 }
 
 fn lab() -> Option<Lab> {
@@ -97,6 +110,7 @@ fn lab() -> Option<Lab> {
         _directory: directory,
         core,
         session_id: "lab-tail-tunnel".to_owned(),
+        sshd_port: remote_port(port),
         _events: events,
     })
 }
@@ -171,23 +185,27 @@ async fn a_followed_log_streams_lines_and_a_runtime_forward_answers_a_connect() 
 
     // -- the file it follows -------------------------------------------------
     //
-    // The security log is written every few minutes, and `tail -n 50 -F` prints what is already
-    // there before it follows, so lines arrive at once. A log that happens to be empty right now
-    // falls back to syslog, which is never quiet for long.
-    let (tail_id, seen, _lines, ends) = count_lines_followed(&lab, "/var/log/mofang-security.log", 3).await;
-    let mut ends = if seen == 0 {
+    // `tail -n 50 -F` prints what is already there before it follows, so the file only has to
+    // exist and hold lines. The workstation's security log and the usual system logs come first;
+    // the lab's sshd image is a container with no syslog daemon, so `/etc/os-release`, which every
+    // Linux carries, is the floor this test can rely on there.
+    const TAIL_CANDIDATES: [&str; 4] = [
+        "/var/log/mofang-security.log",
+        "/var/log/syslog",
+        "/var/log/messages",
+        "/etc/os-release",
+    ];
+    let mut ends = None;
+    for path in TAIL_CANDIDATES {
+        let (tail_id, seen, _lines, candidate_ends) = count_lines_followed(&lab, path, 3).await;
         lab.core.file_tail_close(&tail_id).await.expect("the quiet tail closes");
-        let (tail_id, seen, _lines, ends) = count_lines_followed(&lab, "/var/log/syslog", 3).await;
-        assert!(seen > 0, "neither mofang-security.log nor syslog gave a line");
-        lab.core
-            .file_tail_close(&tail_id)
-            .await
-            .expect("the syslog tail closes");
-        ends
-    } else {
-        lab.core.file_tail_close(&tail_id).await.expect("the tail closes");
-        ends
-    };
+        if seen > 0 {
+            eprintln!("followed {path}: {seen} lines");
+            ends = Some(candidate_ends);
+            break;
+        }
+    }
+    let mut ends = ends.expect("some file on the lab gives a line to follow");
 
     // The stop reaches the far side: the command's channel closes, and the stream ends.
     let ended = tokio::time::timeout(Duration::from_secs(10), ends.recv()).await;
@@ -204,7 +222,9 @@ async fn a_followed_log_streams_lines_and_a_runtime_forward_answers_a_connect() 
         bind_port: 0,
         mode: ForwardMode::Local,
         target_host: "127.0.0.1".to_owned(),
-        target_port: 22,
+        // The far side's own sshd, at the port it listens on inside the lab rather than the one
+        // this process dials.
+        target_port: lab.sshd_port,
     };
 
     let open = lab
