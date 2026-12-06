@@ -28,18 +28,30 @@ import type {
 } from "@/types/ai";
 import type { BatchOutcome, BatchProgress, BatchRequest, RiskAssessment } from "@/types/batch";
 import type {
+  ComposeProject,
+  ComposeServiceRow,
+  ContainerActionOutcome,
+  ContainerChannelBudget,
   ContainerCommitRequest,
   ContainerCreateRequest,
   ContainerDetail,
+  ContainerDiskUsage,
   ContainerImage,
+  ContainerImageRemoteDigest,
   ContainerImageTransfer,
+  ContainerPruneReport,
   ContainerRegistryLogin,
+  ContainerRegistrySettings,
   ContainerRuntimeInfo,
   ContainerStats,
   ContainerStreamEnd,
   ContainerStreamLine,
   ContainerSummary,
   ImageLayer,
+  NetworkCreateRequest,
+  NetworkDetail,
+  NetworkSummary,
+  VolumeSummary,
 } from "@/types/container";
 import type {
   K8sExecRequest,
@@ -66,6 +78,7 @@ import type {
   McpStatus,
 } from "@/types/mcp";
 import type { HostMetrics, ProcessDetail, ProcessPage, SocketRow } from "@/types/monitor";
+import type { JournalTail, SystemOverview } from "@/types/sysinfo";
 import type { HostSystem } from "@/types/system";
 import type { HostLocationKind, HostLocationView, VmInfo, VmPowerAction, VmStatus } from "@/types/vmware";
 import type { UpdateCheck, UpdateProgress } from "@/types/update";
@@ -90,6 +103,7 @@ import type {
   PresentedHostKey,
   SerialPortInfo,
   SecretInput,
+  ForwardRequest,
   OpenTunnel,
   Session,
   SessionExportSummary,
@@ -100,12 +114,18 @@ import type {
   SshConfigHost,
   SftpOutcome,
   SftpPasteOutcome,
+  TextFile,
+  TrashEmptyOutcome,
+  TrashEntry,
+  TrashMoveOutcome,
+  TrashMoveRequest,
   TerminalClosed,
   TerminalData,
   TerminalEncoding,
   TransferInfo,
   UploadAnswer,
   UploadOutcome,
+  WorkbenchPowerOutcome,
   VaultArchive,
   VaultKeychainStatus,
   VaultState,
@@ -975,12 +995,87 @@ export function desktopOpen(sessionId: string): Promise<void> {
   return invoke<void>("desktop_open", { sessionId });
 }
 
+/**
+ * Hands one desktop session to the system browser.
+ *
+ * The embedded host starts (or is reused), the handover URL is opened in the system's browser, and
+ * the URL comes back so the tab it was asked from can keep it where a person can reach it again.
+ */
+export function desktopBrowserOpen(sessionId: string): Promise<string> {
+  return invoke<string>("desktop_browser_open", { sessionId });
+}
+
+/**
+ * The handover URL, without opening anything.
+ *
+ * The stub card's copy action takes it, and so does "take the URL again" — the host may have
+ * stopped itself while no browser session was on it, and this call starts it again, possibly on
+ * another port.
+ */
+export function desktopBrowserUrl(sessionId: string): Promise<string> {
+  return invoke<string>("desktop_browser_url", { sessionId });
+}
+
+/**
+ * Runs one workbench power action for a Linux desktop session.
+ *
+ * The acknowledgement travels with the call rather than being implied: what it says is that a person
+ * answered the question in front of them, which is exactly what the policy gate is allowed to act on.
+ */
+export function workbenchPower(
+  sessionId: string,
+  handle: string,
+  action: string,
+  acknowledged: boolean,
+): Promise<WorkbenchPowerOutcome> {
+  return invoke<WorkbenchPowerOutcome>("workbench_power", { sessionId, handle, action, acknowledged });
+}
+
+/**
+ * Ends one process on the far side, after a person answered the question.
+ *
+ * The pid crosses as a number, which is also what the shell formats into its command: nothing a
+ * caller can type reaches a shell here.
+ */
+export function processKill(sessionId: string, handle: string, pid: number, acknowledged: boolean): Promise<void> {
+  return invoke<void>("process_kill", { sessionId, handle, pid, acknowledged });
+}
+
 export function tunnelsOpen(): Promise<OpenTunnel[]> {
   return invoke<OpenTunnel[]>("tunnels_open");
 }
 
 export function tunnelClose(id: string): Promise<void> {
   return invoke<void>("tunnel_close", { id });
+}
+
+/**
+ * Opens one forward at runtime on a desktop session's own connection.
+ *
+ * `acknowledged` is the person's answer to the question a stricter verdict asks — a remote forward
+ * is the one kind that always asks, and the call that opens it is the one that carries the
+ * confirmation. Left out, nothing has been acknowledged, which is the safe reading.
+ */
+export function tunnelRuntimeOpen(
+  sessionId: string,
+  request: ForwardRequest,
+  acknowledged = false,
+): Promise<OpenTunnel> {
+  return invoke<OpenTunnel>("tunnel_runtime_open", { sessionId, forward: request, acknowledged });
+}
+
+/** Stops a runtime forward. The engine's stop is the same one `tunnel_close` drives. */
+export function tunnelRuntimeStop(tunnelId: string): Promise<void> {
+  return invoke<void>("tunnel_runtime_stop", { tunnelId });
+}
+
+/** Follows a file on the far side; lines arrive as `tail_line` events until `file_tail_close`. */
+export function fileTailOpen(sessionId: string, path: string, lines: number): Promise<string> {
+  return invoke<string>("file_tail_open", { sessionId, path, lines });
+}
+
+export function fileTailClose(tailId: string): Promise<void> {
+  return invoke<void>("file_tail_close", { tailId });
 }
 
 // -- Host monitor ------------------------------------------------------------
@@ -990,6 +1085,39 @@ export function tunnelClose(id: string): Promise<void> {
 
 export function monitorSample(handle: string): Promise<HostMetrics> {
   return invoke<HostMetrics>("monitor_sample", { handle });
+}
+
+/**
+ * The slower, wider read of the same machine: services, disks, accounts, networking, and the
+ * journal. Every field comes from a fixed read-only command, so nothing here is input.
+ */
+export function systemOverview(handle: string): Promise<SystemOverview> {
+  return invoke<SystemOverview>("system_overview", { handle });
+}
+
+/**
+ * Starts, restarts or stops one service. The unit and the verb are both checked on the other
+ * side before a command is built: the unit's shape and a closed set of verbs.
+ */
+export function systemServiceAction(
+  sessionId: string,
+  handle: string,
+  unit: string,
+  verb: string,
+  acknowledged: boolean,
+): Promise<void> {
+  return invoke<void>("system_service_action", { sessionId, handle, unit, verb, acknowledged });
+}
+
+/**
+ * The journal's tail, cut to the number asked for (clamped on the other side).
+ *
+ * `unit` and `priority` are the two narrowings, and both are judged in the core before the command
+ * is built: a name outside the whitelist or a level outside the fixed set comes back as
+ * `APP-UNSUPPORTED` rather than as a wider read. `undefined` is the whole journal.
+ */
+export function systemJournal(handle: string, lines: number, unit?: string, priority?: string): Promise<JournalTail> {
+  return invoke<JournalTail>("system_journal", { handle, lines, unit, priority });
 }
 
 /** The process table, cut on the far side to what was asked for. The page orders what it gets. */
@@ -1081,12 +1209,44 @@ export function filesDelete(handle: string, path: string, kind: string): Promise
   return invoke<void>("files_delete", { handle, path, kind });
 }
 
-export function filesReadText(handle: string, path: string): Promise<string> {
-  return invoke<string>("files_read_text", { handle, path });
+export function trashList(handle: string): Promise<TrashEntry[]> {
+  return invoke<TrashEntry[]>("trash_list", { handle });
 }
 
-export function filesWriteText(handle: string, path: string, text: string): Promise<void> {
-  return invoke<void>("files_write_text", { handle, path, text });
+export function trashRestore(handle: string, id: string): Promise<string> {
+  return invoke<string>("trash_restore", { handle, id });
+}
+
+export function trashRemove(handle: string, sessionId: string, id: string, acknowledged: boolean): Promise<void> {
+  return invoke<void>("trash_remove", { handle, sessionId, id, acknowledged });
+}
+
+export function trashEmpty(handle: string, sessionId: string, acknowledged: boolean): Promise<TrashEmptyOutcome> {
+  return invoke<TrashEmptyOutcome>("trash_empty", { handle, sessionId, acknowledged });
+}
+
+export function trashMove(handle: string, entries: readonly TrashMoveRequest[]): Promise<TrashMoveOutcome[]> {
+  return invoke<TrashMoveOutcome[]>("trash_move", { handle, entries });
+}
+
+export function filesReadText(handle: string, path: string): Promise<TextFile> {
+  return invoke<TextFile>("files_read_text", { handle, path });
+}
+
+/**
+ * Writes text back, naming the version it read.
+ *
+ * `expectedMtime` omitted is the plain write this call was before the stamp existed: Tauri drops an
+ * `undefined` argument, and the Rust command's `expected_mtime` is an `Option`, so the two agree
+ * that "no stamp" is a save rather than a conflict.
+ */
+export function filesWriteText(
+  handle: string,
+  path: string,
+  text: string,
+  expectedMtime?: number | null,
+): Promise<void> {
+  return invoke<void>("files_write_text", { handle, path, text, expectedMtime: expectedMtime ?? undefined });
 }
 
 export function filesClose(handle: string): Promise<void> {
@@ -1341,6 +1501,11 @@ export function containerConnect(sessionId: string): Promise<string> {
   return invoke<string>("container_connect", { sessionId });
 }
 
+/** Opens the Docker engine of a Linux desktop session, on the connection that session already holds. */
+export function desktopEngineOpen(sessionId: string): Promise<string> {
+  return invoke<string>("desktop_engine_open", { sessionId });
+}
+
 export function containerDisconnect(connectionId: string): Promise<void> {
   return invoke<void>("container_disconnect", { connectionId });
 }
@@ -1358,8 +1523,8 @@ export function containerAction(
   containerId: string,
   action: string,
   acknowledged: boolean,
-): Promise<void> {
-  return invoke<void>("container_action", { connectionId, containerId, action, acknowledged });
+): Promise<ContainerActionOutcome> {
+  return invoke<ContainerActionOutcome>("container_action", { connectionId, containerId, action, acknowledged });
 }
 
 export function containerRename(connectionId: string, containerId: string, name: string): Promise<void> {
@@ -1395,6 +1560,19 @@ export function containerLogsStart(
   return invoke<string>("container_logs_start", { connectionId, containerId, tail, timestamps });
 }
 
+/** Follows the engine's own event stream; the lines are the engine's events in the wire shape. */
+export function containerEventsStart(connectionId: string): Promise<string> {
+  return invoke<string>("container_events_start", { connectionId });
+}
+
+/**
+ * Reads how full the connection's channel budget is, and who is holding the rest. `null` means
+ * the engine runs on this machine and holds no SSH channels to budget.
+ */
+export function containerChannels(connectionId: string): Promise<ContainerChannelBudget | null> {
+  return invoke<ContainerChannelBudget | null>("container_channels", { connectionId });
+}
+
 export function containerStreamStop(streamId: string): Promise<void> {
   return invoke<void>("container_stream_stop", { streamId });
 }
@@ -1413,6 +1591,10 @@ export function containerImageInspect(connectionId: string, image: string): Prom
 
 export function containerImageHistory(connectionId: string, image: string): Promise<ImageLayer[]> {
   return invoke<ImageLayer[]>("container_image_history", { connectionId, image });
+}
+
+export function containerImageTags(connectionId: string, repository: string): Promise<ContainerImage[]> {
+  return invoke<ContainerImage[]>("container_image_tags", { connectionId, repository });
 }
 
 export function containerImagePull(connectionId: string, request: ContainerImageTransfer): Promise<string> {
@@ -1463,6 +1645,112 @@ export async function onContainerStreamLine(listener: (payload: ContainerStreamL
 
 export async function onContainerStreamEnd(listener: (payload: ContainerStreamEnd) => void): Promise<Unlisten> {
   return listen<ContainerStreamEnd>("container:stream-end", (event) => listener(event.payload));
+}
+
+// -- Desktop engine: networks --------------------------------------------------
+
+export function networkList(connectionId: string): Promise<NetworkSummary[]> {
+  return invoke<NetworkSummary[]>("network_list", { connectionId });
+}
+
+/** One network in full, for the detail drawer: the addresses, the id and what is attached. */
+export function networkDetail(connectionId: string, name: string): Promise<NetworkDetail> {
+  return invoke<NetworkDetail>("network_detail", { connectionId, name });
+}
+
+export function networkCreate(connectionId: string, request: NetworkCreateRequest): Promise<void> {
+  return invoke<void>("network_create", { connectionId, request });
+}
+
+/** A network the engine says is still in use is refused with CONTAINER-NETWORK-IN-USE. */
+export function networkRemove(connectionId: string, name: string): Promise<void> {
+  return invoke<void>("network_remove", { connectionId, name });
+}
+
+// -- Desktop engine: disk usage, volumes, prunes ---------------------------------
+
+/** The engine's own disk-usage reading; the cleanup page draws its numbers from it before any prune. */
+export function systemDf(connectionId: string): Promise<ContainerDiskUsage[]> {
+  return invoke<ContainerDiskUsage[]>("system_df", { connectionId });
+}
+
+/** Removes the stopped containers, and answers what went with them. */
+export function containerPrune(connectionId: string, acknowledged: boolean): Promise<ContainerPruneReport> {
+  return invoke<ContainerPruneReport>("container_prune", { connectionId, acknowledged });
+}
+
+/** The volumes the engine holds — the volumes page's own read. */
+export function volumeList(connectionId: string): Promise<VolumeSummary[]> {
+  return invoke<VolumeSummary[]>("volume_list", { connectionId });
+}
+
+/** A volume the engine says is still mounted is refused with the daemon's own sentence. */
+export function volumeRemove(connectionId: string, name: string, acknowledged: boolean): Promise<void> {
+  return invoke<void>("volume_remove", { connectionId, name, acknowledged });
+}
+
+/** Removes the volumes nothing is mounted from; the flag is the confirm dialog's answer. */
+export function volumePrune(connectionId: string, acknowledged: boolean): Promise<ContainerPruneReport> {
+  return invoke<ContainerPruneReport>("volume_prune", { connectionId, acknowledged });
+}
+
+/** Drops the build cache, and answers what it gave back. */
+export function buildCachePrune(connectionId: string, acknowledged: boolean): Promise<ContainerPruneReport> {
+  return invoke<ContainerPruneReport>("build_cache_prune", { connectionId, acknowledged });
+}
+
+// -- Desktop engine: registry reads ----------------------------------------------
+
+// Where the engine pulls from, and whether a tag has moved on the registry. Both are reads; the
+// pull that would act on the answer is `container_image_pull`, reached through the interface's own
+// confirmation.
+
+export function dockerInfo(connectionId: string): Promise<ContainerRegistrySettings> {
+  return invoke<ContainerRegistrySettings>("docker_info", { connectionId });
+}
+
+export function imageRemoteDigest(connectionId: string, image: string): Promise<ContainerImageRemoteDigest> {
+  return invoke<ContainerImageRemoteDigest>("image_remote_digest", { connectionId, image });
+}
+
+// -- Desktop engine: Compose projects -------------------------------------------
+//
+// A Compose project's logs and an attached `up` follow on the same container stream channel the
+// container surface uses, so the subscriptions above serve both.
+
+export function composeLs(connectionId: string): Promise<ComposeProject[]> {
+  return invoke<ComposeProject[]>("compose_ls", { connectionId });
+}
+
+export function composePs(connectionId: string, name: string): Promise<ComposeServiceRow[]> {
+  return invoke<ComposeServiceRow[]>("compose_ps", { connectionId, name });
+}
+
+/** Detached answers `null`; attached answers a stream id and follows on the container stream. */
+export function composeUp(
+  connectionId: string,
+  name: string,
+  ymlPath: string,
+  detach: boolean,
+): Promise<string | null> {
+  return invoke<string | null>("compose_up", { connectionId, name, ymlPath, detach });
+}
+
+export function composeDown(connectionId: string, name: string): Promise<void> {
+  return invoke<void>("compose_down", { connectionId, name });
+}
+
+export function composeRestart(connectionId: string, name: string): Promise<void> {
+  return invoke<void>("compose_restart", { connectionId, name });
+}
+
+export function composeLogsStart(connectionId: string, name: string, tail: number): Promise<string> {
+  return invoke<string>("compose_logs_start", { connectionId, name, tail });
+}
+
+/** Writes the Compose file to the chosen path, through the session's file channel. */
+export function composeWriteYaml(connectionId: string, ymlPath: string, yml: string): Promise<void> {
+  return invoke<void>("compose_write_yaml", { connectionId, ymlPath, yml });
 }
 
 // -- Kubernetes --------------------------------------------------------------

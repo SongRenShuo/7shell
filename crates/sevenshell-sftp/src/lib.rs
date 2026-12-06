@@ -25,7 +25,7 @@ use russh_sftp::client::SftpSession as Channel;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use sevenshell_error::{ShellError, Subsystem};
-use sevenshell_types::{EntryKind, SftpEntry, SftpListing};
+use sevenshell_types::{EntryKind, SftpEntry, SftpListing, TextFile};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::OnceCell;
 
@@ -273,7 +273,7 @@ impl SftpSession {
 
     async fn read_accounts(&self, path: &str) -> HashMap<u32, String> {
         match self.read_text(path).await {
-            Ok(text) => parse_accounts(&text),
+            Ok(file) => parse_accounts(&file.content),
             Err(_) => HashMap::new(),
         }
     }
@@ -393,8 +393,13 @@ impl SftpSession {
             .map_err(|error| failure(&error, path))
     }
 
-    /// Reads a file as text, bounded and validated.
-    pub async fn read_text(&self, path: &str) -> Result<String, ShellError> {
+    /// Reads a file as text, bounded and validated, with the version it was.
+    ///
+    /// The modification time comes back with the content because a save has to know what it read.
+    /// A server that does not report one leaves it empty, and a save checked against nothing is a
+    /// save — the same behaviour this had before there was a stamp, rather than a refusal nobody
+    /// could get past.
+    pub async fn read_text(&self, path: &str) -> Result<TextFile, ShellError> {
         let attributes = self
             .inner
             .metadata(path.to_owned())
@@ -413,14 +418,39 @@ impl SftpSession {
             .await
             .map_err(|error| failure(&error, path))?;
 
-        String::from_utf8(bytes).map_err(|_| ShellError::file_not_text(Subsystem::Sftp, path))
+        let size = bytes.len() as u64;
+        let content = String::from_utf8(bytes).map_err(|_| ShellError::file_not_text(Subsystem::Sftp, path))?;
+        Ok(TextFile {
+            content,
+            modified_at: attributes.mtime.filter(|seconds| *seconds > 0).map(u64::from),
+            size,
+        })
     }
 
     /// Writes text to a file, creating it or replacing what was there.
     ///
     /// `create` rather than the channel's own `write`, which opens for writing *only* and therefore
     /// refuses a path that does not exist yet — which is most of the paths a person types.
-    pub async fn write_text(&self, path: &str, text: &str) -> Result<(), ShellError> {
+    ///
+    /// `expected` is the version the caller read. When it is given and the file now carries a
+    /// different one, nothing is written and the refusal says so: somebody else's change would
+    /// otherwise be replaced by a buffer that never saw it. A file whose metadata cannot be read
+    /// is not a conflict — the write goes ahead exactly as it did before this check existed,
+    /// because a server that will not answer `stat` must not make saving impossible.
+    pub async fn write_text(&self, path: &str, text: &str, expected: Option<u64>) -> Result<(), ShellError> {
+        if let Some(expected) = expected {
+            let attributes = self
+                .inner
+                .metadata(path.to_owned())
+                .await
+                .map_err(|error| failure(&error, path))?;
+            if let Some(current) = attributes.mtime.map(u64::from)
+                && current != expected
+            {
+                return Err(ShellError::file_modified_since_read(Subsystem::Sftp, path));
+            }
+        }
+
         let mut file = self
             .inner
             .create(path.to_owned())

@@ -12,18 +12,30 @@ import type { AppInfo, AppSettings, PolicyAuditEvent, SchemeImportFile } from "@
 import type { BatchOutcome, BatchProgress, BatchRequest, RiskAssessment } from "@/types/batch";
 import type { CompletionExecuteRequest, CompletionExecuteResult } from "@/types/completion";
 import type {
+  ComposeProject,
+  ComposeServiceRow,
+  ContainerActionOutcome,
   ContainerCommitRequest,
   ContainerCreateRequest,
+  ContainerChannelBudget,
   ContainerDetail,
+  ContainerDiskUsage,
   ContainerImage,
+  ContainerImageRemoteDigest,
   ContainerImageTransfer,
+  ContainerPruneReport,
   ContainerRegistryLogin,
+  ContainerRegistrySettings,
   ContainerRuntimeInfo,
   ContainerStats,
   ContainerStreamEnd,
   ContainerStreamLine,
   ContainerSummary,
   ImageLayer,
+  NetworkCreateRequest,
+  NetworkDetail,
+  NetworkSummary,
+  VolumeSummary,
 } from "@/types/container";
 import type {
   K8sExecRequest,
@@ -44,6 +56,7 @@ import type {
   SnippetGroup,
 } from "@/types/snippet";
 import type { HostMetrics, ProcessDetail, ProcessPage, SocketRow } from "@/types/monitor";
+import type { JournalTail, SystemOverview } from "@/types/sysinfo";
 import type {
   McpApprovalDecision,
   McpApprovalRequest,
@@ -79,6 +92,7 @@ import type {
   CreatedKey,
   ConnectionTestOutcome,
   DownloadFolderView,
+  ForwardRequest,
   KeyAlgorithm,
   KeyInfo,
   KnownHostEntry,
@@ -91,6 +105,7 @@ import type {
   SftpListing,
   SftpOutcome,
   SftpPasteOutcome,
+  TextFile,
   TransferInfo,
   SecretInput,
   Session,
@@ -102,8 +117,13 @@ import type {
   TerminalClosed,
   TerminalData,
   TerminalEncoding,
+  TrashEmptyOutcome,
+  TrashEntry,
+  TrashMoveOutcome,
+  TrashMoveRequest,
   UploadAnswer,
   UploadOutcome,
+  WorkbenchPowerOutcome,
   VaultArchive,
   VaultKeychainStatus,
   VaultState,
@@ -499,10 +519,23 @@ export const backend = {
       forward("files_paste", () => desktop.filesPaste(handle, sources, destination, moving, overwrite)),
     remove: (handle: string, path: string, kind: string): Promise<void> =>
       forward("files_delete", () => desktop.filesDelete(handle, path, kind)),
-    readText: (handle: string, path: string): Promise<string> =>
+    /**
+     * A text file and the version it was.
+     *
+     * The stamp travels back on the save, so a file somebody else changed in between is a question
+     * rather than an overwrite. It is absent when the transport had no time to report, and a save
+     * with no stamp is simply a save.
+     */
+    readText: (handle: string, path: string): Promise<TextFile> =>
       forward("files_read_text", () => desktop.filesReadText(handle, path)),
-    writeText: (handle: string, path: string, text: string): Promise<void> =>
-      forward("files_write_text", () => desktop.filesWriteText(handle, path, text)),
+    /**
+     * Writes text back, refusing when the file changed since `expectedMtime` was read.
+     *
+     * `expectedMtime` omitted (or `null`) is the plain write this call used to be: a new file, a
+     * transport with no stamp, or somebody who has been told what is there and chosen to replace it.
+     */
+    writeText: (handle: string, path: string, text: string, expectedMtime?: number | null): Promise<void> =>
+      forward("files_write_text", () => desktop.filesWriteText(handle, path, text, expectedMtime)),
     close: (handle: string): Promise<void> => forward("files_close", () => desktop.filesClose(handle)),
     /** Uploads what a drop or a paste left behind. The interface never sees a path. */
     uploadDropped: (handle: string, directory: string, token: string, packed: boolean): Promise<UploadOutcome> =>
@@ -580,6 +613,29 @@ export const backend = {
       forward("files_download_browser_take", () => webInvoke("files_download_browser_take", { transferId })),
     /** Hands one finished browser download to the page's own download mechanism. */
     saveBrowserDownload: (token: string, name: string): void => saveBrowserFile(token, name),
+    /**
+     * The machine's freedesktop trash, reached over the same connection a browser rides on.
+     *
+     * The handle is a terminal's: the trash is remote file work, and every operation here is the
+     * SFTP channel's, not a command somebody typed.
+     */
+    trashList: (handle: string): Promise<TrashEntry[]> => forward("trash_list", () => desktop.trashList(handle)),
+    /**
+     * Moves paths into the machine's trash instead of deleting them.
+     *
+     * What a delete does when the setting says the trash: each path is answered on its own, because
+     * one path on another filesystem fails a rename the rest do not have to be dragged down by. Only
+     * an SFTP browser has a trash to move into — every other backend refuses this rather than
+     * pretending, which is why the caller decides whether to ask at all.
+     */
+    trashMove: (handle: string, entries: readonly TrashMoveRequest[]): Promise<TrashMoveOutcome[]> =>
+      forward("trash_move", () => desktop.trashMove(handle, entries)),
+    trashRestore: (handle: string, id: string): Promise<string> =>
+      forward("trash_restore", () => desktop.trashRestore(handle, id)),
+    trashRemove: (handle: string, sessionId: string, id: string, acknowledged: boolean): Promise<void> =>
+      forward("trash_remove", () => desktop.trashRemove(handle, sessionId, id, acknowledged)),
+    trashEmpty: (handle: string, sessionId: string, acknowledged: boolean): Promise<TrashEmptyOutcome> =>
+      forward("trash_empty", () => desktop.trashEmpty(handle, sessionId, acknowledged)),
   },
 
   transfers: {
@@ -863,13 +919,20 @@ export const backend = {
   containers: {
     connect: (sessionId: string): Promise<string> =>
       forward("container_connect", () => desktop.containerConnect(sessionId)),
+    connectDesktop: (sessionId: string): Promise<string> =>
+      forward("desktop_engine_open", () => desktop.desktopEngineOpen(sessionId)),
     disconnect: (connectionId: string): Promise<void> =>
       forward("container_disconnect", () => desktop.containerDisconnect(connectionId)),
     list: (connectionId: string): Promise<ContainerSummary[]> =>
       forward("container_list", () => desktop.containerList(connectionId)),
     inspect: (connectionId: string, containerId: string): Promise<ContainerDetail> =>
       forward("container_inspect", () => desktop.containerInspect(connectionId, containerId)),
-    action: (connectionId: string, containerId: string, action: string, acknowledged: boolean): Promise<void> =>
+    action: (
+      connectionId: string,
+      containerId: string,
+      action: string,
+      acknowledged: boolean,
+    ): Promise<ContainerActionOutcome> =>
       forward("container_action", () => desktop.containerAction(connectionId, containerId, action, acknowledged)),
     rename: (connectionId: string, containerId: string, name: string): Promise<void> =>
       forward("container_rename", () => desktop.containerRename(connectionId, containerId, name)),
@@ -885,6 +948,18 @@ export const backend = {
       forward("container_runtime_info", () => desktop.containerRuntimeInfo(connectionId)),
     logsStart: (connectionId: string, containerId: string, tail: number, timestamps: boolean): Promise<string> =>
       forward("container_logs_start", () => desktop.containerLogsStart(connectionId, containerId, tail, timestamps)),
+    /**
+     * Follows the engine's own event stream, one wire-shaped event per line, on the same channel
+     * the other container streams use. The capability bit decides whether anyone asks at all.
+     */
+    eventsStart: (connectionId: string): Promise<string> =>
+      forward("container_events_start", () => desktop.containerEventsStart(connectionId)),
+    /**
+     * How full the connection's channel budget is, and who holds the rest. `null` for an engine
+     * on this machine: no SSH channels, no budget, no refusal to plan around.
+     */
+    channels: (connectionId: string): Promise<ContainerChannelBudget | null> =>
+      forward("container_channels", () => desktop.containerChannels(connectionId)),
     streamStop: (streamId: string): Promise<void> =>
       forward("container_stream_stop", () => desktop.containerStreamStop(streamId)),
     execOpen: (connectionId: string, containerId: string, shell: string): Promise<string> =>
@@ -895,6 +970,12 @@ export const backend = {
       forward("container_image_inspect", () => desktop.containerImageInspect(connectionId, image)),
     imageHistory: (connectionId: string, image: string): Promise<ImageLayer[]> =>
       forward("container_image_history", () => desktop.containerImageHistory(connectionId, image)),
+    /**
+     * Every tag one repository has on the engine — the image drawer's tags section. A read; the
+     * update question about any one tag is `dockerRegistry.remoteDigest`'s, behind its own probe.
+     */
+    imageTags: (connectionId: string, repository: string): Promise<ContainerImage[]> =>
+      forward("container_image_tags", () => desktop.containerImageTags(connectionId, repository)),
     imagePull: (connectionId: string, request: ContainerImageTransfer): Promise<string> =>
       forward("container_image_pull", () => desktop.containerImagePull(connectionId, request)),
     imagePush: (connectionId: string, request: ContainerImageTransfer): Promise<string> =>
@@ -929,6 +1010,97 @@ export const backend = {
       desktop.onContainerStreamLine(listener),
     onStreamEnd: (listener: (payload: ContainerStreamEnd) => void): Promise<() => void> =>
       desktop.onContainerStreamEnd(listener),
+  },
+
+  /**
+   * The Docker networks of one desktop engine.
+   *
+   * A removal the engine refuses because containers are still attached answers
+   * CONTAINER-NETWORK-IN-USE — the guardrail is the engine's, so what arrives here is its verdict.
+   */
+  dockerNetworks: {
+    list: (connectionId: string): Promise<NetworkSummary[]> =>
+      forward("network_list", () => desktop.networkList(connectionId)),
+    /** One network in full, for the drawer: addresses, id, and what is attached right now. */
+    detail: (connectionId: string, name: string): Promise<NetworkDetail> =>
+      forward("network_detail", () => desktop.networkDetail(connectionId, name)),
+    create: (connectionId: string, request: NetworkCreateRequest): Promise<void> =>
+      forward("network_create", () => desktop.networkCreate(connectionId, request)),
+    remove: (connectionId: string, name: string): Promise<void> =>
+      forward("network_remove", () => desktop.networkRemove(connectionId, name)),
+  },
+
+  /**
+   * The engine's own disk-usage reading, and the tiered prunes the cleanup page offers beside it.
+   *
+   * Every prune is destructive and carries an acknowledged flag — the confirm dialog's answer.
+   * The volume prune's flag means something heavier than the others: the person agreed that
+   * unmounted volumes go with it, which is why the page sends it only from its own explicit
+   * confirmation.
+   */
+  dockerCleanup: {
+    df: (connectionId: string): Promise<ContainerDiskUsage[]> =>
+      forward("system_df", () => desktop.systemDf(connectionId)),
+    pruneContainers: (connectionId: string, acknowledged: boolean): Promise<ContainerPruneReport> =>
+      forward("container_prune", () => desktop.containerPrune(connectionId, acknowledged)),
+    pruneVolumes: (connectionId: string, acknowledged: boolean): Promise<ContainerPruneReport> =>
+      forward("volume_prune", () => desktop.volumePrune(connectionId, acknowledged)),
+    pruneBuildCache: (connectionId: string, acknowledged: boolean): Promise<ContainerPruneReport> =>
+      forward("build_cache_prune", () => desktop.buildCachePrune(connectionId, acknowledged)),
+  },
+
+  /**
+   * The volumes of one desktop engine: a reader, not a maker.
+   *
+   * There is no create here on purpose — volumes are made by compose files and the create wizard,
+   * and a page that made one from a bare name would be a page that made empty data look easy. A
+   * removal the engine refuses because a container still mounts the volume arrives as the
+   * daemon's own sentence, and the page shows it as it arrived.
+   */
+  dockerVolumes: {
+    list: (connectionId: string): Promise<VolumeSummary[]> =>
+      forward("volume_list", () => desktop.volumeList(connectionId)),
+    remove: (connectionId: string, name: string, acknowledged: boolean): Promise<void> =>
+      forward("volume_remove", () => desktop.volumeRemove(connectionId, name, acknowledged)),
+  },
+
+  /**
+   * Where one engine pulls from, and whether a tag has moved on the registry.
+   *
+   * Both verbs are reads. A check the registry does not answer arrives as its own code
+   * (IMAGE-MANIFEST-UNAVAILABLE), which is "unknown", never "up to date"; the pull that would act
+   * on an answer is `containers.imagePull`, behind the interface's own confirmation.
+   */
+  dockerRegistry: {
+    info: (connectionId: string): Promise<ContainerRegistrySettings> =>
+      forward("docker_info", () => desktop.dockerInfo(connectionId)),
+    remoteDigest: (connectionId: string, image: string): Promise<ContainerImageRemoteDigest> =>
+      forward("image_remote_digest", () => desktop.imageRemoteDigest(connectionId, image)),
+  },
+
+  /**
+   * The Compose projects of one desktop engine.
+   *
+   * A project's logs and an attached `up` follow on the same stream the container surface uses,
+   * so the subscriptions live on `containers` and serve both.
+   */
+  compose: {
+    list: (connectionId: string): Promise<ComposeProject[]> =>
+      forward("compose_ls", () => desktop.composeLs(connectionId)),
+    ps: (connectionId: string, name: string): Promise<ComposeServiceRow[]> =>
+      forward("compose_ps", () => desktop.composePs(connectionId, name)),
+    /** Detached answers `null`; attached answers a stream id followed on `containers.onStreamLine`. */
+    up: (connectionId: string, name: string, ymlPath: string, detach: boolean): Promise<string | null> =>
+      forward("compose_up", () => desktop.composeUp(connectionId, name, ymlPath, detach)),
+    down: (connectionId: string, name: string): Promise<void> =>
+      forward("compose_down", () => desktop.composeDown(connectionId, name)),
+    restart: (connectionId: string, name: string): Promise<void> =>
+      forward("compose_restart", () => desktop.composeRestart(connectionId, name)),
+    logsStart: (connectionId: string, name: string, tail: number): Promise<string> =>
+      forward("compose_logs_start", () => desktop.composeLogsStart(connectionId, name, tail)),
+    /** Writes the Compose file through the session's file channel; the path is what policy sees. */
+    writeYaml: (connectionId: string, ymlPath: string, yml: string): Promise<void> =>
+      forward("compose_write_yaml", () => desktop.composeWriteYaml(connectionId, ymlPath, yml)),
   },
 
   /** Cluster connections and the generic resource API they answer. */
@@ -1039,6 +1211,21 @@ export const backend = {
     closeTunnel: (id: string): Promise<void> => forward("tunnel_close", () => desktop.tunnelClose(id)),
   },
 
+  /** Forwards a desktop opens at runtime, on the connection it already holds. */
+  forwards: {
+    open: (sessionId: string, request: ForwardRequest, acknowledged = false): Promise<OpenTunnel> =>
+      forward("tunnel_runtime_open", () => desktop.tunnelRuntimeOpen(sessionId, request, acknowledged)),
+    stop: (tunnelId: string): Promise<void> =>
+      forward("tunnel_runtime_stop", () => desktop.tunnelRuntimeStop(tunnelId)),
+  },
+
+  /** Following a file on the far side, line by line, for as long as the window watches it. */
+  tails: {
+    open: (sessionId: string, path: string, lines: number): Promise<string> =>
+      forward("file_tail_open", () => desktop.fileTailOpen(sessionId, path, lines)),
+    close: (tailId: string): Promise<void> => forward("file_tail_close", () => desktop.fileTailClose(tailId)),
+  },
+
   /**
    * Remote desktops. On Windows the shell starts the system client; nothing pixel-shaped crosses
    * this boundary.
@@ -1048,9 +1235,67 @@ export const backend = {
   },
 
   /**
+   * Handing a desktop to the system browser: the desktop shell starts its embedded host and opens
+   * the handover URL there. In a browser there is no host to ask — both calls answer
+   * `BROWSER-HOST-UNAVAILABLE` in that host, and the interface hides the entries that would ask.
+   */
+  desktopBrowser: {
+    open: (sessionId: string): Promise<string> =>
+      forward("desktop_browser_open", () => desktop.desktopBrowserOpen(sessionId)),
+    url: (sessionId: string): Promise<string> =>
+      forward("desktop_browser_url", () => desktop.desktopBrowserUrl(sessionId)),
+  },
+
+  /**
+   * The desktop workbench's one action that reaches the far side. Everything else it shows is a
+   * reading of the connection the session already carries; this is the one thing somebody can ask
+   * the machine to do, and the acknowledgement it carries is the answer the policy gate acts on.
+   */
+  workbenchPower: (
+    sessionId: string,
+    handle: string,
+    action: string,
+    acknowledged: boolean,
+  ): Promise<WorkbenchPowerOutcome> =>
+    forward("workbench_power", () => desktop.workbenchPower(sessionId, handle, action, acknowledged)),
+
+  /**
+   * Ends one process, which is the process page's single write. The acknowledgement is a person's
+   * answer to the question the policy gate asked; a deny or a question comes back as the envelope
+   * every other gated action returns.
+   */
+  processKill: (sessionId: string, handle: string, pid: number, acknowledged: boolean): Promise<void> =>
+    forward("process_kill", () => desktop.processKill(sessionId, handle, pid, acknowledged)),
+
+  /**
    * What the host behind a terminal is doing. Asked for by handle, because a sample rides the
    * connection the terminal already has: there is nothing to sample without one.
    */
+  /**
+   * The system panel: one read of everything the machine will say about itself, and the journal's
+   * tail on its own slower ask. Both ride the connection the panel was opened on.
+   */
+  system: {
+    overview: (handle: string): Promise<SystemOverview> =>
+      forward("system_overview", () => desktop.systemOverview(handle)),
+    /**
+     * The journal's tail, narrowed by a unit and/or a level when the panel has chosen one. Both are
+     * judged on the far side — a name outside the whitelist or a level outside the fixed set is
+     * refused rather than widening the read — so a value from a field is never assumed safe here.
+     */
+    journal: (handle: string, lines: number, unit?: string, priority?: string): Promise<JournalTail> =>
+      forward("system_journal", () => desktop.systemJournal(handle, lines, unit, priority)),
+    /** One service verb, with the acknowledgement a person's answer to the gate becomes. */
+    serviceAction: (
+      sessionId: string,
+      handle: string,
+      unit: string,
+      verb: string,
+      acknowledged: boolean,
+    ): Promise<void> =>
+      forward("system_service_action", () => desktop.systemServiceAction(sessionId, handle, unit, verb, acknowledged)),
+  },
+
   monitor: {
     sample: (handle: string): Promise<HostMetrics> => forward("monitor_sample", () => desktop.monitorSample(handle)),
     /** The process table, cut on the far side to what was asked for. The page orders what it gets. */

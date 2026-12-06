@@ -26,11 +26,16 @@ import { ref } from "vue";
 
 import { backend } from "@/lib/backend/api";
 import { type ShellError, asShellError } from "@/lib/backend/errors";
+import { describeErrorFields, describeShellError, type DescribedError, type Translate } from "@/i18n/errors";
 import type {
+  ContainerActionOutcome,
+  ContainerChannelBudget,
   ContainerCommitRequest,
   ContainerCreateRequest,
   ContainerDetail,
+  ContainerEvent,
   ContainerImage,
+  ContainerImageRemoteDigest,
   ContainerImageTransfer,
   ContainerRegistryLogin,
   ContainerRuntime,
@@ -54,6 +59,96 @@ export type ContainerActionName = (typeof CONTAINER_ACTIONS)[keyof typeof CONTAI
 export const TASK_LOG_LIMIT = 500;
 /** How many lines a log view keeps; older ones fall off the top. */
 export const LOG_LINE_LIMIT = 5000;
+
+/**
+ * How long the list waits for the engine to stop talking before it follows what it said.
+ *
+ * A restart of a Compose project arrives as a burst of start/die events, one per container; one
+ * read after the burst is both cheaper and more truthful than a read per event.
+ */
+export const EVENT_REFRESH_DEBOUNCE_MS = 300;
+/** The first wait before an events stream that ended connects again. Doubles with every failure. */
+export const EVENT_RECONNECT_BASE_MS = 1_000;
+/** The last wait before an events stream that ended connects again. */
+export const EVENT_RECONNECT_MAX_MS = 30_000;
+/**
+ * The refresh a degraded events stream runs instead of following the engine.
+ *
+ * Degraded is the state after the connection's channel budget refused the stream — the engine's
+ * push is what costs the channel, and a read every ten seconds follows the list without holding
+ * anything. It runs until the person closes other streams and reconnects by hand.
+ */
+export const EVENTS_DEGRADED_POLL_MS = 10_000;
+
+/** The code a budget refusal travels under, and the params its message carries. */
+const CHANNEL_REFUSED_CODE = "SSH-CHANNEL-REFUSED";
+
+/** Whether the refusal is this build's own budget — the envelope carries the held/limit arithmetic. */
+export function isBudgetRefusal(error: unknown): boolean {
+  try {
+    const shellError = asShellError(error, "container_stream");
+    return shellError.code === CHANNEL_REFUSED_CODE && "held" in shellError.messageParams;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Renders a container error, giving a budget refusal its own sentence.
+ *
+ * The shared refused-channel message speaks of a server that refused an open; a refusal this
+ * build's own budget made never reached the server, and its envelope carries the arithmetic
+ * (held/limit) the dedicated sentence needs. Anything else renders the way every other error
+ * does.
+ */
+export function describeContainerError(t: Translate, error: ShellError): DescribedError {
+  if (error.code === CHANNEL_REFUSED_CODE && error.messageParams.held && error.messageParams.limit) {
+    return describeErrorFields(t, {
+      code: error.code,
+      messageKey: "container.errors.channelBudget",
+      messageParams: { held: error.messageParams.held, limit: error.messageParams.limit },
+      detail: error.detail,
+    });
+  }
+  return describeShellError(t, error);
+}
+
+/**
+ * Whether one engine event should move the container list.
+ *
+ * The runtimes that name a kind word use `container` for everything a list follows; a runtime that
+ * says no kind at all (older daemons put only the action on the line) is speaking its container
+ * stream by construction. Everything else — `image`, `network`, a kind this build never met —
+ * names nothing a container row shows.
+ */
+export function eventMovesList(event: ContainerEvent): boolean {
+  const kind = (event.eventType ?? "").trim().toLowerCase();
+  return kind === "" || kind === "container";
+}
+
+/** The engine event a line carries, read once for every stream line. */
+export function parseEngineEvent(line: string): ContainerEvent | null {
+  try {
+    const parsed = JSON.parse(line) as ContainerEvent;
+    if (typeof parsed?.id !== "string" || parsed.id === "") {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The next wait before a stream that ended connects again.
+ *
+ * One second after the first end, then two, four, and so on up to the ceiling — long enough that a
+ * stopped daemon stops costing anything, short enough that it starts again the moment it can.
+ */
+export function eventsReconnectDelay(attempts: number): number {
+  const doubled = EVENT_RECONNECT_BASE_MS * 2 ** Math.max(0, attempts - 1);
+  return Math.min(doubled, EVENT_RECONNECT_MAX_MS);
+}
 
 /** One runtime line of a pull or push, reduced to what a progress bar can be drawn from. */
 export interface LayerProgress {
@@ -101,13 +196,23 @@ export interface ContainerSession {
   error: ShellError | null;
   info: ContainerRuntimeInfo | null;
   tasks: ImageTask[];
+  /** The engine's event stream, when the engine has one and it is being followed. */
+  eventsStreamId: string | null;
+  /**
+   * Whether the events stream yielded its channel and the list is following by refreshing.
+   *
+   * The backend says so with the stream end's `yielded` marker, or with a refusal the stream's
+   * own open got back from the channel budget. Nothing reconnects on its own in this state —
+   * the person closes other streams and reconnects by hand.
+   */
+  eventsDegraded: boolean;
 }
 
 /** Where a stream's lines go. Registered before the backend starts writing, removed on stop. */
 interface StreamSink {
   readonly session: ContainerSession;
   onLine: (line: string) => void;
-  onEnd: (error?: string) => void;
+  onEnd: (error?: string, yielded?: string) => void;
 }
 
 /** Per-session counters, so an answer that is no longer wanted cannot overwrite a newer one. */
@@ -124,6 +229,12 @@ export interface ContainerQuery {
   readonly state?: string | null;
   /** An image reference, as the images view names it. */
   readonly image?: string | null;
+  /**
+   * The containers to keep, by id — the jump a network or a volume makes ("show what holds this").
+   * The ids come from the engine's own inspect, which prints the full 64-character id, while a `ps`
+   * row carries the twelve the runtime prints, so the match is a prefix either way.
+   */
+  readonly ids?: readonly string[] | null;
   readonly runningOnly?: boolean;
 }
 
@@ -176,6 +287,10 @@ export function filterContainers(
   const text = (query.text ?? "").trim().toLowerCase();
   const state = query.state ?? null;
   const image = query.image ?? null;
+  // An empty list is "the jump found nothing to keep", which is a list with nothing on it — not
+  // "no filter". Reading it as no filter would show the whole engine to somebody who asked to see
+  // the containers holding one network.
+  const ids = query.ids ? new Set(query.ids.map((id) => id.replace(/^sha256:/, ""))) : null;
 
   return containers.filter((container) => {
     if (query.runningOnly && container.state !== "running") {
@@ -186,6 +301,19 @@ export function filterContainers(
     }
     if (image !== null && !matchesImage(container, image)) {
       return false;
+    }
+    if (ids !== null) {
+      const id = container.id.replace(/^sha256:/, "");
+      let kept = false;
+      for (const wanted of ids) {
+        if (id === wanted || id.startsWith(wanted) || wanted.startsWith(id)) {
+          kept = true;
+          break;
+        }
+      }
+      if (!kept) {
+        return false;
+      }
     }
     if (text !== "") {
       const haystack = `${container.name}\n${container.image}\n${container.id}`.toLowerCase();
@@ -402,8 +530,14 @@ export function splitLogLine(line: string): { timestamp: string; message: string
   return { timestamp: match[1] ?? "", message: match[2] ?? "" };
 }
 
-/** Appends a line to a bounded buffer, dropping the oldest once it is full. */
-export function appendLogLine(buffer: string[], line: string, limit = LOG_LINE_LIMIT): void {
+/**
+ * Appends a line to a bounded buffer, dropping the oldest once it is full.
+ *
+ * The buffer's entries are whatever the view holds — a lone stream's lines, or a merged view's
+ * lines each carrying the container they came from — because the bound is on memory, and memory
+ * does not care what the entries say.
+ */
+export function appendLogLine<T>(buffer: T[], line: T, limit = LOG_LINE_LIMIT): void {
   buffer.push(line);
   if (buffer.length > limit) {
     buffer.splice(0, buffer.length - limit);
@@ -419,11 +553,27 @@ export const useContainerStore = defineStore("container", () => {
   /** Routing for the two stream events; empty means no stream is being read. */
   const sinks = new Map<string, StreamSink>();
   const sequences = new WeakMap<ContainerSession, SessionSequences>();
+  /** Per-session events-stream bookkeeping: reconnect attempts and the two quiet timers. */
+  const eventStates = new WeakMap<
+    ContainerSession,
+    {
+      attempts: number;
+      reconnectTimer: ReturnType<typeof setTimeout> | null;
+      refreshTimer: ReturnType<typeof setTimeout> | null;
+      /** An event arrived while the window was hidden; the return read is its answer. */
+      pendingWhileHidden: boolean;
+      /** The refresh a degraded events stream runs; it stands in for the engine's push. */
+      degradedTimer: ReturnType<typeof setInterval> | null;
+    }
+  >();
   let listening = false;
   let unlisten: (() => void)[] = [];
   let subscription: Promise<void> | null = null;
   let subscriptionToken = 0;
   let transferSequence = 0;
+  /** Write actions that are still on their way, keyed so a double click meets the first call. */
+  const inflightActions = new Map<string, Promise<ContainerActionOutcome>>();
+  let visibilityWatcherInstalled = false;
 
   function sessionFor(tabId: string): ContainerSession | undefined {
     return sessions.value[tabId];
@@ -436,6 +586,43 @@ export const useContainerStore = defineStore("container", () => {
       sequences.set(session, counts);
     }
     return counts;
+  }
+
+  function eventsStateOf(session: ContainerSession): {
+    attempts: number;
+    reconnectTimer: ReturnType<typeof setTimeout> | null;
+    refreshTimer: ReturnType<typeof setTimeout> | null;
+    pendingWhileHidden: boolean;
+    degradedTimer: ReturnType<typeof setInterval> | null;
+  } {
+    let state = eventStates.get(session);
+    if (!state) {
+      state = { attempts: 0, reconnectTimer: null, refreshTimer: null, pendingWhileHidden: false, degradedTimer: null };
+      eventStates.set(session, state);
+    }
+    return state;
+  }
+
+  /** Stops an events stream's timers. The stream itself goes by way of its sink, like every other. */
+  function cancelEventsTimers(session: ContainerSession): void {
+    const state = eventStates.get(session);
+    if (!state) {
+      return;
+    }
+    if (state.reconnectTimer !== null) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    if (state.refreshTimer !== null) {
+      clearTimeout(state.refreshTimer);
+      state.refreshTimer = null;
+    }
+    if (state.degradedTimer !== null) {
+      clearInterval(state.degradedTimer);
+      state.degradedTimer = null;
+    }
+    state.attempts = 0;
+    state.pendingWhileHidden = false;
   }
 
   function runtimeOf(tab: ContainerTab): ContainerRuntime {
@@ -473,7 +660,7 @@ export const useContainerStore = defineStore("container", () => {
         }
         // Removed before the sink hears about it, so a second end event finds nothing to tell.
         sinks.delete(payload.streamId);
-        sink.onEnd(payload.error);
+        sink.onEnd(payload.error, payload.yielded);
       }),
     ])
       .then((stops) => {
@@ -520,7 +707,7 @@ export const useContainerStore = defineStore("container", () => {
     tabId: string,
     session: ContainerSession,
     start: () => Promise<string>,
-    handlers: { onLine: (line: string) => void; onEnd: (error?: string) => void },
+    handlers: { onLine: (line: string) => void; onEnd: (error?: string, yielded?: string) => void },
   ): Promise<string | null> {
     await listen();
     const streamId = await start();
@@ -560,10 +747,181 @@ export const useContainerStore = defineStore("container", () => {
         // Same reasoning as stopStream: the stream is already unreachable from here.
       });
     }
+    session.eventsStreamId = null;
+    cancelEventsTimers(session);
+  }
+
+  // -- the engine's event stream ----------------------------------------------
+  //
+  // The list follows the engine instead of being refreshed by hand: the engine says what happened,
+  // the list reads itself once the engine stops talking. An engine without the capability bit is
+  // followed exactly as before — no subscription, no poll, no error.
+
+  function scheduleEventsReconnect(tabId: string, session: ContainerSession): void {
+    session.eventsStreamId = null;
+    if (sessions.value[tabId] !== session || session.connectionId === null) {
+      return;
+    }
+    const state = eventsStateOf(session);
+    state.attempts += 1;
+    if (state.reconnectTimer !== null) {
+      clearTimeout(state.reconnectTimer);
+    }
+    state.reconnectTimer = setTimeout(() => {
+      state.reconnectTimer = null;
+      void openEventsStream(tabId, session);
+    }, eventsReconnectDelay(state.attempts));
   }
 
   /**
-   * Opens the engine for a tab.
+   * Stops following the engine and follows the list by refreshing instead.
+   *
+   * Degraded is the budget yield's landing place: the events stream costs a channel and the
+   * connection has none to spare, so the push goes and a read every ten seconds stands in. The
+   * engine's events are not lost to the person — the same list changes they carried arrive with
+   * the reads, a beat later — and nothing reconnects on its own, because every automatic retry
+   * would walk into the same refusal while the budget is full.
+   */
+  function degradeEventsStream(tabId: string, session: ContainerSession): void {
+    session.eventsStreamId = null;
+    if (sessions.value[tabId] !== session) {
+      return;
+    }
+    session.eventsDegraded = true;
+    const state = eventsStateOf(session);
+    if (state.reconnectTimer !== null) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    state.attempts = 0;
+    if (state.degradedTimer === null) {
+      state.degradedTimer = setInterval(() => {
+        // A session that went away between ticks has nothing left to read; the timer is taken
+        // down by the forget path, and this guard only saves one stale tick.
+        if (sessions.value[tabId] === session && session.connectionId !== null) {
+          void refresh(tabId);
+        }
+      }, EVENTS_DEGRADED_POLL_MS);
+    }
+  }
+
+  /** Reconnects the events stream after a degraded stretch, on the person's say-so. */
+  function resumeEventsStream(tabId: string): void {
+    const session = sessions.value[tabId];
+    if (!session || !session.eventsDegraded) {
+      return;
+    }
+    session.eventsDegraded = false;
+    const state = eventsStateOf(session);
+    if (state.degradedTimer !== null) {
+      clearInterval(state.degradedTimer);
+      state.degradedTimer = null;
+    }
+    void openEventsStream(tabId, session);
+  }
+
+  async function openEventsStream(tabId: string, session: ContainerSession): Promise<void> {
+    if (sessions.value[tabId] !== session || session.connectionId === null) {
+      return;
+    }
+    if (session.info?.eventsAvailable !== true) {
+      return;
+    }
+    const connectionId = session.connectionId;
+    try {
+      const streamId = await openStream(tabId, session, () => backend.containers.eventsStart(connectionId), {
+        onLine: (line) => handleEngineEvent(tabId, session, line),
+        onEnd: (_error, yielded) => {
+          // A yield is the backend saying it spent this stream's channel on something else: the
+          // list follows by refreshing, and no reconnect is scheduled — the budget is still full.
+          if (yielded) {
+            degradeEventsStream(tabId, session);
+            return;
+          }
+          scheduleEventsReconnect(tabId, session);
+        },
+      });
+      if (streamId !== null) {
+        session.eventsStreamId = streamId;
+        const state = eventsStateOf(session);
+        state.attempts = 0;
+        // A stream that came back — through a manual resume, or the namespace switch that stops
+        // and opens in one go — ends the degraded stretch with it.
+        if (state.degradedTimer !== null) {
+          clearInterval(state.degradedTimer);
+          state.degradedTimer = null;
+        }
+        session.eventsDegraded = false;
+        // A stream that just came back — or came up at all — may have missed states while it was
+        // gone: the full read is the only answer that converges, and no amount of replaying what
+        // the stream never carried can promise the same thing.
+        void refresh(tabId, true);
+      }
+    } catch (error) {
+      // The ask itself was refused. A refusal this build's own budget made would meet the same
+      // wall on every retry while the budget is full, so it degrades instead of backing off;
+      // anything else keeps the same backoff that answers a stream that ended.
+      if (isBudgetRefusal(error)) {
+        degradeEventsStream(tabId, session);
+        return;
+      }
+      scheduleEventsReconnect(tabId, session);
+    }
+  }
+
+  function handleEngineEvent(tabId: string, session: ContainerSession, line: string): void {
+    const event = parseEngineEvent(line);
+    if (event === null || !eventMovesList(event)) {
+      return;
+    }
+    const state = eventsStateOf(session);
+    // A hidden window neither reads nor queues: one read on return covers everything that happened
+    // while nobody was looking, which is the same discipline the overview's sampling keeps.
+    if (typeof document !== "undefined" && document.hidden) {
+      state.pendingWhileHidden = true;
+      return;
+    }
+    if (state.refreshTimer !== null) {
+      return;
+    }
+    state.refreshTimer = setTimeout(() => {
+      state.refreshTimer = null;
+      void refresh(tabId);
+    }, EVENT_REFRESH_DEBOUNCE_MS);
+  }
+
+  /** Re-reads what a hidden window missed, for the session that owns the tab. */
+  function handleVisibilityReturn(tabId: string, session: ContainerSession): void {
+    const state = eventStates.get(session);
+    if (state?.pendingWhileHidden !== true) {
+      return;
+    }
+    state.pendingWhileHidden = false;
+    void refresh(tabId);
+  }
+
+  /**
+   * Installs the one visibility watcher the store ever needs.
+   *
+   * Nothing polls while the window is hidden; what an engine said in that time is answered by the
+   * read this runs on the way back — one read per session, not a backlog per event.
+   */
+  function ensureVisibilityWatcher(): void {
+    if (visibilityWatcherInstalled || typeof document === "undefined") {
+      return;
+    }
+    visibilityWatcherInstalled = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        return;
+      }
+      for (const [tabId, session] of Object.entries(sessions.value)) {
+        handleVisibilityReturn(tabId, session);
+      }
+    });
+  }
+
+  /** Opens the engine for a tab.
    *
    * Safe to call twice — a second call while the first is running does nothing, and a call after a
    * refusal starts over — because the pane mounts and retries through the same entry.
@@ -587,6 +945,8 @@ export const useContainerStore = defineStore("container", () => {
       error: null,
       info: null,
       tasks: [],
+      eventsStreamId: null,
+      eventsDegraded: false,
     };
     sessions.value[tab.id] = fresh;
     const session = sessions.value[tab.id];
@@ -595,7 +955,13 @@ export const useContainerStore = defineStore("container", () => {
     }
 
     try {
-      const connectionId = await backend.containers.connect(tab.session.id);
+      // A desktop session's engine is the Docker of that very machine: it is opened on the
+      // connection the session already holds, not asked to connect again as a container session
+      // is. The rest of the flow — the id written back, the refusal kept, the reads after it — is
+      // the same either way, because a desktop engine answers with a connection id like any other.
+      const connectionId = await (tab.session.protocol === "linuxDesk"
+        ? backend.containers.connectDesktop(tab.session.id)
+        : backend.containers.connect(tab.session.id));
       if (sessions.value[tab.id] !== session) {
         // Closed while connecting: no tab can show this engine, so let it go.
         await backend.containers.disconnect(connectionId).catch(() => {
@@ -620,6 +986,10 @@ export const useContainerStore = defineStore("container", () => {
       loadInfo(tab.id),
       supportsNamespace(session.runtime) ? loadNamespaces(tab.id) : Promise.resolve(),
     ]);
+    // The bit loadInfo answered decides whether there is a stream to follow at all; an engine
+    // without it keeps the manual refresh and is never asked.
+    ensureVisibilityWatcher();
+    void openEventsStream(tab.id, session);
   }
 
   /**
@@ -636,6 +1006,7 @@ export const useContainerStore = defineStore("container", () => {
       return;
     }
     stopSessionStreams(session);
+    cancelEventsTimers(session);
     delete sessions.value[tabId];
     maybeRelease();
   }
@@ -776,37 +1147,83 @@ export const useContainerStore = defineStore("container", () => {
     }
     session.namespace = namespace;
     await Promise.all([refresh(tabId, true), loadImages(tabId)]);
+    // The event stream runs on the old namespace's argv — a process, not a setting — so the only
+    // way to follow the new one is to open the stream again in it.
+    stopSessionEventsStream(session);
+    void openEventsStream(tabId, session);
+  }
+
+  /** Stops a session's event stream only, leaving the timers that would open it again alone. */
+  function stopSessionEventsStream(session: ContainerSession): void {
+    const streamId = session.eventsStreamId;
+    session.eventsStreamId = null;
+    if (streamId !== null) {
+      sinks.delete(streamId);
+      void backend.containers.streamStop(streamId).catch(() => {
+        // A stream that is already gone has nothing to report.
+      });
+    }
   }
 
   /**
-   * Runs one container action.
+   * Runs one container action, answering what the engine said it came back as.
    *
-   * The refusal is thrown as well as kept: the view that asked is where the person is looking, so it
-   * can say so in a toast without the pane's banner having to be read first.
+   * A second ask for the same write while the first is still on its way meets the first call and
+   * shares its answer — a double click is one stop, not two, and a stop racing itself is a stop
+   * that can answer 304 to itself. The refusal is thrown as well as kept: the view that asked is
+   * where the person is looking, so it can say so in a toast without the pane's banner having to
+   * be read first. The outcome (`done` / `alreadySatisfied`) is the caller's to read — a batch
+   * summary counts the two apart, which is why it is not swallowed here.
    */
-  async function action(
+  function action(
     tabId: string,
     containerId: string,
     name: ContainerActionName,
     acknowledged = false,
-  ): Promise<void> {
+  ): Promise<ContainerActionOutcome> {
     const session = sessions.value[tabId];
     if (!session?.connectionId) {
-      return;
+      return Promise.resolve("done");
     }
+    const key = `${tabId}\u0000${containerId}\u0000${name}`;
+    const running = inflightActions.get(key);
+    if (running) {
+      return running;
+    }
+    const call = runAction(tabId, session, containerId, name, acknowledged).finally(() => {
+      inflightActions.delete(key);
+    });
+    inflightActions.set(key, call);
+    return call;
+  }
+
+  async function runAction(
+    tabId: string,
+    session: ContainerSession,
+    containerId: string,
+    name: ContainerActionName,
+    acknowledged: boolean,
+  ): Promise<ContainerActionOutcome> {
     const connectionId = session.connectionId;
+    if (!connectionId) {
+      return "done";
+    }
+    let outcome: ContainerActionOutcome;
     try {
-      await backend.containers.action(connectionId, containerId, name, acknowledged);
+      // A race the engine settled first answers `alreadySatisfied` — a success with a name. It is
+      // not shown as anything: the state the person asked for is on its way to the list already.
+      outcome = await backend.containers.action(connectionId, containerId, name, acknowledged);
     } catch (error) {
       const failure = asShellError(error, "container_action");
       session.error = failure;
       throw failure;
     }
     if (sessions.value[tabId] !== session) {
-      return;
+      return outcome;
     }
     session.error = null;
     await refresh(tabId);
+    return outcome;
   }
 
   async function rename(tabId: string, containerId: string, name: string): Promise<void> {
@@ -885,6 +1302,25 @@ export const useContainerStore = defineStore("container", () => {
     return backend.containers.execOpen(session.connectionId, containerId, shell);
   }
 
+  /**
+   * How much room the connection's channel budget has left, or `null` for an engine that runs
+   * here — a local command holds no SSH channel, and a merged view it serves opens every stream
+   * it was asked for.
+   */
+  async function channels(tabId: string): Promise<ContainerChannelBudget | null> {
+    const session = sessions.value[tabId];
+    if (!session?.connectionId) {
+      return null;
+    }
+    try {
+      return await backend.containers.channels(session.connectionId);
+    } catch {
+      // A read that fails says nothing about the room: a refused open will say it when it
+      // happens, and this answer stays out of the way.
+      return null;
+    }
+  }
+
   /** Keeps a failure this store did not make the call for, so the pane's banner can show it. */
   function reportError(tabId: string, error: unknown, operation: string): void {
     const session = sessions.value[tabId];
@@ -916,6 +1352,27 @@ export const useContainerStore = defineStore("container", () => {
       return [];
     }
     return backend.containers.imageHistory(session.connectionId, image);
+  }
+
+  /** Every tag one repository has on the engine — the image drawer's tags section. */
+  async function imageTags(tabId: string, repository: string): Promise<ContainerImage[]> {
+    const session = sessions.value[tabId];
+    if (!session?.connectionId) {
+      return [];
+    }
+    return backend.containers.imageTags(session.connectionId, repository);
+  }
+
+  /**
+   * Asks the registry what one reference names now, beside the digests the engine recorded. A
+   * registry that would not speak arrives as its own error; "unknown" is the caller's to read.
+   */
+  async function remoteDigest(tabId: string, image: string): Promise<ContainerImageRemoteDigest> {
+    const session = sessions.value[tabId];
+    if (!session?.connectionId) {
+      throw asShellError(new Error("the engine is not connected"), "image_remote_digest");
+    }
+    return backend.dockerRegistry.remoteDigest(session.connectionId, image);
   }
 
   async function removeImage(tabId: string, image: string): Promise<void> {
@@ -1170,10 +1627,14 @@ export const useContainerStore = defineStore("container", () => {
     startLogs,
     stopStream,
     exec,
+    channels,
+    resumeEventsStream,
     reportError,
     dismissError,
     imageInspect,
     imageHistory,
+    imageTags,
+    remoteDigest,
     removeImage,
     pruneImages,
     tagImage,

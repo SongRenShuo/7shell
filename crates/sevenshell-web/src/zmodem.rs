@@ -29,6 +29,43 @@ use crate::StagedFile;
 
 const TICK: Duration = Duration::from_millis(25);
 
+/// Whether a host may advance a terminal's ZMODEM detector, given whether the *other* host is
+/// already carrying that terminal.
+///
+/// One terminal has exactly one detector. The desktop's pump and this host see the same terminal
+/// output, so both would answer the same frame: the far side would get two replies to one frame,
+/// and two state machines would race one transfer. The desktop asks this before every feed and
+/// stands down while a browser tab is carrying terminals — the answer is the whole rule.
+///
+/// The other half of the same rule is [`should_feed_as_browser`]: this host feeds only while a
+/// browser tab is actually watching. The two answers are mirror images, and they are one function
+/// read two ways rather than two functions that could drift apart — a host that fed while nobody
+/// was watching would take the terminal from the desktop for nothing, and a tab opened during the
+/// host's 120-second idle grace would then be handed a transfer already in the desktop's hands.
+///
+/// The window neither half can close is the tab that reloads: its `/events` socket drops for the
+/// moment it takes to reconnect, the count reads zero, and the desktop carries the terminal until
+/// the socket is back. A handshake that told the two hosts apart would outlive what it protects;
+/// the window is a reload's length and the far side's own retry outlasts it. The failure inside
+/// that window is "neither host answers a frame that arrives in it", not "both answer it", which is
+/// the cheaper of the two: a frame nobody answered is retried, a frame answered twice is a corrupt
+/// transfer.
+pub fn should_feed(other_host_serving: bool) -> bool {
+    !other_host_serving
+}
+
+/// Whether the browser host may advance a detector, given whether a browser tab is watching.
+///
+/// The mirror of [`should_feed`], and deliberately derived from it: this host feeds exactly when a
+/// desktop pump carrying the same terminal would stand down. A tab that is not connected — the
+/// idle grace after the last one closed, the seconds before the first one's socket opens — leaves
+/// the terminal to the desktop, and the standalone binary (which has no desktop pump to defer to)
+/// simply detects nothing while nobody is watching, which is right: replies to a frame nobody
+/// asked for have nowhere to go.
+pub fn should_feed_as_browser(browsers_watching: bool) -> bool {
+    !should_feed(browsers_watching)
+}
+
 struct Session {
     detector: Detector,
     incoming: Option<Incoming>,
@@ -420,7 +457,107 @@ fn staging_root() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::safe_name;
+    use sevenshell_term::zmodem::{Detector, DetectorEvent, FrameType, Header, HeaderCoding};
+
+    use super::{safe_name, should_feed, should_feed_as_browser};
+
+    /// A sender's greeting, the frame that opens a receive session and is always answered.
+    fn greeting() -> Vec<u8> {
+        Header::new(FrameType::RqInit, [0; 4]).encoded(HeaderCoding::Hex)
+    }
+
+    /// Runs one chunk through the same gate the desktop's pump consults before feeding, and answers
+    /// what the detector wrote back. The gate is the first thing the pump does, so a chunk the gate
+    /// refuses never reaches a detector at all.
+    fn replies_while_the_other_host_serves(other_host_serving: bool, chunk: &[u8]) -> Vec<u8> {
+        let mut detector = Detector::new();
+        if !should_feed(other_host_serving) {
+            return Vec::new();
+        }
+        let events = detector.feed(chunk).expect("a well-formed greeting is not an error");
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                DetectorEvent::Reply(bytes) => Some(bytes),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn a_host_that_yields_answers_nothing_while_the_other_one_carries_the_terminal() {
+        // The fixture is live: the same chunk, fed by a host that is not yielding, is answered. A
+        // refusal is therefore the gate's doing and not a chunk nothing would have reacted to.
+        assert!(
+            !replies_while_the_other_host_serves(false, &greeting()).is_empty(),
+            "the greeting must be answered when nobody else owns the terminal"
+        );
+
+        // The yielding host answers nothing, which is the whole point: one terminal, one detector,
+        // so the far side gets one reply to one frame.
+        assert!(
+            replies_while_the_other_host_serves(true, &greeting()).is_empty(),
+            "a yielding host must not answer a frame the other host is answering"
+        );
+    }
+
+    #[test]
+    fn only_one_host_may_carry_a_terminal() {
+        assert!(should_feed(false), "nothing else is serving, so this host detects");
+        assert!(
+            !should_feed(true),
+            "the other host is serving, so this one passes bytes through"
+        );
+    }
+
+    /// The same probe as [`replies_while_the_other_host_serves`], asking the question the browser
+    /// host asks: this host feeds only while a tab is watching.
+    fn replies_while_a_tab_watches(browsers_watching: bool, chunk: &[u8]) -> Vec<u8> {
+        let mut detector = Detector::new();
+        if !should_feed_as_browser(browsers_watching) {
+            return Vec::new();
+        }
+        let events = detector.feed(chunk).expect("a well-formed greeting is not an error");
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                DetectorEvent::Reply(bytes) => Some(bytes),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn the_browser_host_feeds_only_while_a_tab_is_watching() {
+        // Live fixture on the permissive side: with a tab connected the greeting *is* answered, so
+        // the silence below is the gate's doing rather than a chunk nothing reacts to.
+        assert!(
+            !replies_while_a_tab_watches(true, &greeting()).is_empty(),
+            "with a browser tab connected this host carries the terminal"
+        );
+        assert!(
+            replies_while_a_tab_watches(false, &greeting()).is_empty(),
+            "with no tab connected the desktop's pump owns the terminal, not this one"
+        );
+    }
+
+    #[test]
+    fn the_two_hosts_can_never_both_believe_the_terminal_is_theirs() {
+        // One input to the world — whether a browser tab is connected — read by both pumps. The
+        // desktop asks `should_feed(browser_serving)`; the host asks
+        // `should_feed_as_browser(browser_watching)`. For every state of the world exactly one of
+        // them may feed, which is the property two hand-written rules would lose.
+        for browsers_watching in [false, true] {
+            let desktop_feeds = should_feed(browsers_watching);
+            let host_feeds = should_feed_as_browser(browsers_watching);
+            assert!(
+                desktop_feeds ^ host_feeds,
+                "watching={browsers_watching}: exactly one host feeds (desktop={desktop_feeds}, host={host_feeds})"
+            );
+        }
+    }
 
     #[test]
     fn a_received_name_cannot_choose_a_directory() {

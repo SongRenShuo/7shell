@@ -21,6 +21,7 @@
  * to answer it is one place to get it right.
  */
 import {
+  ArchiveRestore,
   ClipboardPaste,
   Copy,
   Download,
@@ -34,6 +35,7 @@ import {
   Plus,
   RefreshCw,
   Scissors,
+  Terminal,
   Trash2,
   Upload,
 } from "@lucide/vue";
@@ -72,6 +74,15 @@ export interface FileMenuOptions {
   readonly supportsSshOnly?: boolean;
   /** Whether this backend has a remote `tar` and the packed switch means anything. */
   readonly supportsPacked?: boolean;
+  /**
+   * Whether a delete here lands in the trash rather than removing the entry outright.
+   *
+   * Two things decide it and both are already known where the menu is built: whether this browser's
+   * backend has a trash at all, and what the setting names. The wording, the icon and the tone all
+   * follow from it — a menu that said "delete, cannot be undone" while the entry went into a
+   * restorable trash would be the panel lying about the one thing it must not.
+   */
+  readonly toTrash?: boolean;
 }
 
 /** Whether this entry can be read as a file at all, which is not true of a socket or a device. */
@@ -246,16 +257,25 @@ export function fileEntryMenu(
     });
   }
 
-  // Deleting is the last thing on the menu, whatever else it offers: it is the one that cannot be
-  // taken back, and a row that sits beside copy-path is a row somebody reaches by habit.
+  // Deleting is the last thing on the menu, whatever else it offers: on a backend with no trash it
+  // is the one that cannot be taken back, and a row that sits beside copy-path is a row somebody
+  // reaches by habit. A delete that goes to the trash is not that entry: it is restorable, so it says
+  // so, wears the icon of something going into a place rather than a bin, and is not painted in the
+  // colour of a mistake.
   separate("sep-delete");
   chosen.push({
     kind: "action",
     id: "remove",
-    labelKey: many ? "menu.deleteItems" : "files.action.remove",
+    labelKey: options.toTrash
+      ? many
+        ? "menu.trashItems"
+        : "files.action.trash"
+      : many
+        ? "menu.deleteItems"
+        : "files.action.remove",
     params: many ? { count } : undefined,
-    icon: Trash2,
-    danger: true,
+    icon: options.toTrash ? ArchiveRestore : Trash2,
+    danger: !options.toTrash,
     run: () => actions.remove(entries),
   });
 
@@ -283,6 +303,13 @@ export interface FileAreaActions {
   readonly paste: () => void;
   readonly refresh: () => void;
   readonly togglePacked: () => void;
+  /**
+   * A prompt in this directory: the shell already open on the session, or one opened for it.
+   *
+   * Absent where there is no shell to reach — a WebDAV or FTP folder is a directory and nothing
+   * more — which is why the entry is only drawn when the caller says it can do something.
+   */
+  readonly openTerminal?: () => void;
 }
 
 export function fileAreaMenu(state: FileAreaState, actions: FileAreaActions): MenuEntry[] {
@@ -346,6 +373,20 @@ export function fileAreaMenu(state: FileAreaState, actions: FileAreaActions): Me
         { kind: "action", id: "new-file", labelKey: "files.newFile", icon: FilePlus, run: () => actions.newFile() },
       ],
     },
+    // A prompt in the directory being looked at: the same intention the toolbar's locate button
+    // carries, offered where the pointer already is. Left out rather than disabled where the
+    // backend has no shell to open, because an entry that could never do anything is noise.
+    ...(actions.openTerminal
+      ? ([
+          {
+            kind: "action",
+            id: "open-terminal",
+            labelKey: "menu.openTerminalHere",
+            icon: Terminal,
+            run: () => actions.openTerminal?.(),
+          },
+        ] satisfies MenuEntry[])
+      : []),
     { kind: "separator", id: "sep-copy" },
     {
       kind: "action",

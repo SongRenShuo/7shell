@@ -76,6 +76,10 @@ error_catalog! {
     SshTimeout => "SSH-TIMEOUT", "errors.ssh.timeout";
     #[doc = "A channel, pty request or subsystem request failed."]
     SshChannelFailed => "SSH-CHANNEL-FAILED", "errors.ssh.channelFailed";
+    #[doc = "The server refused to open a channel on this connection — its session slots are in use."]
+    SshChannelRefused => "SSH-CHANNEL-REFUSED", "errors.ssh.channelRefused";
+    #[doc = "Reconnection is paused after repeated failures; the next attempt is allowed later."]
+    SshBackoff => "SSH-BACKOFF", "errors.ssh.backoff";
     #[doc = "The key file could not be read, or its passphrase was wrong."]
     SshKeyInvalid => "SSH-KEY-INVALID", "errors.ssh.keyInvalid";
     #[doc = "The key is of a kind this build cannot use."]
@@ -84,6 +88,18 @@ error_catalog! {
     // -- RDP ---------------------------------------------------------------
     #[doc = "The system Remote Desktop client could not be started."]
     RdpLaunchFailed => "RDP-LAUNCH-FAILED", "errors.rdp.launchFailed";
+
+    // -- Workbench ---------------------------------------------------------
+    #[doc = "The machine refused a power action, or reported that it failed."]
+    WorkbenchPowerFailed => "WORKBENCH-POWER-FAILED", "errors.workbench.powerFailed";
+
+    // -- Process -----------------------------------------------------------
+    #[doc = "The machine refused to end a process, or reported that it failed."]
+    ProcessKillFailed => "PROCESS-KILL-FAILED", "errors.process.killFailed";
+
+    // -- Services ----------------------------------------------------------
+    #[doc = "The machine refused a service action, or reported that it failed."]
+    ServiceActionFailed => "SERVICE-ACTION-FAILED", "errors.service.actionFailed";
 
     // -- SFTP --------------------------------------------------------------
     #[doc = "The remote path does not exist."]
@@ -98,12 +114,18 @@ error_catalog! {
     SftpTransferFailed => "SFTP-TRANSFER-FAILED", "errors.sftp.transferFailed";
     #[doc = "A file operation the far side runs itself (copy, move, chmod) failed."]
     SftpOperationFailed => "SFTP-OPERATION-FAILED", "errors.sftp.operationFailed";
+    #[doc = "A trash operation (move in, restore, remove, empty) failed on the far side."]
+    TrashOperationFailed => "TRASH-OPERATION-FAILED", "errors.trash.operationFailed";
+    #[doc = "The trash entry the caller named is no longer in the trash."]
+    TrashEntryNotFound => "TRASH-ENTRY-NOT-FOUND", "errors.trash.entryNotFound";
 
     // -- The text editor's refusals ----------------------------------------
     #[doc = "The bytes are not text this build can show."]
     FileNotText => "FILE-NOT-TEXT", "errors.file.notText";
     #[doc = "The file is larger than the editor will open."]
     FileTooLarge => "FILE-TOO-LARGE", "errors.file.tooLarge";
+    #[doc = "The file changed on the far side since the editor read it."]
+    FileModifiedSinceRead => "FILE-MODIFIED-SINCE-READ", "errors.file.modifiedSinceRead";
 
     // -- Bringing a colour scheme in ---------------------------------------
     #[doc = "The colour-scheme file somebody chose could not be read in."]
@@ -244,6 +266,10 @@ error_catalog! {
     ContainerCommandFailed => "CONTAINER-COMMAND-FAILED", "errors.container.commandFailed";
     #[doc = "The container connection this call names is no longer open."]
     ContainerNotConnected => "CONTAINER-NOT-CONNECTED", "errors.container.notConnected";
+    #[doc = "A Docker network still has containers attached, so the engine refused to remove it."]
+    ContainerNetworkInUse => "CONTAINER-NETWORK-IN-USE", "errors.container.networkInUse";
+    #[doc = "No registry answered the request for an image's remote digest, so whether a newer image exists is unknown."]
+    ImageManifestUnavailable => "IMAGE-MANIFEST-UNAVAILABLE", "errors.image.manifestUnavailable";
 
     // -- VMware ------------------------------------------------------------
     #[doc = "VMware Workstation's command line could not be found, or could not run."]
@@ -323,10 +349,14 @@ error_catalog! {
     AppNotReady => "APP-NOT-READY", "errors.app.notReady";
     #[doc = "No backend transport is available, for example a browser without the desktop shell."]
     AppNoTransport => "APP-NO-TRANSPORT", "errors.app.noTransport";
+    #[doc = "Handing a desktop to the browser asked something other than the desktop shell, which is the only place the embedded host lives."]
+    BrowserHostUnavailable => "BROWSER-HOST-UNAVAILABLE", "errors.browser.hostUnavailable";
     #[doc = "The requested capability is declared but not implemented in this build."]
     AppUnsupported => "APP-UNSUPPORTED", "errors.app.unsupported";
     #[doc = "An unexpected internal failure."]
     AppInternal => "APP-INTERNAL", "errors.app.internal";
+    #[doc = "Something else is already using it; the caller is asked to wait rather than queue."]
+    AppBusy => "APP-BUSY", "errors.app.busy";
 }
 
 impl ErrorCode {

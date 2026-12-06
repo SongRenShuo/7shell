@@ -8,12 +8,20 @@
       "title": "主机",
       "all": "全选",
       "none": "全不选",
-      "empty": "还没有保存的会话。",
+      "empty": "会话库还没有保存的会话。",
+      "emptyNoSsh": "保存的会话里还没有 SSH 会话。",
+      "emptyHint": "批量执行把一条命令通过 SSH 连接送到多台机器。新建一台 SSH 会话，再回到这里勾选。",
       "selected": "已选 {count} 台"
     },
     "command": {
       "label": "命令",
       "placeholder": "uptime"
+    },
+    "history": {
+      "title": "命令历史",
+      "empty": "还没有运行过命令。",
+      "clear": "清空历史",
+      "recall": "回看这个面板运行过的命令"
     },
     "options": {
       "timeout": "单台超时",
@@ -35,7 +43,8 @@
       "approval": "还没有执行：这条命令需要你先确认。"
     },
     "empty": {
-      "hint": "在左边勾选主机，写一条命令，看过风险判定之后再执行。"
+      "hint": "在左边勾选主机，写一条命令，看过风险判定之后再执行。",
+      "action": "去写命令"
     },
     "summary": {
       "line": "{total} 台里应答了 {done} 台，用时 {duration}"

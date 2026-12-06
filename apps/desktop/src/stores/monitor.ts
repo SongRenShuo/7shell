@@ -1,22 +1,28 @@
 /**
  * The host monitor: which connection is being watched, and what the last samples said.
  *
- * The panel draws; this store decides what there is to draw. Four rules shape it:
+ * The panel draws; this store decides what there is to draw. Five rules shape it:
  *
  * 1. **It follows the connection on screen.** Not the newest session, and not one the person
  *    picked in a list inside a 320px column: the machine somebody is working on is the one they
  *    are looking at, and the panel has to agree with the terminal beside it. That also decides
  *    when there is nothing to show — a session whose terminal has not opened, or has ended, has no
  *    connection to sample, so the panel draws its empty state instead of guessing.
- * 2. **It samples nothing while nothing is shown.** The panel is mounted while the setting is on
- *    and a detail page is mounted while it is the tab on screen; both ask this store to start, and
- *    the sampling runs only while something is asking. A background poll nobody can see is
- *    somebody else's machine paying for a feature nobody is looking at.
- * 3. **A rate comes from two samples, and only when they are close enough together.** The first
+ * 2. **It samples nothing while nothing is shown.** The panel is mounted while the setting is on,
+ *    a detail page is mounted while it is the tab on screen, and the Linux desk's widgets column
+ *    asks while its desktop is the tab somebody is looking at; each of them asks this store to
+ *    start, and the sampling runs only while something is asking. A background poll nobody can see
+ *    is somebody else's machine paying for a feature nobody is looking at.
+ * 3. **One connection has one sampler.** Anything on screen that draws a reading is a *caller* of
+ *    this store, never a sampler of its own. The Linux desk used to run a second 2000 ms pump on
+ *    the same handle, and the backend holds a connection to one sample at a time: whichever timer
+ *    claimed the slot first that second won every interval, and the other was refused `APP-BUSY`
+ *    indefinitely. The refcount in `start`/`stop` is what makes two viewers one poll, not two owners.
+ * 4. **A rate comes from two samples, and only when they are close enough together.** The first
  *    sample has nothing to subtract from, and a sample taken after a gap — a tab switched away, a
  *    window minimized, a sample that failed — would average over that gap and be drawn as if it
  *    were the last two seconds. Both are `null` and both are drawn as a dash.
- * 4. **The process page asks its own question.** Two hundred command lines are not a panel's
+ * 5. **The process page asks its own question.** Two hundred command lines are not a panel's
  *    business, so the process list is filled by its own command, on its own slower clock, and only
  *    while that page is the one on screen.
  *
@@ -37,8 +43,10 @@ import {
   cpuUsage,
   interfaceRates,
   isLoopback,
+  memoryUsed,
+  share,
 } from "@/lib/monitor/rates";
-import { type TerminalTab, sessionOf, useTerminalsStore } from "@/stores/terminals";
+import { type TerminalTab, type WorkbenchTab, isExecChannel, sessionOf, useTerminalsStore } from "@/stores/terminals";
 import {
   type ProcessRow,
   type ProcessSortKey,
@@ -83,6 +91,16 @@ export const MONITOR_MAX_GAP_MS = MONITOR_POLL_MS * 3;
 /** How many samples the charts keep. Two minutes at the interval above, which is what fits the panel. */
 export const MONITOR_HISTORY = 60;
 
+/**
+ * How many readings the report window's own charts keep: twice the panel's, four minutes at the
+ * interval above.
+ *
+ * The panel's history answers "what just happened"; the report's charts answer "how has this host
+ * been running while I read it", which wants a little more room behind the band. Still numbers
+ * this side gathered from samples it already took — no second command, no history at rest.
+ */
+export const MONITOR_REPORT_HISTORY = 120;
+
 /** The connection the monitor follows, and what the header says about it. */
 export interface MonitorTarget {
   readonly handle: string;
@@ -124,6 +142,27 @@ export const useMonitorStore = defineStore("monitor", () => {
   /** Chart history per interface, so switching the picker does not erase what was drawn. */
   const histories = ref<Record<string, TrafficPoint[]>>({});
   const roundTrips = ref<number[]>([]);
+  /**
+   * The report window's own charts: how busy the CPUs were between two samples, and how full the
+   * memory ran at each one. They grow only inside `absorb` — a reading joins when a sample
+   * arrives, and a sample arrives only while the pump runs, so a hidden window's charts stand
+   * still rather than filling with what nobody watched.
+   */
+  const cpuHistory = ref<number[]>([]);
+  const memoryHistory = ref<number[]>([]);
+  /**
+   * The report window's network chart: the chosen interface's two directions, at the report's own
+   * length.
+   *
+   * Kept apart from `histories` rather than read out of it for two reasons that are both about
+   * what the numbers mean. The panel's ring is half as long, so the report would draw two minutes
+   * where its siblings draw four — three charts side by side at two different spans is a picture
+   * that lies about one of them. And the panel's ring is keyed by interface and survives a switch
+   * of the picker, which is right for a picker and wrong for a chart whose whole claim is "this
+   * interface, since you opened this page".
+   */
+  const receivedHistory = ref<number[]>([]);
+  const transmittedHistory = ref<number[]>([]);
   /** The interface somebody picked, or null for "whichever is busiest". */
   const picked = ref<string | null>(null);
 
@@ -178,27 +217,85 @@ export const useMonitorStore = defineStore("monitor", () => {
    * blanking the panel for a click. The handle is a terminal's, because a sample rides the
    * connection that terminal opened. A tab about no host at all — the settings page — is nobody's
    * session, so the panel falls back to saying it has no connection rather than to the last one.
+   *
+   * A workbench tab is the other way in: it holds the SSH connection itself, so when the workbench
+   * is what is on screen the sample rides that handle — and when a terminal of the same session is
+   * on screen instead, the terminal's handle is the one used, because that is the connection the
+   * person is looking at.
    */
   const target = computed<MonitorTarget | null>(() => {
     const active = terminals.activeTab;
     const activeSession = active ? sessionOf(active) : null;
     // The monitor reads a host by running commands over an SSH channel. A local shell, a serial
     // console and Telnet have no such channel, and the honest answer is the panel's empty state,
-    // not an error card saying a feature is missing.
-    if (!activeSession || activeSession.protocol !== "ssh") {
+    // not an error card saying a feature is missing. The Linux desktop session is an SSH one in
+    // every mechanical sense, so its channel is real too.
+    if (!activeSession || (activeSession.protocol !== "ssh" && activeSession.protocol !== "linuxDesk")) {
       return null;
     }
 
+    // A tab whose handle is a container or cluster exec channel is the one case the protocol check
+    // above cannot see: the session may be an SSH one through and through — a Linux desk's
+    // container shell carries the desk's own session — and the tab's handle still has no
+    // connection a sample can ride. The backend refuses such a handle outright, and the panel used
+    // to wear that refusal as a red banner. The honest answer is the one a local shell already
+    // gets: the panel's quiet state, and no command sent at all.
+    if (active?.kind === "terminal" && isExecChannel(active)) {
+      return null;
+    }
+
+    const activeWorkbench = active?.kind === "workbench" ? active : null;
+    if (activeWorkbench && activeWorkbench.handle !== null && activeWorkbench.failure === null) {
+      const { session } = activeWorkbench;
+      return {
+        handle: activeWorkbench.handle,
+        sessionId: session.id,
+        name: session.name,
+        host: session.host,
+        port: session.port,
+        user: session.user,
+      };
+    }
+
+    // The terminal on screen wins over the first open one in the strip: two terminals on one
+    // session are two handles, and a sample asked of the tab somebody is looking at should ride
+    // that tab's channel rather than whichever was opened first.
     const focused = active?.kind === "terminal" && active.status === "open" ? active : null;
     const open =
       focused ??
       terminals.tabs.find(
         (entry): entry is TerminalTab =>
-          entry.kind === "terminal" && entry.session.id === activeSession.id && entry.status === "open",
+          entry.kind === "terminal" &&
+          // An exec channel beside the shell is not a candidate either: with the container shell
+          // first in the strip, this lookup used to answer its handle for the whole session, and a
+          // sample asked of the session's own tab would have ridden the one channel that refuses.
+          !isExecChannel(entry) &&
+          entry.session.id === activeSession.id &&
+          entry.status === "open",
       );
     const handle = open?.handle;
     if (!open || handle === null || handle === undefined) {
-      return null;
+      // A Linux desktop session may have no terminal tab at all: its desktop *is* the tab, and a
+      // page about the host is opened beside it. The workbench's own connection samples and runs
+      // commands the same way a terminal's does, so a page that is on screen falls back to it —
+      // otherwise the process and network pages would be blank on exactly the session whose front
+      // page is a desktop.
+      const desktop = terminals.tabs.find(
+        (entry): entry is WorkbenchTab =>
+          entry.kind === "workbench" && entry.session.id === activeSession.id && entry.handle !== null,
+      );
+      if (!desktop || desktop.handle === null) {
+        return null;
+      }
+      const { session } = desktop;
+      return {
+        handle: desktop.handle,
+        sessionId: session.id,
+        name: session.name,
+        host: session.host,
+        port: session.port,
+        user: session.user,
+      };
     }
 
     const { session } = open;
@@ -263,6 +360,23 @@ export const useMonitorStore = defineStore("monitor", () => {
     return (name !== null && histories.value[name]) || [];
   });
 
+  /**
+   * Which interface the report's network chart is about, from a set of rates alone.
+   *
+   * The same answer `interfaceName` gives, worked out from the rates rather than from the sample —
+   * which matters because `absorb` runs before the new sample is assigned, so during that call the
+   * computed would still be looking at the previous answer's interface list.
+   */
+  function chosenRate(rates: readonly InterfaceRate[]): InterfaceRate | null {
+    if (picked.value !== null) {
+      const chosen = rates.find((rate) => rate.name === picked.value);
+      if (chosen) {
+        return chosen;
+      }
+    }
+    return busiestInterface(rates);
+  }
+
   /** Starts asking for samples. Called by everything that draws one; five callers are still one poll. */
   function start(): void {
     watching += 1;
@@ -286,6 +400,17 @@ export const useMonitorStore = defineStore("monitor", () => {
   /** Chooses the interface the figures are about, or `null` to go back to the busiest one. */
   function selectInterface(name: string | null): void {
     picked.value = name;
+  }
+
+  /**
+   * Asks for a sample now, for a page whose reader has just seen why nothing is on screen.
+   *
+   * The clock keeps its own rhythm; a retry is the person's answer to "is it back yet" not having
+   * to wait out the interval. Everything the tick guards still applies — no target forgets, one
+   * already on its way is not stacked, a document nobody looks at is not sampled.
+   */
+  function retry(): void {
+    void tick();
   }
 
   /**
@@ -340,6 +465,22 @@ export const useMonitorStore = defineStore("monitor", () => {
       cpuShares.value = cpuBreakdown(before.cpu, answer.cpu);
       rates.value = interfaceRates(before.network, answer.network, elapsed);
       draw();
+      // A reading an interval could not produce joins no chart: a null here is a skipped point,
+      // never a zero the band would draw as "the host went idle".
+      if (cpuPercent.value !== null) {
+        cpuHistory.value = [...cpuHistory.value, cpuPercent.value].slice(-MONITOR_REPORT_HISTORY);
+      }
+      // The network chart joins on the same interval the rates were measured over, and only then:
+      // a point per answer with no rates behind it would draw a gap as if it were idle.
+      //
+      // The interface is resolved from the rates themselves rather than from `interfaceName`: at
+      // this moment `sample` is still the previous answer, so the computed's fallback to "the first
+      // interface the host listed" would be reading the wrong sample's list.
+      const chosen = chosenRate(rates.value);
+      if (chosen) {
+        receivedHistory.value = [...receivedHistory.value, chosen.received].slice(-MONITOR_REPORT_HISTORY);
+        transmittedHistory.value = [...transmittedHistory.value, chosen.transmitted].slice(-MONITOR_REPORT_HISTORY);
+      }
     } else {
       // Nothing to measure against: the readings that need two samples restart rather than being
       // carried over a gap they did not see.
@@ -347,6 +488,17 @@ export const useMonitorStore = defineStore("monitor", () => {
       cpuShares.value = null;
       rates.value = [];
       histories.value = {};
+    }
+
+    // Memory is a level, not a difference: one sample carries a whole reading, so it joins its
+    // chart on every answer that has one — the first after a connection opens and the first after
+    // a gap included. A host that reported no memory figure sends no point rather than a zero.
+    const usage = answer.memory;
+    if (usage) {
+      const level = share(memoryUsed(usage), usage.totalBytes);
+      if (level !== null) {
+        memoryHistory.value = [...memoryHistory.value, level].slice(-MONITOR_REPORT_HISTORY);
+      }
     }
 
     roundTrips.value = [...roundTrips.value, answer.roundTripMs].slice(-MONITOR_HISTORY);
@@ -383,6 +535,10 @@ export const useMonitorStore = defineStore("monitor", () => {
     cpuShares.value = null;
     rates.value = [];
     histories.value = {};
+    cpuHistory.value = [];
+    memoryHistory.value = [];
+    receivedHistory.value = [];
+    transmittedHistory.value = [];
     roundTrips.value = [];
     processes.value = [];
     previousTicks = null;
@@ -583,6 +739,11 @@ export const useMonitorStore = defineStore("monitor", () => {
     rates,
     traffic,
     roundTrips,
+    cpuHistory,
+    memoryHistory,
+    receivedHistory,
+    transmittedHistory,
+    retry,
     interfaces,
     interfaceName,
     currentRate,
@@ -607,6 +768,7 @@ export const useMonitorStore = defineStore("monitor", () => {
     selectInterface,
     startProcesses,
     stopProcesses,
+    readProcesses,
     sortProcesses,
     startSockets,
     stopSockets,

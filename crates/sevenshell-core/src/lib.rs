@@ -8,8 +8,10 @@
 //! callable from a command line later.
 
 mod archive;
+mod backoff;
 mod batch;
 mod completion;
+mod compose;
 mod container;
 mod desktop;
 mod files;
@@ -17,13 +19,20 @@ mod host_locations;
 mod k8s;
 mod keys;
 mod monitor;
+mod network;
 pub mod openssh;
 mod policy;
+mod process;
+mod registry;
 mod sessions;
 mod snippets;
+mod sysinfo;
 mod system;
+mod tail;
+mod trash;
 mod vmrest;
 mod vmware;
+mod workbench;
 
 pub use archive::{ARCHIVE_TIMEOUT, archive_name, shell_quote};
 pub use batch::{BatchEvent, DEFAULT_PARALLEL, MAX_HOST_TIMEOUT, MAX_PARALLEL, MIN_HOST_TIMEOUT, classify_command};

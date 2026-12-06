@@ -28,7 +28,7 @@ use sevenshell_core::Core;
 use sevenshell_types::{
     AuthMethod, ContainerSettings, DesktopSettings, FtpSettings, HostLocationKind, KubernetesSettings, LocalSettings,
     McpScope, Protocol, SerialSettings, Session, SessionAuth, TelnetSettings, TerminalSettings, VmwareSettings,
-    WebDavSettings, WslSettings,
+    WebDavSettings, WorkbenchSettings, WslSettings,
 };
 use sevenshell_vault::Vault;
 use tempfile::tempdir;
@@ -55,6 +55,7 @@ fn vm_session(vm_id: &str) -> Session {
         auth: SessionAuth::with_password(AuthMethod::Password),
         terminal: TerminalSettings::default(),
         desktop: DesktopSettings::default(),
+        workbench: WorkbenchSettings::default(),
         telnet: TelnetSettings::default(),
         serial: SerialSettings::default(),
         local: LocalSettings::default(),

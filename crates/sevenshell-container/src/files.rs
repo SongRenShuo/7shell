@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sevenshell_error::{ShellError, Subsystem};
-use sevenshell_types::{ContainerRuntime, EntryKind, SftpEntry, SftpListing};
+use sevenshell_types::{ContainerRuntime, EntryKind, SftpEntry, SftpListing, TextFile};
 
 use crate::Provider;
 use crate::commands;
@@ -266,7 +266,11 @@ impl ContainerFiles {
     /// The archive is read only as far as the file's header says it is long: a container file that
     /// is not the one asked for, or one nobody should open in a text area, is refused without
     /// streaming its bytes here.
-    pub async fn read_text(&self, path: &str) -> Result<String, ShellError> {
+    ///
+    /// The header's modification time comes back with the content, which is what lets a save notice
+    /// that somebody else changed the file in between. A header that spells zero — busybox writes
+    /// one for anything with no time to report — leaves the stamp empty rather than claiming 1970.
+    pub async fn read_text(&self, path: &str) -> Result<TextFile, ShellError> {
         let path = container_path("the file read", path)?;
         require_not_root("the file read", &path)?;
         let (directory, name) = split_parent(&path);
@@ -289,13 +293,26 @@ impl ContainerFiles {
                 MAX_TEXT_BYTES as u64,
             ));
         }
+        let size = header.size;
+        let modified_at = (header.modified_at > 0).then_some(header.modified_at);
         let data = archive.read_bytes(header.size).await?;
-        String::from_utf8(data).map_err(|_| ShellError::file_not_text(Subsystem::Container, &path))
+        let content = String::from_utf8(data).map_err(|_| ShellError::file_not_text(Subsystem::Container, &path))?;
+        Ok(TextFile {
+            content,
+            modified_at,
+            size,
+        })
     }
 
     /// Replaces a file's content, creating the folders above it when they are missing: saving into
     /// a folder that does not exist yet is what "save as" means.
-    pub async fn write_text(&self, path: &str, content: &str) -> Result<(), ShellError> {
+    ///
+    /// `expected` is the modification time the caller read. A container has no `stat`, so the check
+    /// is one `ls` of the parent — the same listing the browser draws, and the only look this
+    /// backend offers — and a file whose time differs is refused instead of replaced. A listing
+    /// that cannot be read, or one that does not carry the name, is not a conflict: refusing to
+    /// save because the parent could not be listed would make a new file unsavable.
+    pub async fn write_text(&self, path: &str, content: &str, expected: Option<u64>) -> Result<(), ShellError> {
         let path = container_path("the file write", path)?;
         require_not_root("the file write", &path)?;
         if content.len() > MAX_TEXT_BYTES {
@@ -303,6 +320,16 @@ impl ContainerFiles {
                 "the file write",
                 format!("the text is larger than the editor's {MAX_TEXT_BYTES}-byte limit"),
             ));
+        }
+        if let Some(expected) = expected {
+            let (parent, name) = split_parent(&path);
+            if let Ok(listing) = self.list(parent).await
+                && let Some(entry) = listing.entries.iter().find(|entry| entry.name == name)
+                && let Some(current) = entry.modified_at
+                && current != expected
+            {
+                return Err(ShellError::file_modified_since_read(Subsystem::Container, &path));
+            }
         }
         let (directory, name) = split_parent(&path);
         // The one transfer that is built whole, because a text area is: the limit above is what
@@ -820,6 +847,8 @@ struct TarHeader {
     kind: u8,
     mode: u32,
     size: u64,
+    /// Seconds since the epoch, as the header spells them. Zero means the writer said nothing.
+    modified_at: u64,
     /// The target of a link, empty for anything else.
     link: String,
 }
@@ -898,6 +927,7 @@ impl<'a> TarReader<'a> {
             let size = tar_number(&block[124..136])?;
             let kind = block[156];
             let mode = u32::try_from(tar_number(&block[100..108])?).unwrap_or(0);
+            let modified_at = tar_number(&block[136..148]).unwrap_or(0);
             let name = tar_header_name(&block);
             let link = tar_text(&block[157..257]);
 
@@ -933,6 +963,7 @@ impl<'a> TarReader<'a> {
                 kind: if kind == 0 { b'0' } else { kind },
                 mode,
                 size,
+                modified_at,
                 link: self.pending_link.take().unwrap_or(link),
             }));
         }
@@ -2044,7 +2075,7 @@ prw-r--r--    1 root     root             0 Nov 10 09:15 pipe\r\n\
             assert!(files.create_file(path).await.is_err(), "create_file accepted {path:?}");
             assert!(files.read_text(path).await.is_err(), "read_text accepted {path:?}");
             assert!(
-                files.write_text(path, "x").await.is_err(),
+                files.write_text(path, "x", None).await.is_err(),
                 "write_text accepted {path:?}"
             );
             assert!(files.rename(path, "/ok").await.is_err(), "rename accepted {path:?}");
@@ -2072,7 +2103,7 @@ prw-r--r--    1 root     root             0 Nov 10 09:15 pipe\r\n\
         assert!(files.set_mode("/", 0o644).await.is_err());
         assert!(files.create_file("/").await.is_err());
         assert!(files.read_text("/").await.is_err());
-        assert!(files.write_text("/", "x").await.is_err());
+        assert!(files.write_text("/", "x", None).await.is_err());
         assert!(files.download("/", Path::new("x")).await.is_err());
         assert!(transport.calls().is_empty(), "{:?}", transport.calls());
     }
@@ -2150,7 +2181,7 @@ prw-r--r--    1 root     root             0 Nov 10 09:15 pipe\r\n\
     async fn write_text_sends_one_file_archive_on_standard_input() {
         let transport = FakeTransport::with("");
         files(&transport)
-            .write_text("/etc/app/config file.txt", "hello")
+            .write_text("/etc/app/config file.txt", "hello", None)
             .await
             .unwrap();
         let calls = transport.calls();
@@ -2180,19 +2211,104 @@ prw-r--r--    1 root     root             0 Nov 10 09:15 pipe\r\n\
     async fn write_text_refuses_more_than_the_editor_limit() {
         let transport = FakeTransport::with("");
         let content = "x".repeat(MAX_TEXT_BYTES + 1);
-        assert!(files(&transport).write_text("/a.txt", &content).await.is_err());
+        assert!(files(&transport).write_text("/a.txt", &content, None).await.is_err());
         assert!(transport.calls().is_empty());
     }
 
     #[tokio::test]
     async fn read_text_returns_the_file_the_archive_carried() {
         let archive = archive_of(|builder| {
+            builder.file("x.txt", 0o644, 1_700_000_000, b"first line\n").unwrap();
+        });
+        let transport = FakeTransport::streaming(archive);
+        let file = files(&transport).read_text("/etc/app/x.txt").await.unwrap();
+        assert_eq!(file.content, "first line\n");
+        assert_eq!(
+            file.modified_at,
+            Some(1_700_000_000),
+            "the header's own time is the version a save is checked against"
+        );
+        assert_eq!(file.size, 11, "the size is what was read, not what was claimed");
+        assert_eq!(script(&transport.calls()[0]), "tar cf - -C '/etc/app' 'x.txt'");
+    }
+
+    #[tokio::test]
+    async fn a_header_with_no_time_leaves_the_stamp_empty() {
+        // Zero is how a tar header says "nobody recorded a time", and claiming 1970 would make every
+        // save of such a file a conflict with itself.
+        let archive = archive_of(|builder| {
             builder.file("x.txt", 0o644, 0, b"first line\n").unwrap();
         });
         let transport = FakeTransport::streaming(archive);
-        let text = files(&transport).read_text("/etc/app/x.txt").await.unwrap();
-        assert_eq!(text, "first line\n");
-        assert_eq!(script(&transport.calls()[0]), "tar cf - -C '/etc/app' 'x.txt'");
+        let file = files(&transport).read_text("/etc/app/x.txt").await.unwrap();
+        assert_eq!(file.modified_at, None);
+    }
+
+    #[tokio::test]
+    async fn write_text_refuses_when_the_file_changed_since_the_read() {
+        // The listing says `index.html` was modified on 2026-11-10; the save was made against an
+        // older version of it, so the write is refused rather than replacing somebody else's edit.
+        let transport = FakeTransport::with(LISTING);
+        let error = files(&transport)
+            .write_text("/srv/app/index.html", "new", Some(1))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code(), ErrorCode::FileModifiedSinceRead);
+        assert_eq!(
+            transport.inputs().len(),
+            0,
+            "nothing was streamed at the container: a refused write sends no archive"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_text_goes_ahead_when_the_stamp_still_matches() {
+        let stamp = {
+            let transport = FakeTransport::with(LISTING);
+            let listing = files(&transport).list("/srv/app").await.unwrap();
+            listing
+                .entries
+                .iter()
+                .find(|entry| entry.name == "index.html")
+                .and_then(|entry| entry.modified_at)
+                .expect("the fixture carries a time")
+        };
+
+        let transport = FakeTransport::with(LISTING);
+        files(&transport)
+            .write_text("/srv/app/index.html", "new", Some(stamp))
+            .await
+            .expect("the version that was read is the one that is there");
+
+        assert_eq!(
+            transport.inputs().len(),
+            1,
+            "the archive was sent because the stamp matched"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_with_no_stamp_is_not_a_conflict() {
+        // A new file, a caller with nothing to check: the plain save this call used to be.
+        let transport = FakeTransport::with("");
+        files(&transport)
+            .write_text("/etc/app/new.txt", "hello", None)
+            .await
+            .unwrap();
+        assert_eq!(transport.inputs().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_name_the_listing_does_not_carry_is_not_a_conflict() {
+        // Saving a file the parent does not have yet must work: "it is not there" is not "somebody
+        // changed it", and a check that refused both would make creating a file impossible.
+        let transport = FakeTransport::with(LISTING);
+        files(&transport)
+            .write_text("/srv/app/fresh.txt", "hello", Some(1_700_000_000))
+            .await
+            .expect("a file that is not there is not a conflict");
+        assert_eq!(transport.inputs().len(), 1);
     }
 
     #[tokio::test]

@@ -1,0 +1,491 @@
+{
+  "workbench": {
+    "tab": {
+      "close": "Close workbench",
+      "ended": "The machine is not connected. Connecting again opens the workbench with it.",
+      "retry": "Connect again"
+    },
+    "desktop": {
+      "title": "Desktop",
+      "shell": {
+        "disconnect": "Disconnect",
+        "browserOpen": "Open in browser",
+        "starter": "Applications",
+        "starterSearch": "Search applications",
+        "starterNoResults": "Nothing matches",
+        "desktop": "Show the desktop",
+        "desktopEmpty": "Show the desktop (no open windows)",
+        "clock": "Clock",
+        "power": "Power",
+        "minimize": "Minimize",
+        "maximize": "Maximize",
+        "restore": "Restore",
+        "close": "Close",
+        "files": "Files",
+        "terminal": "Terminal",
+        "monitor": "Monitor",
+        "system": "System",
+        "trash": "Trash",
+        "settings": "Settings"
+      },
+      "icons": {
+        "home": "Home",
+        "terminal": "Terminal",
+        "monitor": "Monitor",
+        "systemInfo": "System information",
+        "trash": "Trash",
+        "system": "System panel",
+        "docker": "Docker",
+        "transfers": "Transfers",
+        "forwards": "Forwards",
+        "services": "Services",
+        "tail": "Logs",
+        "batch": "Batch"
+      },
+      "apps": {
+        "dockerHint": "The containers and images of this machine, in a window of their own.",
+        "transfersHint": "The files that are moving, wherever they were started.",
+        "forwardsHint": "What this machine is forwarding, and a place to add another.",
+        "tailHint": "Follow a log on the machine, line by line, while it is written.",
+        "batchHint": "One command, run on every host you pick."
+      },
+      "tail": {
+        "pathLabel": "File to follow",
+        "pathPlaceholder": "/var/log/syslog",
+        "pathInvalid": "Enter an absolute path on the machine, without control characters.",
+        "sizeLabel": "Read first",
+        "follow": "Follow",
+        "pause": "Pause",
+        "stop": "Stop",
+        "connecting": "Opening the stream…",
+        "ended": "The stream ended.",
+        "waiting": "Waiting for the first line…",
+        "pausedNotice": "Paused. What is written to the file while paused is missed; following again reads the file's own tail from the top.",
+        "frequency": "Lines landing per second, the last minute of the follow",
+        "count": "{count} lines",
+        "hint": {
+          "syslog": "Following the system log? Use /var/log/syslog — the file is written the moment anything happens, and the window keeps up.",
+          "nginx": "Watching what reaches a web service? Use /var/log/nginx/access.log — every request arrives here as it is served.",
+          "missed": "A pause stops the stream where it stands: lines written while paused are missed until you follow again."
+        }
+      },
+      "forwards": {
+        "listTitle": "Forwards that are up",
+        "refresh": "Refresh",
+        "empty": "Nothing is being forwarded right now.",
+        "emptyAdd": "Add one below",
+        "stop": "Stop forward",
+        "stopTitle": "Stop forward",
+        "stopMessage": "The forward on {bind} stops listening. Connections already carried are not broken, but nothing new gets through.",
+        "notHosted": "Forwards ride a session with a connection — SSH, or the desktop session. This window cannot be hosted here.",
+        "modeLabel": "Kind",
+        "modeLocal": "Local",
+        "modeDynamic": "Dynamic (SOCKS5)",
+        "modeRemote": "Remote",
+        "modeRemoteTag": "remote",
+        "remoteDirection": "Exposed by this machine",
+        "bindHost": "Listen on",
+        "bindPort": "Port",
+        "bindHostServer": "Listen on (server)",
+        "bindPortServer": "Port (server)",
+        "targetHost": "Destination host",
+        "targetPort": "Destination port",
+        "targetHostLocal": "This machine's host",
+        "targetPortLocal": "This machine's port",
+        "add": "Add forward",
+        "open": "Open",
+        "openAskTitle": "Open this forward?",
+        "openAskMessage": "The policy matrix asks about this one: a remote forward listens on the server, and whoever reaches the server reaches the service behind it. Confirming carries your answer to the gate.",
+        "hint": {
+          "local": "A local forward maps a service inside the machine onto a port here: listen on 127.0.0.1, destination 127.0.0.1:25433, and that port here is the machine's database.",
+          "dynamic": "A dynamic forward turns the machine into a SOCKS5 door: listen on 127.0.0.1, choose port 1080, and anything pointed at it goes out from the machine.",
+          "remote": "A remote forward turns it around: the port opens on the server, answered by this machine. Whoever can reach the server reaches that service, which is why opening one always passes the policy gate first — the window asks, and the answer rides the open; a matrix set to deny still refuses, and loosening it is the only way past a denial."
+        }
+      },
+      "transfers": {
+        "empty": "Nothing is moving right now.",
+        "emptyHint": "Uploads, downloads and moves started in the files workspace report their progress here."
+      },
+      "dropUpload": {
+        "hintOne": "Release to upload 1 file to {target}",
+        "hintMany": "Release to upload {count} files to {target}",
+        "targetHome": "the home directory",
+        "leaveWarning": "Uploads are still running. Leaving now abandons them."
+      },
+      "services": {
+        "listTitle": "Ports this machine is listening on",
+        "refresh": "Refresh",
+        "empty": "The host did not report any listening ports.",
+        "toForwards": "Open the forwards manager",
+        "unnamed": "unnamed process",
+        "openTunnel": "Open a tunnel",
+        "openBrowser": "Open in browser",
+        "tunnelOpened": "The tunnel listens on {bind}, forwarded to {target}.",
+        "browserOpened": "The browser opened at {url}."
+      },
+      "menu": {
+        "open": "Open",
+        "remove": "Remove",
+        "openMany": "Open {count} items",
+        "removeMany": "Remove {count} shortcuts",
+        "properties": "Properties",
+        "refresh": "Refresh",
+        "newShortcut": "New shortcut",
+        "resetLayout": "Reset icon layout",
+        "settings": "Desktop settings"
+      },
+      "shortcuts": {
+        "title": "Desktop shortcuts",
+        "hint": "The keys this desktop answers to. They are live while the desktop is the tab on screen.",
+        "launcher": "Open or close the application grid",
+        "cycleForward": "Bring the next window forward",
+        "cycleBackward": "Bring the previous window forward",
+        "openIcon": "Open the chosen icon",
+        "help": "Show or hide this list",
+        "dismiss": "Close what is open"
+      },
+      "properties": {
+        "title": "Properties",
+        "name": "Name",
+        "kind": "Type",
+        "kindEntry": "Desktop entry",
+        "kindShortcut": "Shortcut",
+        "target": "Target",
+        "openFolder": "Open the folder",
+        "copyPath": "Copy path",
+        "copied": "The path is on the clipboard.",
+        "copyFailed": "The path could not be copied.",
+        "remove": "Remove from the desktop",
+        "opens": {
+          "home": "The file browser, on this account's home directory.",
+          "terminal": "A new terminal window for this machine.",
+          "monitor": "The monitor's system page for this machine.",
+          "system": "This machine's system panel.",
+          "trash": "This machine's trash.",
+          "services": "The ports this machine is listening on, each with a way to reach it.",
+          "shortcut": "The file browser, at the path below."
+        }
+      },
+      "clock": {
+        "title": "Clock — open the system panel"
+      },
+      "shortcut": {
+        "title": "New shortcut",
+        "message": "A directory path on this machine. The shortcut opens the file browser there.",
+        "placeholder": "/home/user/projects",
+        "invalid": "Type a directory path. It cannot be empty and cannot carry control characters.",
+        "create": "Create shortcut"
+      },
+      "settings": {
+        "title": "Desktop settings",
+        "wallpaper": "Backdrop",
+        "wallpaperDefault": "Interface default",
+        "wallpapers": {
+          "aurora": "Aurora",
+          "dawn": "Dawn",
+          "forest": "Forest",
+          "plain": "Plain"
+        },
+        "density": "Icon density",
+        "densities": {
+          "comfortable": "Comfortable",
+          "compact": "Compact"
+        },
+        "hidden": "Hidden doors",
+        "hiddenHelp": "A door you hide keeps working everywhere else — hiding only takes its icon off the desktop. Home and the trash always stay.",
+        "taskbarAlign": "Taskbar alignment",
+        "taskbarAlignLeft": "Left",
+        "taskbarAlignCenter": "Center",
+        "widgets": "Desktop widgets",
+        "wallpaperColor": "Backdrop colour",
+        "wallpaperOpacity": "Backdrop opacity",
+        "wallpaperImage": "Custom picture",
+        "wallpaperImageRemove": "Remove picture",
+        "wallpaperFill": {
+          "cover": "Fill",
+          "contain": "Fit"
+        },
+        "imageFailed": "The picture could not be read.",
+        "saved": "Backdrop saved."
+      },
+      "widgets": {
+        "title": "Desktop widgets",
+        "system": "System",
+        "cpu": "CPU",
+        "net": "Network",
+        "storage": "Storage",
+        "host": "Host",
+        "uptime": "Uptime",
+        "uptimeDays": "{days}d {hours}h",
+        "uptimeHours": "{hours}h {minutes}m",
+        "load": "Load (5m)",
+        "busy": "Busy",
+        "cores": "Cores",
+        "down": "Down",
+        "up": "Up",
+        "used": "Used",
+        "free": "Free",
+        "cpuTrend": "Busy share trend",
+        "netTrend": "Throughput trend",
+        "usedShare": "Storage used"
+      }
+    },
+    "power": {
+      "title": "Power",
+      "reboot": "Restart",
+      "shutdown": "Shut down",
+      "rebootTitle": "Restart {name}?",
+      "rebootMessage": "The machine runs its own restart command. Every connection to it — this one included — goes down with it, and whatever is running there is stopped.",
+      "shutdownTitle": "Shut down {name}?",
+      "shutdownMessage": "The machine runs its own shutdown command. Every connection to it — this one included — goes down with it, and whatever is running there is stopped.",
+      "rebootConfirm": "Restart machine",
+      "shutdownConfirm": "Shut down machine",
+      "issued": "The command was issued. The machine may disconnect at any moment."
+    },
+    "trash": {
+      "title": "Trash",
+      "refresh": "Read the trash again",
+      "empty": "Empty",
+      "name": "Name",
+      "origin": "Original path",
+      "size": "Size",
+      "actions": "Actions",
+      "restore": "Put back where it was",
+      "cannotRestore": "Where this came from is unknown, so it cannot be put back",
+      "deleteForever": "Delete for good",
+      "unknownOrigin": "unknown (no sidecar could be paired)",
+      "restored": "Put {name} back at {path}.",
+      "removed": "Deleted {name} for good.",
+      "emptied": "Emptied the trash: {count} item(s) deleted for good.",
+      "failed": "The trash operation failed.",
+      "reading": "Reading the trash…",
+      "emptyState": "The trash is empty.",
+      "emptyHint": "Files deleted into the trash are listed here until they are put back or deleted for good.",
+      "emptyTitle": "Empty the trash?",
+      "emptyMessage": "Every entry ({count}) is deleted for good. This cannot be undone.",
+      "removeTitle": "Delete {name} for good?",
+      "removeMessage": "\"{name}\" is deleted for good. This cannot be undone.",
+      "searchLabel": "Search the trash",
+      "searchPlaceholder": "Search",
+      "searchClear": "Clear search",
+      "matches": "{count} match(es)",
+      "noMatches": "No entries matching {query}.",
+      "selectAll": "Select every entry shown",
+      "selectRow": "Select {name}",
+      "selected": "{count} selected",
+      "restoreSelected": "Put back selected",
+      "deleteSelected": "Delete selected for good",
+      "restoredBatch": "Put {count} entry(s) back.",
+      "restoredBatchSkipped": "Put {count} entry(s) back; {skipped} had no known origin and stayed in the trash.",
+      "restoredBatchPartial": "Put {restored} entry(s) back; {failed} could not be put back.",
+      "removedBatch": "Deleted {count} entry(s) for good.",
+      "removedBatchPartial": "Deleted {removed} entry(s) for good; {failed} could not be deleted.",
+      "removeSelectedTitle": "Delete {count} entry(s) for good?",
+      "removeSelectedMessage": "Every one of the {count} selected entries is deleted for good. This cannot be undone."
+    },
+    "notices": {
+      "title": "Notifications",
+      "bell": "Notifications",
+      "empty": "Nothing has happened.",
+      "clear": "Clear all",
+      "clearTitle": "Clear all notifications?",
+      "clearMessage": "Every notice is removed from the list. What this desktop has already read stays read.",
+      "clearConfirm": "Clear",
+      "group": {
+        "transfer": "Transfers",
+        "container": "Containers",
+        "image": "Images",
+        "tail": "Log tracking",
+        "power": "System",
+        "browser": "Browser handover",
+        "service": "Services",
+        "forward": "Forwards",
+        "editor": "Editor"
+      },
+      "transfer": {
+        "doneUpload": "Upload finished",
+        "doneDownload": "Download finished",
+        "failedUpload": "Upload failed",
+        "failedDownload": "Download failed",
+        "detail": "{name}"
+      },
+      "tail": {
+        "ended": "Log tracking ended",
+        "failed": "Log tracking ended with an error",
+        "detail": "{path}",
+        "error": "{path}: {error}"
+      },
+      "container": {
+        "ended": "Container task finished",
+        "failed": "Container task failed",
+        "error": "{error}",
+        "yielded": "Event following paused to free a channel"
+      },
+      "image": {
+        "update": "Image update available",
+        "updateDetail": "{image}"
+      },
+      "power": {
+        "issuedReboot": "{name} was asked to reboot.",
+        "issuedShutdown": "{name} was asked to shut down."
+      },
+      "service": {
+        "issued": "Service {unit} was asked to {verb}."
+      },
+      "forward": {
+        "opened": "Forward opened",
+        "stopped": "Forward stopped",
+        "detail": "{bind}",
+        "remoteDetail": "{bind} (on the server)"
+      },
+      "deepLink": {
+        "missing": "The desktop this link asked for is not in the library ({id})."
+      },
+      "editor": {
+        "saved": "Saved",
+        "savedDetail": "{name}",
+        "copy": "Saved a copy",
+        "copyDetail": "{name}",
+        "conflict": "Save refused: the file changed",
+        "conflictDetail": "{name}"
+      }
+    },
+    "system": {
+      "title": "System panel",
+      "refresh": "Read the machine again",
+      "servicesSummary": {
+        "running": "{count} running",
+        "failed": "{count} failed",
+        "inactive": "{count} inactive",
+        "filterHint": "Show the failed units only; press again to see every unit.",
+        "notRunningHint": "Show only the units that are not running; press again to see every unit.",
+        "notRunning": "{count} not running"
+      },
+      "servicesSearch": {
+        "placeholder": "Filter units by name or description",
+        "clear": "Clear the filter",
+        "noMatch": "No unit matches this filter.",
+        "matched": "{count} of {total} units"
+      },
+      "sections": {
+        "services": "Services",
+        "disks": "Disks",
+        "accounts": "Accounts",
+        "network": "Network",
+        "crontab": "Scheduled jobs",
+        "logins": "Logins",
+        "journal": "Journal"
+      },
+      "facts": {
+        "distribution": "Distribution",
+        "kernel": "Kernel",
+        "uptime": "Uptime",
+        "timezone": "Timezone"
+      },
+      "uptime": {
+        "days": "{days}d {hours}h",
+        "hours": "{hours}h {minutes}m",
+        "minutes": "{minutes}m"
+      },
+      "services": {
+        "name": "Unit",
+        "load": "Load",
+        "active": "Active",
+        "sub": "Sub",
+        "boot": "Enabled at boot",
+        "description": "Description",
+        "empty": "This host did not report any services — a container without systemd answers nothing here.",
+        "actions": "Actions"
+      },
+      "disks": {
+        "name": "Device",
+        "size": "Size",
+        "kind": "Type",
+        "filesystem": "Filesystem",
+        "mount": "Mounted at",
+        "model": "Model",
+        "empty": "This host did not report any block devices."
+      },
+      "accounts": {
+        "user": "Account",
+        "uid": "UID",
+        "gid": "GID",
+        "home": "Home",
+        "shell": "Shell",
+        "loggedIn": "Logged in",
+        "online": "online",
+        "empty": "This host did not report any accounts."
+      },
+      "network": {
+        "interfaces": "Interfaces",
+        "name": "Interface",
+        "state": "State",
+        "addresses": "Addresses",
+        "traffic": "Sent / received",
+        "routes": "Routes",
+        "direct": "direct",
+        "dns": "DNS resolvers",
+        "noDns": "No resolver was reported.",
+        "empty": "This host did not report any interfaces.",
+        "noRoutes": "This host did not report any routes.",
+        "firewall": "Firewall",
+        "firewallOn": "enabled",
+        "firewallOff": "disabled",
+        "firewallMissing": "No supported firewall was found on this host."
+      },
+      "crontab": {
+        "hint": "The account's crontab, exactly as the host stores it.",
+        "empty": "This account has no scheduled jobs."
+      },
+      "logins": {
+        "user": "Account",
+        "tty": "TTY",
+        "from": "From",
+        "start": "Started",
+        "status": "Duration",
+        "empty": "This host reported no logins."
+      },
+      "journal": {
+        "tail": "The last {count} lines",
+        "more": "Read more",
+        "empty": "The journal has nothing to show.",
+        "unavailable": "This host has no readable journal — a container without systemd answers nothing here.",
+        "unitPlaceholder": "Unit, e.g. sshd.service",
+        "level": "Level",
+        "anyLevel": "Every level",
+        "apply": "Read with these filters",
+        "keyword": "Search the messages",
+        "matched": "{count} of {total} lines",
+        "noMatch": "None of the lines this read returned match the search.",
+        "levels": {
+          "err": "Errors and worse",
+          "warn": "Warnings and worse",
+          "info": "Info and worse",
+          "debug": "Everything"
+        }
+      },
+      "serviceActions": {
+        "start": "Start",
+        "restart": "Restart",
+        "stop": "Stop",
+        "enable": "Enable at boot",
+        "disable": "Disable at boot",
+        "issued": "Asked the machine to {verb} {unit}.",
+        "stopTitle": "Stop {unit}?",
+        "stopMessage": "The service stops now, and whatever it was serving stops with it. The policy decision for this machine applies.",
+        "stopConfirm": "Stop service",
+        "actionFailed": "The machine did not accept that."
+      }
+    },
+    "hosted": {
+      "title": "{name} is open in a browser tab.",
+      "urlLabel": "Handover URL",
+      "copy": "Copy the URL",
+      "copied": "The URL is on the clipboard.",
+      "copyFailed": "The URL could not be copied.",
+      "explanation": "The browser tab draws this desktop; the connection stays with the application here, and closing that tab does not end it. The host stops itself when the last browser session leaves — taking the URL again starts it, possibly on another port.",
+      "refresh": "Take the URL again",
+      "takeBack": "Take back into the app"
+    }
+  }
+}

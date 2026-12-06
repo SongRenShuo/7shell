@@ -37,6 +37,7 @@ import {
   MONITOR_HISTORY,
   MONITOR_MAX_GAP_MS,
   MONITOR_POLL_MS,
+  MONITOR_REPORT_HISTORY,
   PROCESS_PAGE_LIMIT,
   PROCESS_POLL_MS,
   SOCKET_POLL_MS,
@@ -430,6 +431,239 @@ describe("what a sample becomes", () => {
   });
 });
 
+/**
+ * The report window's own charts: the readings the page draws, which are gathered from samples the
+ * store already took. The discipline they answer to is the panel's — an interval that cannot be
+ * measured sends no point, a hidden document sends no sample at all, and a chart that ran out of
+ * room keeps only what is newest.
+ */
+describe("the report window's charts", () => {
+  /**
+   * The samples are taken on the pump's own clock, and the pump asks the document whether anybody
+   * is looking before each one. These overlays answer for the document, the way the overview spec's
+   * visibility tests do; `showDocument` puts it back so the rest of the file sees a seen page.
+   */
+  function hideDocument(): void {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    Object.defineProperty(document, "hidden", { value: true, configurable: true });
+  }
+
+  function showDocument(): void {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    Object.defineProperty(document, "hidden", { value: false, configurable: true });
+  }
+
+  /** A sampler whose readings march: each answer a poll later, its counters a little busier. */
+  function marchingSampler(sample: typeof monitorSampleMock): void {
+    let at = 1_700_000_000_000;
+    let totalTicks = 1_000;
+    let idleTicks = 800;
+    sample.mockImplementation(async () => {
+      at += MONITOR_POLL_MS;
+      totalTicks += 200;
+      idleTicks += 100;
+      return metrics({ sampledAt: at, cpu: cpuCounters(totalTicks, idleTicks) });
+    });
+  }
+
+  it("starts the memory chart on the first sample and the processor chart on the second", async () => {
+    workspaceWith([session], () => "t1");
+    monitorSampleMock.mockResolvedValueOnce(metrics());
+    monitorSampleMock.mockResolvedValueOnce(
+      metrics({
+        sampledAt: 1_700_000_000_000 + MONITOR_POLL_MS,
+        cpu: cpuCounters(1200, 900),
+        memory: {
+          totalBytes: 8_000_000_000,
+          availableBytes: 3_200_000_000,
+          swapTotalBytes: 2_000_000_000,
+          swapFreeBytes: 2_000_000_000,
+        },
+      }),
+    );
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await settle();
+
+    expect(monitor.cpuHistory, "one sample is no interval").toEqual([]);
+    expect(monitor.memoryHistory, "memory is a level: one sample is a whole reading").toEqual([50]);
+
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS);
+
+    expect(monitor.cpuHistory).toEqual([50]);
+    expect(monitor.memoryHistory).toEqual([50, 60]);
+
+    monitor.stop();
+  });
+
+  it("skips a processor point rather than drawing a fake zero across a gap", async () => {
+    workspaceWith([session], () => "t1");
+    monitorSampleMock.mockResolvedValueOnce(metrics());
+    monitorSampleMock.mockResolvedValueOnce(
+      metrics({
+        sampledAt: 1_700_000_000_000 + MONITOR_MAX_GAP_MS * 10,
+        cpu: cpuCounters(1200, 900),
+      }),
+    );
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS);
+
+    expect(monitor.cpuPercent).toBeNull();
+    expect(monitor.cpuHistory, "an interval that cannot be measured joins no chart").toEqual([]);
+    expect(monitor.memoryHistory.length, "the level stood still, and is still a reading").toBe(2);
+
+    monitor.stop();
+  });
+
+  it("keeps only the newest readings the charts have room for", async () => {
+    workspaceWith([session], () => "t1");
+    marchingSampler(monitorSampleMock);
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS * (MONITOR_REPORT_HISTORY + 5));
+
+    expect(monitor.cpuHistory.length).toBe(MONITOR_REPORT_HISTORY);
+    expect(monitor.memoryHistory.length).toBe(MONITOR_REPORT_HISTORY);
+    expect(
+      monitor.cpuHistory.every((point) => point === 50),
+      "every point is a real reading",
+    ).toBe(true);
+
+    monitor.stop();
+  });
+
+  /**
+   * The report's network chart, which has its own pair of buffers rather than a view of the panel's
+   * ring. Two claims: both directions are kept, and they are kept at the report's own length so the
+   * three charts beside each other span the same span of time.
+   */
+  it("keeps the chosen interface's two directions at the report's own length", async () => {
+    workspaceWith([session], () => "t1");
+    // A sampler whose counters march, so every interval produces a real rate in both directions —
+    // a constant counter would produce zeroes, which are readings but not distinguishable ones.
+    let at = 1_700_000_000_000;
+    let carried = 1_000_000;
+    monitorSampleMock.mockImplementation(async () => {
+      at += MONITOR_POLL_MS;
+      carried += 1_000_000;
+      return metrics({
+        sampledAt: at,
+        cpu: cpuCounters(1_000, 800),
+        network: [{ name: "eth0", receivedBytes: carried, transmittedBytes: carried / 2 }],
+      });
+    });
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS * (MONITOR_REPORT_HISTORY + 5));
+
+    expect(monitor.receivedHistory.length, "the report's ring, not the panel's").toBe(MONITOR_REPORT_HISTORY);
+    expect(monitor.transmittedHistory.length).toBe(MONITOR_REPORT_HISTORY);
+    expect(monitor.receivedHistory.length, "twice the panel's ring").toBeGreaterThan(MONITOR_HISTORY);
+    expect(
+      monitor.transmittedHistory.every((point) => point > 0),
+      "every point is a measured rate",
+    ).toBe(true);
+
+    monitor.stop();
+  });
+
+  it("restarts the network chart over a gap it did not see", async () => {
+    workspaceWith([session], () => "t1");
+    monitorSampleMock.mockResolvedValueOnce(metrics());
+    monitorSampleMock.mockResolvedValueOnce(
+      metrics({
+        sampledAt: 1_700_000_000_000 + MONITOR_MAX_GAP_MS * 10,
+        network: [{ name: "eth0", receivedBytes: 9_000_000, transmittedBytes: 9_000_000 }],
+      }),
+    );
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS);
+
+    expect(monitor.receivedHistory, "a gap is not a rate, and joins no chart").toEqual([]);
+    expect(monitor.transmittedHistory).toEqual([]);
+
+    monitor.stop();
+  });
+
+  it("stops adding readings while nobody looks, and resumes when somebody does", async () => {
+    workspaceWith([session], () => "t1");
+    marchingSampler(monitorSampleMock);
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS * 3);
+    const sampled = monitorSampleMock.mock.calls.length;
+    expect(sampled, "the first sample and three on the clock").toBe(4);
+    expect(monitor.cpuHistory.length).toBe(3);
+    expect(monitor.memoryHistory.length).toBe(4);
+
+    hideDocument();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS * 5);
+
+    expect(monitorSampleMock.mock.calls.length, "a hidden document is asked for nothing").toBe(sampled);
+    expect(monitor.cpuHistory.length, "and its charts stand still").toBe(3);
+    expect(monitor.memoryHistory.length).toBe(4);
+
+    showDocument();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS);
+
+    expect(monitorSampleMock.mock.calls.length, "the next tick samples again").toBe(sampled + 1);
+    expect(monitor.cpuHistory.length, "and the charts pick up where they stopped").toBe(4);
+    expect(monitor.memoryHistory.length).toBe(5);
+
+    monitor.stop();
+    showDocument();
+  });
+
+  it("loses its charts with the connection, as it loses every other reading", async () => {
+    workspaceWith([session], () => "t1");
+    marchingSampler(monitorSampleMock);
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(MONITOR_POLL_MS * 2);
+    expect(monitor.cpuHistory.length).toBeGreaterThan(0);
+
+    terminalTabs()[0]!.status = "ended";
+    await settle();
+
+    expect(monitor.cpuHistory).toEqual([]);
+    expect(monitor.memoryHistory).toEqual([]);
+
+    monitor.stop();
+  });
+});
+
+describe("the retry", () => {
+  it("asks for a sample when a page retries", async () => {
+    workspaceWith([session], () => "t1");
+    monitorSampleMock.mockResolvedValue(metrics());
+
+    const monitor = useMonitorStore();
+    monitor.retry();
+    await settle();
+
+    expect(monitorSampleMock).toHaveBeenCalledTimes(1);
+    expect(monitor.sample?.hostname).toBe("web-1");
+  });
+
+  it("retries nothing when there is no connection to sample", async () => {
+    const monitor = useMonitorStore();
+    monitor.retry();
+    await settle();
+
+    expect(monitorSampleMock).not.toHaveBeenCalled();
+    expect(monitor.sample).toBeNull();
+  });
+});
+
 /** One listening socket, with the parts a test is not about filled in. */
 function listening(overrides: Partial<SocketRow> = {}): SocketRow {
   return {
@@ -697,5 +931,230 @@ describe("the process page", () => {
 
     expect(monitorProcessesMock).not.toHaveBeenCalled();
     expect(monitor.processes).toEqual([]);
+  });
+});
+
+describe("following the workbench on screen", () => {
+  /** A Linux desktop session: an SSH session underneath, a workbench on top. */
+  const desk: Session = { ...session, id: "desk-1", name: "lab desk", protocol: "linuxDesk" };
+
+  /** Puts a workbench tab in the workspace and makes it the one on screen. */
+  function workspaceWithWorkbench(handle: string | null): void {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({
+      kind: "workbench",
+      id: "tab-workbench",
+      session: desk,
+      handle,
+      failure: null,
+    });
+    terminals.activate("tab-workbench");
+  }
+
+  it("rides the workbench's own connection while the workbench is on screen", async () => {
+    workspaceWithWorkbench("w1");
+    monitorSampleMock.mockResolvedValue(metrics());
+
+    const monitor = useMonitorStore();
+    expect(monitor.target?.handle).toBe("w1");
+    expect(monitor.available, "a workbench is a real channel to sample").toBe(true);
+
+    monitor.start();
+    await settle();
+    expect(monitorSampleMock).toHaveBeenCalledWith("w1");
+
+    monitor.stop();
+  });
+
+  it("takes the terminal's handle when a terminal of the same session is on screen instead", async () => {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({
+      kind: "workbench",
+      id: "tab-workbench",
+      session: desk,
+      handle: "w1",
+      failure: null,
+    });
+    terminals.tabs.push({
+      kind: "terminal",
+      id: "tab-terminal",
+      session: desk,
+      handle: "t1",
+      status: "open",
+      failure: null,
+      panel: null,
+    });
+    terminals.activate("tab-terminal");
+
+    const monitor = useMonitorStore();
+    expect(monitor.target?.handle, "the terminal is what is being looked at").toBe("t1");
+    expect(monitor.target?.sessionId).toBe(desk.id);
+  });
+
+  it("has nothing to sample when the workbench's connection is gone", () => {
+    workspaceWithWorkbench(null);
+
+    const monitor = useMonitorStore();
+    expect(monitor.target).toBeNull();
+    expect(monitor.available).toBe(false);
+  });
+
+  it("keeps sampling through the workbench while a page about the host is on screen", () => {
+    workspaceWithWorkbench("w1");
+    const terminals = useTerminalsStore();
+    // A page opened beside the desktop: it holds no handle of its own, so the desktop's connection
+    // is the one that answers — otherwise the process page would be blank on the one session whose
+    // front page is a desktop and which has no terminal tab at all.
+    terminals.tabs.push({ kind: "inspect", view: "processes", id: "tab-processes", session: desk });
+    terminals.activate("tab-processes");
+
+    const monitor = useMonitorStore();
+    expect(monitor.target?.handle, "the desktop's own connection answers the page").toBe("w1");
+    expect(monitor.available).toBe(true);
+  });
+});
+
+describe("a container shell on screen", () => {
+  /**
+   * What the backend answers when a command is asked of an exec channel, as the session catalog
+   * refuses it: the red banner the panel used to wear whenever a container shell was the tab on
+   * screen. Every case below keeps it queued, so a road that reaches the backend fails the test
+   * twice over — once for the call it made, once for the failure it drew.
+   */
+  const refused: unknown = {
+    version: 1,
+    code: "APP-UNSUPPORTED",
+    messageKey: "errors.app.unsupported",
+    messageParams: {},
+    origin: { subsystem: "app" },
+    outcome: "unknown",
+  };
+
+  /** A Linux desktop session: an SSH session underneath, a workbench on top. */
+  const desk: Session = { ...session, id: "desk-1", name: "lab desk", protocol: "linuxDesk" };
+
+  /**
+   * The shell the Docker manager opens in one container: an ordinary terminal tab carrying the
+   * desk's own session, whose handle is an exec channel the backend opened for one command —
+   * exactly what `openHandle` produces.
+   */
+  function openContainerShell(): void {
+    useTerminalsStore().tabs.push({
+      kind: "terminal",
+      id: "tab-container-shell",
+      session: desk,
+      handle: "exec-1",
+      status: "open",
+      failure: null,
+      panel: null,
+      channel: "exec",
+    });
+  }
+
+  /** The desk's workbench, a container shell on top of it, and the shell made the tab on screen. */
+  function workspaceWithContainerShell(): void {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({ kind: "workbench", id: "tab-workbench", session: desk, handle: "w1", failure: null });
+    openContainerShell();
+    terminals.activate("tab-container-shell");
+  }
+
+  it("is nothing the monitor can follow: the panel goes quiet and nothing is asked", () => {
+    workspaceWithContainerShell();
+
+    const monitor = useMonitorStore();
+    expect(monitor.target, "a container shell has no connection a sample can ride").toBeNull();
+    expect(monitor.available, "so the panel is not mounted over it").toBe(false);
+  });
+
+  it("asks nothing of the exec channel, and draws no failure", async () => {
+    workspaceWithContainerShell();
+    monitorSampleMock.mockRejectedValue(refused);
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await settle();
+    monitor.stop();
+
+    expect(monitorSampleMock).not.toHaveBeenCalledWith("exec-1");
+    expect(
+      monitorSampleMock,
+      "and nothing else either — the tab on screen cannot host a sample",
+    ).not.toHaveBeenCalled();
+    expect(monitor.failure, "so there is no red banner").toBeNull();
+    expect(monitor.sample).toBeNull();
+  });
+
+  it("samples the desk's own connection again once the workbench is the tab on screen", async () => {
+    workspaceWithContainerShell();
+    monitorSampleMock.mockResolvedValue(metrics());
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await settle();
+    expect(monitorSampleMock).not.toHaveBeenCalled();
+
+    useTerminalsStore().activate("tab-workbench");
+    await settle();
+
+    expect(monitorSampleMock).toHaveBeenCalledTimes(1);
+    expect(monitorSampleMock).toHaveBeenCalledWith("w1");
+    expect(monitor.available, "the panel is back").toBe(true);
+    expect(monitor.sample?.hostname).toBe("web-1");
+    expect(monitor.failure, "and no refusal is left over from the container shell").toBeNull();
+    monitor.stop();
+  });
+
+  it("reads through the session's own shell even while a container shell sits beside it", () => {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({ kind: "workbench", id: "tab-workbench", session: desk, handle: "w1", failure: null });
+    // First in the strip: the container shell was opened before the ordinary terminal, so the
+    // first open terminal of the session used to be the one handle that cannot carry a sample.
+    openContainerShell();
+    terminals.tabs.push({
+      kind: "terminal",
+      id: "tab-ssh",
+      session: desk,
+      handle: "t1",
+      status: "open",
+      failure: null,
+      panel: null,
+    });
+    terminals.activate("tab-ssh");
+
+    const monitor = useMonitorStore();
+    expect(monitor.target?.handle, "the shell that can carry a sample is the one followed").toBe("t1");
+    expect(monitor.available).toBe(true);
+  });
+
+  it("keeps riding the workbench while the manager's window sits over the desktop", () => {
+    const terminals = useTerminalsStore();
+    terminals.tabs.push({ kind: "workbench", id: "tab-workbench", session: desk, handle: "w1", failure: null });
+    // The Docker manager: a container tab of the desk's own session, drawn as a window — it never
+    // takes the active tab with it, so the desktop underneath is still what is being looked at.
+    terminals.tabs.push({ kind: "container", id: "tab-docker", session: desk, connectionId: "conn-1", windowed: true });
+    openContainerShell();
+    terminals.activate("tab-workbench");
+
+    const monitor = useMonitorStore();
+    expect(monitor.target?.handle, "the desktop's own connection is on screen").toBe("w1");
+    expect(monitor.available).toBe(true);
+  });
+
+  it("stays quiet when the container shell on screen ends", async () => {
+    workspaceWithContainerShell();
+    monitorSampleMock.mockRejectedValue(refused);
+
+    const monitor = useMonitorStore();
+    monitor.start();
+    await settle();
+
+    terminalTabs()[0]!.status = "ended";
+    await settle();
+
+    expect(monitor.target).toBeNull();
+    expect(monitor.available).toBe(false);
+    expect(monitor.failure, "a dead exec channel is not a refusal worth drawing").toBeNull();
+    monitor.stop();
   });
 });

@@ -14,17 +14,20 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/runtime", () => ({ isDesktopRuntime: vi.fn(() => true) }));
 vi.mock("@/lib/backend/tauri", () => ({
   containerConnect: vi.fn(),
+  desktopEngineOpen: vi.fn(),
   containerDisconnect: vi.fn(async () => {}),
   containerList: vi.fn(async () => []),
   containerImages: vi.fn(async () => []),
   containerRuntimeInfo: vi.fn(),
   containerNamespaces: vi.fn(async () => []),
   containerSetNamespace: vi.fn(async () => {}),
-  containerAction: vi.fn(async () => {}),
+  containerAction: vi.fn(async () => "done"),
   containerRename: vi.fn(async () => {}),
   containerCreate: vi.fn(async () => {}),
   containerInspect: vi.fn(),
   containerLogsStart: vi.fn(),
+  containerEventsStart: vi.fn(),
+  containerChannels: vi.fn(async () => null),
   containerStreamStop: vi.fn(async () => {}),
   containerExecOpen: vi.fn(),
   containerImageInspect: vi.fn(),
@@ -42,8 +45,10 @@ vi.mock("@/lib/backend/tauri", () => ({
 
 import {
   containerAction,
+  containerChannels,
   containerConnect,
   containerDisconnect,
+  containerEventsStart,
   containerImageCommit,
   containerImagePull,
   containerImages,
@@ -52,21 +57,33 @@ import {
   containerRuntimeInfo,
   containerSetNamespace,
   containerStreamStop,
+  desktopEngineOpen,
   onContainerStreamEnd,
   onContainerStreamLine,
 } from "@/lib/backend/tauri";
+import { normalizeShellError, type ShellError } from "@/lib/backend/errors";
+import type { Translate } from "@/i18n/errors";
 import {
   appendLogLine,
   applyImageProgress,
   CONTAINER_ACTIONS,
+  describeContainerError,
+  EVENT_RECONNECT_BASE_MS,
+  EVENT_RECONNECT_MAX_MS,
+  EVENT_REFRESH_DEBOUNCE_MS,
+  EVENTS_DEGRADED_POLL_MS,
+  eventMovesList,
+  eventsReconnectDelay,
   filterContainers,
   filterImages,
   imageProgressPercent,
   imageRef,
+  isBudgetRefusal,
   layerCounts,
   LOG_LINE_LIMIT,
   matchesImage,
   parseByteSize,
+  parseEngineEvent,
   relatedContainers,
   shortId,
   splitLogLine,
@@ -82,6 +99,7 @@ import {
 } from "@/stores/container";
 import type { ContainerTab } from "@/stores/terminals";
 import type {
+  ContainerActionOutcome,
   ContainerImage,
   ContainerRuntimeInfo,
   ContainerStreamEnd,
@@ -90,6 +108,7 @@ import type {
 } from "@/types/container";
 
 const connectMock = vi.mocked(containerConnect);
+const desktopEngineOpenMock = vi.mocked(desktopEngineOpen);
 const disconnectMock = vi.mocked(containerDisconnect);
 const listMock = vi.mocked(containerList);
 const imagesMock = vi.mocked(containerImages);
@@ -97,6 +116,8 @@ const infoMock = vi.mocked(containerRuntimeInfo);
 const namespaceSetMock = vi.mocked(containerSetNamespace);
 const actionMock = vi.mocked(containerAction);
 const logsStartMock = vi.mocked(containerLogsStart);
+const eventsStartMock = vi.mocked(containerEventsStart);
+const channelsMock = vi.mocked(containerChannels);
 const streamStopMock = vi.mocked(containerStreamStop);
 const pullMock = vi.mocked(containerImagePull);
 const commitMock = vi.mocked(containerImageCommit);
@@ -169,6 +190,33 @@ function tab(runtime: "docker" | "podman" | "nerdctl" | "wslc" = "docker"): Cont
   };
 }
 
+/** A desktop session's engine tab: no container settings of its own, so the runtime is Docker. */
+function desktopTab(): ContainerTab {
+  return {
+    kind: "container",
+    id: "tab-1",
+    session: {
+      id: "session-1",
+      name: "lab desktop",
+      protocol: "linuxDesk",
+      host: "desk.test",
+      port: 22,
+      user: "root",
+      auth: { method: "password", hasSecret: true },
+      terminal: {
+        terminalType: "xterm-256color",
+        keepaliveSeconds: 0,
+        encoding: "utf-8",
+        backspace: "del",
+        forwardAgent: false,
+        record: false,
+      },
+      updatedAt: 0,
+    },
+    connectionId: null,
+  };
+}
+
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void } {
   let resolve: (value: T) => void = () => {};
   let reject: (reason: unknown) => void = () => {};
@@ -189,10 +237,12 @@ beforeEach(() => {
   vi.clearAllMocks();
 
   connectMock.mockResolvedValue("conn-1");
+  desktopEngineOpenMock.mockResolvedValue("conn-1");
   listMock.mockResolvedValue([container()]);
   imagesMock.mockResolvedValue([image()]);
   infoMock.mockResolvedValue(runtimeInfo());
   logsStartMock.mockResolvedValue("log-1");
+  eventsStartMock.mockResolvedValue("events-1");
   pullMock.mockResolvedValue("pull-1");
   streamStopMock.mockResolvedValue(undefined);
 
@@ -221,11 +271,11 @@ function emitLine(streamId: string, line: string): void {
   lineListener({ streamId, line });
 }
 
-function emitEnd(streamId: string, error?: string): void {
+function emitEnd(streamId: string, error?: string, yielded?: string): void {
   if (!endListener) {
     throw new Error("the store never subscribed to stream ends");
   }
-  endListener({ streamId, error });
+  endListener({ streamId, error, yielded });
 }
 
 describe("container store connection", () => {
@@ -252,6 +302,34 @@ describe("container store connection", () => {
     await engine.connect(opened);
 
     expect(connectMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a desktop session's engine on the connection the session already holds", async () => {
+    const engine = useContainerStore();
+    const opened = desktopTab();
+
+    await engine.connect(opened);
+
+    // A desktop session is already connected — the workbench holds that connection — so the engine
+    // rides it rather than the session being asked to connect again as a container session is.
+    expect(desktopEngineOpenMock).toHaveBeenCalledWith("session-1");
+    expect(connectMock).not.toHaveBeenCalled();
+    expect(opened.connectionId).toBe("conn-1");
+    expect(engine.sessionFor("tab-1")?.connectionId).toBe("conn-1");
+    expect(engine.sessionFor("tab-1")?.runtime).toBe("docker");
+    expect(engine.sessionFor("tab-1")?.containers).toHaveLength(1);
+  });
+
+  it("a desktop session's refusal lands on the session like a container session's does", async () => {
+    const engine = useContainerStore();
+    const opened = desktopTab();
+    desktopEngineOpenMock.mockRejectedValueOnce(new Error("no engine"));
+
+    await engine.connect(opened);
+
+    expect(engine.sessionFor("tab-1")?.connectionId).toBeNull();
+    expect(engine.sessionFor("tab-1")?.error?.code).toBe("APP-INTERNAL");
+    expect(opened.connectionId).toBeNull();
   });
 
   it("lets go of a connection that answered after its tab had gone", async () => {
@@ -366,6 +444,278 @@ describe("container store streams", () => {
   });
 });
 
+describe("the engine's event stream", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Lets the store's un-awaited event open finish: its chain is microtasks only. */
+  async function flushOpens(): Promise<void> {
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  function infoWithEvents(): ContainerRuntimeInfo {
+    return { ...runtimeInfo(), eventsAvailable: true };
+  }
+
+  it("follows an engine that has events: subscribes once, realigns on open, and refreshes after a burst", async () => {
+    infoMock.mockResolvedValue(infoWithEvents());
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+
+    expect(eventsStartMock).toHaveBeenCalledTimes(1);
+    expect(eventsStartMock).toHaveBeenCalledWith("conn-1");
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBe("events-1");
+    const readsAfterConnect = listMock.mock.calls.length;
+
+    // A burst of events (one restart dies and is destroyed) is one read, not one per event.
+    emitLine("events-1", JSON.stringify({ eventType: "container", action: "die", id: "abc" }));
+    emitLine("events-1", JSON.stringify({ eventType: "container", action: "destroy", id: "abc" }));
+    expect(listMock.mock.calls.length, "the burst has not settled yet").toBe(readsAfterConnect);
+    await vi.advanceTimersByTimeAsync(EVENT_REFRESH_DEBOUNCE_MS + 10);
+    expect(listMock.mock.calls.length).toBe(readsAfterConnect + 1);
+
+    // An image event names nothing a container row shows, so the list does not move for it.
+    emitLine("events-1", JSON.stringify({ eventType: "image", action: "pull", id: "sha256:beef" }));
+    await vi.advanceTimersByTimeAsync(EVENT_REFRESH_DEBOUNCE_MS + 10);
+    expect(listMock.mock.calls.length).toBe(readsAfterConnect + 1);
+  });
+
+  it("reconnects an ended stream with a growing delay and realigns once it is back", async () => {
+    infoMock.mockResolvedValue(infoWithEvents());
+    eventsStartMock.mockClear();
+    eventsStartMock.mockResolvedValueOnce("events-1").mockResolvedValueOnce("events-2");
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+
+    emitEnd("events-1");
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBeNull();
+
+    // The first wait is the base: nothing happens just before it, the ask goes out at it.
+    await vi.advanceTimersByTimeAsync(EVENT_RECONNECT_BASE_MS - 10);
+    expect(eventsStartMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(eventsStartMock).toHaveBeenCalledTimes(2);
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBe("events-2");
+    // The read that converges what the broken stream missed is forced, even over a read in flight.
+    expect(listMock).toHaveBeenCalledWith("conn-1");
+  });
+
+  it("an engine without the events bit is never asked, and never becomes a poll", async () => {
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+
+    expect(eventsStartMock).not.toHaveBeenCalled();
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBeNull();
+    expect(engine.sessionFor("tab-1")?.error).toBeNull();
+  });
+
+  it("lets go of the stream and its timers when the tab goes away", async () => {
+    infoMock.mockResolvedValue(infoWithEvents());
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+
+    engine.forget("tab-1");
+    await vi.advanceTimersByTimeAsync(EVENT_RECONNECT_MAX_MS * 2);
+
+    expect(streamStopMock).toHaveBeenCalledWith("events-1");
+    expect(eventsStartMock, "no reconnect after the session is gone").toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the events stream under the channel budget", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Lets the store's un-awaited event open finish: its chain is microtasks only. */
+  async function flushOpens(): Promise<void> {
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  function infoWithEvents(): ContainerRuntimeInfo {
+    return { ...runtimeInfo(), eventsAvailable: true };
+  }
+
+  /** The envelope a budget refusal travels as: the arithmetic rides the message params. */
+  function budgetRefusal(): ShellError {
+    return normalizeShellError(
+      {
+        code: "SSH-CHANNEL-REFUSED",
+        messageKey: "errors.ssh.channelRefused",
+        messageParams: { host: "host.example", port: "22", held: "8", limit: "8" },
+        detail: "a channel for the engine's events was refused by this build's own channel budget",
+        diagnostics: { held: "8", limit: "8", holders: "logs:8" },
+        origin: { subsystem: "ssh" },
+      },
+      "container_events_start",
+    );
+  }
+
+  it("a yielded end degrades to the polling refresh and never reconnects on its own", async () => {
+    infoMock.mockResolvedValue(infoWithEvents());
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBe("events-1");
+
+    // The backend spent the events stream's channel on something else: the end event says which
+    // holder went, and the answer is the polling refresh, not a reconnect into a full budget.
+    emitEnd("events-1", undefined, "events");
+    expect(engine.sessionFor("tab-1")?.eventsDegraded).toBe(true);
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBeNull();
+    const readsAtDegrade = listMock.mock.calls.length;
+
+    // Six poll intervals fit in the old reconnect ceiling; not one reconnect happens in them.
+    const waits = (EVENT_RECONNECT_MAX_MS * 2) / EVENTS_DEGRADED_POLL_MS;
+    await vi.advanceTimersByTimeAsync(EVENT_RECONNECT_MAX_MS * 2);
+    expect(eventsStartMock, "nothing reconnects on its own").toHaveBeenCalledTimes(1);
+    expect(listMock.mock.calls.length).toBe(readsAtDegrade + waits);
+
+    // The degraded refresh stands in for the engine's push: one read per interval.
+    await vi.advanceTimersByTimeAsync(EVENTS_DEGRADED_POLL_MS);
+    expect(listMock.mock.calls.length).toBe(readsAtDegrade + waits + 1);
+  });
+
+  it("a budget refusal on the stream's own open degrades the same way", async () => {
+    infoMock.mockResolvedValue(infoWithEvents());
+    eventsStartMock.mockRejectedValueOnce(budgetRefusal());
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+
+    expect(engine.sessionFor("tab-1")?.eventsDegraded).toBe(true);
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(EVENT_RECONNECT_MAX_MS * 2);
+    expect(eventsStartMock, "the backoff is not walked into the same wall").toHaveBeenCalledTimes(1);
+    expect(listMock.mock.calls.length, "the polling refresh covers what the stream would have").toBeGreaterThan(1);
+  });
+
+  it("a refusal that is not the budget's keeps the reconnect backoff", async () => {
+    infoMock.mockResolvedValue(infoWithEvents());
+    eventsStartMock.mockClear();
+    eventsStartMock
+      .mockRejectedValueOnce(
+        normalizeShellError({ code: "SSH-UNREACHABLE", messageKey: "errors.ssh.unreachable" }, "c"),
+      )
+      .mockResolvedValueOnce("events-2");
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+
+    expect(engine.sessionFor("tab-1")?.eventsDegraded).toBe(false);
+    await vi.advanceTimersByTimeAsync(EVENT_RECONNECT_BASE_MS);
+    expect(eventsStartMock).toHaveBeenCalledTimes(2);
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBe("events-2");
+    expect(engine.sessionFor("tab-1")?.eventsDegraded).toBe(false);
+  });
+
+  it("a stream that comes back ends the degraded stretch with it", async () => {
+    infoMock.mockResolvedValue(infoWithEvents());
+    eventsStartMock.mockRejectedValueOnce(budgetRefusal()).mockResolvedValueOnce("events-2");
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await flushOpens();
+    expect(engine.sessionFor("tab-1")?.eventsDegraded).toBe(true);
+    const readsAfterDegrade = listMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(EVENTS_DEGRADED_POLL_MS);
+    expect(listMock.mock.calls.length).toBeGreaterThan(readsAfterDegrade);
+
+    // The person closed other streams and says so: the resume opens the stream again, and the
+    // polling refresh stops standing in.
+    eventsStartMock.mockClear();
+    listMock.mockClear();
+    engine.resumeEventsStream("tab-1");
+    await flushOpens();
+    expect(eventsStartMock).toHaveBeenCalledTimes(1);
+    expect(engine.sessionFor("tab-1")?.eventsStreamId).toBe("events-2");
+    expect(engine.sessionFor("tab-1")?.eventsDegraded).toBe(false);
+
+    const readsAfterResume = listMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(EVENTS_DEGRADED_POLL_MS * 2);
+    expect(listMock.mock.calls.length, "the engine's push is back, so no poll refresh runs beside it").toBe(
+      readsAfterResume,
+    );
+  });
+
+  it("answers the budget question for the view that is about to open several streams", async () => {
+    channelsMock.mockResolvedValue({ limit: 8, held: 5, free: 3, holders: [{ kind: "logs", held: 5 }] });
+    const engine = useContainerStore();
+    await engine.connect(tab());
+
+    const budget = await engine.channels("tab-1");
+    expect(budget).toEqual({ limit: 8, held: 5, free: 3, holders: [{ kind: "logs", held: 5 }] });
+
+    // An engine on this machine holds no channels: the backend answers null, and so does a tab
+    // that has nothing to ask about.
+    channelsMock.mockResolvedValue(null);
+    expect(await engine.channels("tab-1")).toBeNull();
+    expect(await engine.channels("tab-that-never-was")).toBeNull();
+  });
+});
+
+describe("budget refusal rendering", () => {
+  /** A translate that makes the key and its params visible in the answer. */
+  const translate: Translate = (key, params) => `${key}:${JSON.stringify(params ?? null)}`;
+
+  it("a budget refusal renders its own sentence with the arithmetic in it", () => {
+    const error = normalizeShellError(
+      {
+        code: "SSH-CHANNEL-REFUSED",
+        messageKey: "errors.ssh.channelRefused",
+        messageParams: { host: "h", port: "22", held: "8", limit: "8" },
+        origin: { subsystem: "ssh" },
+      },
+      "c",
+    );
+    expect(isBudgetRefusal(error)).toBe(true);
+    const described = describeContainerError(translate, error);
+    expect(described.message).toBe('container.errors.channelBudget:{"held":"8","limit":"8"}');
+    expect(described.code).toBe("SSH-CHANNEL-REFUSED");
+  });
+
+  it("a server refusal and every other error keep the sentences they always had", () => {
+    const serverRefusal = normalizeShellError(
+      {
+        code: "SSH-CHANNEL-REFUSED",
+        messageKey: "errors.ssh.channelRefused",
+        messageParams: { host: "h", port: "22" },
+        origin: { subsystem: "ssh" },
+      },
+      "c",
+    );
+    expect(isBudgetRefusal(serverRefusal)).toBe(false);
+    expect(describeContainerError(translate, serverRefusal).message).toBe(
+      'errors.ssh.channelRefused:{"host":"h","port":"22"}',
+    );
+
+    expect(isBudgetRefusal(new Error("nothing about channels"))).toBe(false);
+    const other = normalizeShellError(
+      {
+        code: "SSH-UNREACHABLE",
+        messageKey: "errors.ssh.unreachable",
+        messageParams: { host: "h", port: "22" },
+        origin: { subsystem: "ssh" },
+      },
+      "c",
+    );
+    expect(describeContainerError(translate, other).message).toBe('errors.ssh.unreachable:{"host":"h","port":"22"}');
+  });
+});
+
 describe("container store actions", () => {
   it("passes the acknowledgement of a destructive action through and reads the list again", async () => {
     const engine = useContainerStore();
@@ -387,6 +737,35 @@ describe("container store actions", () => {
       code: "APP-INTERNAL",
     });
     expect(engine.sessionFor("tab-1")?.error?.code).toBe("APP-INTERNAL");
+  });
+
+  it("a second ask for the same write while it is still on its way meets the first call", async () => {
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    let release: ((value: ContainerActionOutcome) => void) | undefined;
+    const gate = new Promise<ContainerActionOutcome>((resolve) => {
+      release = resolve;
+    });
+    actionMock.mockImplementationOnce(() => gate);
+
+    const first = engine.action("tab-1", "c1", CONTAINER_ACTIONS.stop, true);
+    const second = engine.action("tab-1", "c1", CONTAINER_ACTIONS.stop, true);
+    release?.("done");
+    await Promise.all([first, second]);
+
+    expect(actionMock, "a double click is one stop, not two").toHaveBeenCalledTimes(1);
+  });
+
+  it("a different container or a settled action still makes its own call", async () => {
+    const engine = useContainerStore();
+    await engine.connect(tab());
+    await engine.action("tab-1", "c1", CONTAINER_ACTIONS.stop, true);
+
+    await engine.action("tab-1", "c2", CONTAINER_ACTIONS.stop, true);
+    expect(actionMock).toHaveBeenCalledTimes(2);
+
+    await engine.action("tab-1", "c1", CONTAINER_ACTIONS.remove, true);
+    expect(actionMock).toHaveBeenCalledTimes(3);
   });
 
   it("switches namespace in the engine and reads both lists again", async () => {
@@ -543,6 +922,36 @@ describe("pure helpers", () => {
     expect(filterContainers(containers, { text: "0123456789abcdef" })).toHaveLength(1);
   });
 
+  it("keeps only the containers a network's or a volume's drawer named, by id", () => {
+    const web = container();
+    const worker = container({
+      id: "b0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      name: "worker",
+    });
+    const sidecar = container({
+      id: "c0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      name: "sidecar",
+    });
+    const containers = [web, worker, sidecar];
+
+    // The full id, which is what the engine's own inspect prints.
+    expect(filterContainers(containers, { ids: [web.id] }).map((entry) => entry.name)).toEqual(["web"]);
+    // The twelve characters a `ps` row carries: the match is a prefix either way, so a shorter
+    // wanted id still finds the row it names.
+    expect(filterContainers(containers, { ids: ["b0123456789a"] }).map((entry) => entry.name)).toEqual(["worker"]);
+    // Two ids keep two rows, in the list's own order rather than the array's.
+    expect(filterContainers(containers, { ids: [sidecar.id, web.id] }).map((entry) => entry.name)).toEqual([
+      "web",
+      "sidecar",
+    ]);
+    // An empty list is the jump itself — "nothing holds it" — not "no filter".
+    expect(filterContainers(containers, { ids: [] })).toHaveLength(0);
+    // Null is the absence of the jump, so everything stays.
+    expect(filterContainers(containers, { ids: null })).toHaveLength(3);
+    // The ids narrow beside the other filters rather than replacing them.
+    expect(filterContainers(containers, { ids: [web.id], state: "exited" })).toHaveLength(0);
+  });
+
   it("filters images by repository, tag or id and leaves them in order", () => {
     const images = [image(), image({ id: "sha256:beef", repository: "redis", tag: "7" })];
     expect(filterImages(images, "")).toHaveLength(2);
@@ -593,5 +1002,44 @@ describe("pure helpers", () => {
     }
     expect(buffer).toHaveLength(LOG_LINE_LIMIT);
     expect(buffer[0]).toBe("line 5");
+  });
+
+  it("bounds a merged view's entries the same way, whatever the entry carries", () => {
+    const buffer: { line: string; source: string | null }[] = [];
+    for (let index = 0; index < LOG_LINE_LIMIT + 5; index += 1) {
+      appendLogLine(buffer, { line: `line ${index}`, source: index % 2 === 0 ? "web" : null });
+    }
+    expect(buffer).toHaveLength(LOG_LINE_LIMIT);
+    expect(buffer[0]).toEqual({ line: "line 5", source: null });
+    expect(buffer[1]).toEqual({ line: "line 6", source: "web" });
+  });
+
+  it("reads an engine event off a stream line, and refuses one that names nothing", () => {
+    expect(parseEngineEvent('{"eventType":"container","action":"die","id":"abc","name":"web"}')).toEqual({
+      eventType: "container",
+      action: "die",
+      id: "abc",
+      name: "web",
+    });
+    expect(parseEngineEvent('{"id":"abc"}')).toEqual({ id: "abc" });
+    expect(parseEngineEvent("not json")).toBeNull();
+    expect(parseEngineEvent("{}")).toBeNull();
+    expect(parseEngineEvent('{"action":"die"}')).toBeNull();
+  });
+
+  it("lets a container event move the list and leaves every other kind alone", () => {
+    expect(eventMovesList({ eventType: "container", action: "die", id: "a" })).toBe(true);
+    // A runtime that says no kind at all is speaking its container stream by construction.
+    expect(eventMovesList({ action: "die", id: "a" })).toBe(true);
+    expect(eventMovesList({ eventType: "image", action: "pull", id: "sha256:beef" })).toBe(false);
+    expect(eventMovesList({ eventType: "network", action: "connect", id: "n1" })).toBe(false);
+  });
+
+  it("backs off an ended event stream geometrically, up to the ceiling", () => {
+    expect(eventsReconnectDelay(1)).toBe(EVENT_RECONNECT_BASE_MS);
+    expect(eventsReconnectDelay(2)).toBe(EVENT_RECONNECT_BASE_MS * 2);
+    expect(eventsReconnectDelay(3)).toBe(EVENT_RECONNECT_BASE_MS * 4);
+    expect(eventsReconnectDelay(6)).toBe(EVENT_RECONNECT_MAX_MS);
+    expect(eventsReconnectDelay(20)).toBe(EVENT_RECONNECT_MAX_MS);
   });
 });

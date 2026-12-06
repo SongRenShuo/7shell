@@ -8,12 +8,20 @@
       "title": "Hosts",
       "all": "All",
       "none": "None",
-      "empty": "No sessions saved yet.",
+      "empty": "The session library has no saved sessions yet.",
+      "emptyNoSsh": "None of the saved sessions speak SSH.",
+      "emptyHint": "A batch run sends one command to many machines over SSH connections. Add an SSH session, then tick it here.",
       "selected": "{count} selected"
     },
     "command": {
       "label": "Command",
       "placeholder": "uptime"
+    },
+    "history": {
+      "title": "Command history",
+      "empty": "No commands yet.",
+      "clear": "Clear the history",
+      "recall": "Recall the commands this panel has run"
     },
     "options": {
       "timeout": "Timeout per host",
@@ -35,7 +43,8 @@
       "approval": "Nothing has run: this command needs your approval first."
     },
     "empty": {
-      "hint": "Pick the hosts on the left, write one command, and read the verdict before running it."
+      "hint": "Pick the hosts on the left, write one command, and read the verdict before running it.",
+      "action": "Write the command"
     },
     "summary": {
       "line": "{done} of {total} answered in {duration}"

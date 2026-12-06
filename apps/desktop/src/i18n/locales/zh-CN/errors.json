@@ -17,6 +17,8 @@
       "unreachable": "无法连接到 {host}:{port}。",
       "timeout": "{host}:{port} 在 {seconds} 秒内没有响应。",
       "channelFailed": "无法在 {host}:{port} 上打开或使用 SSH 通道。",
+      "channelRefused": "{host}:{port} 拒绝打开通道：该连接的会话名额已被占满。{detail}",
+      "backoff": "到 {host}:{port} 的连接因连续失败而暂停，{seconds} 秒后才会再次尝试。",
       "keyInvalid": "无法读取该密钥。如果它带口令，口令也需要检查。",
       "keyUnsupported": "当前版本无法使用这种类型的密钥。",
       "configUnsupported": "本机 OpenSSH 配置使用了 {directive}，当前版本无法按它连接。未发送任何内容。",
@@ -27,6 +29,12 @@
     },
     "rdp": {
       "launchFailed": "无法启动 Windows 远程桌面客户端。"
+    },
+    "workbench": {
+      "powerFailed": "机器未接受本次电源操作。{detail}"
+    },
+    "process": {
+      "killFailed": "机器未能结束该进程。{detail}"
     },
     "terminal": {
       "unreachable": "无法连接 {host}:{port}。该地址没有响应，或不是 Telnet 服务。",
@@ -42,9 +50,14 @@
       "transferFailed": "{path} 的传输失败。",
       "operationFailed": "{path} 的操作失败。"
     },
+    "trash": {
+      "operationFailed": "对 {path} 的回收站操作失败。{detail}",
+      "entryNotFound": "{path} 已不在回收站中，请刷新列表。"
+    },
     "file": {
       "notText": "{path} 不是文本文件，编辑器无法显示。",
-      "tooLarge": "{path} 超过文本编辑器可打开的大小上限（{limit} MB），请下载后用本地工具查看。"
+      "tooLarge": "{path} 超过文本编辑器可打开的大小上限（{limit} MB），请下载后用本地工具查看。",
+      "modifiedSinceRead": "{path} 在编辑器读取之后已被改动。可以覆盖它、另存一份副本，或重新读取后合并。"
     },
     "scheme": {
       "importUnreadable": "无法读取所选的配色方案文件：请确认它是文本格式的配色文件。"
@@ -66,7 +79,8 @@
       "bundleInvalid": "这个文件不是本应用导出的会话文件，或者已经损坏。",
       "bundleIo": "无法读写这个会话文件。",
       "bundlePassphrase": "这个口令打不开这个文件。",
-      "bundlePassphraseShort": "导出用的口令至少要 {minimum} 个字符。"
+      "bundlePassphraseShort": "导出用的口令至少要 {minimum} 个字符。",
+      "closed": "该会话已不再连接。"
     },
     "sync": {
       "snapshotInvalid": "这个文件不是本应用的备份，或者已经损坏。",
@@ -122,7 +136,11 @@
     "container": {
       "unavailable": "找不到 {runtime} 命令，或容器引擎没有运行。",
       "commandFailed": "容器运行时拒绝了{operation}。",
-      "notConnected": "这个容器连接已经关闭。"
+      "notConnected": "这个容器连接已经关闭。",
+      "networkInUse": "网络 {network} 仍有 {containers} 个容器关联，请先断开再删除。"
+    },
+    "image": {
+      "manifestUnavailable": "没有仓库应答 {image} 的远端摘要查询，是否有更新无从得知。"
     },
     "vmrest": {
       "unavailable": "连不上 Workstation 的 REST 服务。请启动 vmrest；如果从未配置过，先运行一次 `vmrest -C`。",
@@ -169,7 +187,14 @@
       "notReady": "应用仍在启动中。",
       "noTransport": "{operation} 需要在桌面应用中使用。",
       "unsupported": "{what} 在当前版本中还没有实现。",
-      "internal": "应用内部出现了错误。"
+      "internal": "应用内部出现了错误。",
+      "busy": "它正被另一个操作使用，等该操作结束后再试。"
+    },
+    "browser": {
+      "hostUnavailable": "把桌面交给浏览器需要在桌面应用中进行：内嵌宿主在那里。"
+    },
+    "service": {
+      "actionFailed": "机器未接受本次服务操作。{detail}"
     }
   }
 }

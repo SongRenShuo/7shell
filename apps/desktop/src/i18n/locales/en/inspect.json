@@ -9,7 +9,7 @@
     },
     "system": {
       "title": "System info",
-      "group": "Operating system",
+      "details": "System details",
       "arch": "Architecture"
     },
     "cpu": {
@@ -22,7 +22,6 @@
       "kilobytes": "{value} KB",
       "shareHint": "Where the processors spent the last interval, between two samples:",
       "share": "Processor time",
-      "noShare": "CPU usage",
       "state": {
         "user": "User",
         "nice": "Nice",
@@ -39,6 +38,16 @@
       "used": "Used",
       "percent": "Used %",
       "available": "Available"
+    },
+    "swap": {
+      "none": "This host has no swap space configured."
+    },
+    "report": {
+      "cpuTrend": "CPU trend",
+      "memoryTrend": "Memory trend",
+      "networkTrend": "Network received",
+      "sentTrend": "sent",
+      "unanswered": "The host has not sent a reading yet."
     },
     "network": {
       "title": "Network",
@@ -87,7 +96,17 @@
       "refresh": "Read again",
       "cpuSinceRead": "Processor time used since the last read",
       "sortBy": "Sort by {column}",
-      "empty": "This host did not report its processes."
+      "empty": "This host did not report its processes.",
+      "killTitle": "End {name}?",
+      "killMessage": "The process is sent a termination signal. Anything it was working on stops with it, and the policy decision for this machine applies.",
+      "killConfirm": "End process",
+      "killIssued": "Asked the machine to end {name}.",
+      "killMessageBatch": "The process is sent a termination signal. Anything it was working on stops with it, and the policy decision for this machine applies. This is one of {total} picked; {remaining} more will be asked about separately, and answering no here ends the run.",
+      "killBatchFailed": "{count} of the processes could not be ended: {detail}",
+      "picked": "{count} processes picked",
+      "clearPicks": "Clear the picks",
+      "killPicked": "End {count} processes",
+      "pickHint": "Ctrl-click to add a process, Shift-click to take a range."
     }
   }
 }

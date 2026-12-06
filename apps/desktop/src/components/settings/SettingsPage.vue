@@ -93,6 +93,7 @@ import {
   type TabSortMode,
   type HomeLayout,
   type CustomColors,
+  type FilesDeleteMode,
   type FilesLayout,
   type EditorIndentStyle,
   type DockedPanelPlacement,
@@ -483,6 +484,8 @@ function currentValue(row: SettingsRowDefinition): string | boolean | readonly s
       return preferences.monitorEnabled;
     case "filesLayout":
       return preferences.filesLayout;
+    case "filesDeleteMode":
+      return preferences.filesDeleteMode;
     case "editorIndentWidth":
       return String(preferences.editorIndentWidth);
     case "editorIndentStyle":
@@ -657,6 +660,9 @@ function choose(row: SettingsRowDefinition, value: string | boolean | readonly s
       return;
     case "filesLayout":
       void preferences.setFilesLayout(value as FilesLayout);
+      return;
+    case "filesDeleteMode":
+      void preferences.setFilesDeleteMode(value as FilesDeleteMode);
       return;
     case "editorIndentWidth":
       preferences.setEditorIndentWidth(Number(value));
@@ -1474,9 +1480,9 @@ function translate(key: string, params?: Record<string, string>): string {
     </section>
 
     <!--
-      The one way out that throws something away, and it asks first. Three answers rather than two:
-      the choices can be written, dropped, or left where they are — and "Cancel" would have to mean
-      one of those without saying which.
+      The one way out that throws something away, and it asks first. Three answers rather than two,
+      each named by the verb the question used — save, discard, stay — so no button asks to be
+      translated from the sentence above it before it can be pressed.
     -->
     <ConfirmDialog
       v-if="leaving"
@@ -1485,6 +1491,7 @@ function translate(key: string, params?: Record<string, string>): string {
       :message="t('settings.leaving.message')"
       :confirm-label="t('settings.leaving.write')"
       :discard-label="t('settings.leaving.drop')"
+      :cancel-label="t('settings.leaving.stay')"
       @confirm="writeAndClose()"
       @discard="discardAndClose()"
       @update:open="leaving = false"

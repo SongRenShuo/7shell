@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import {
-  history,
-  historyKeymap,
-  indentLess,
-  insertNewline,
-  insertNewlineKeepIndent,
-  redo,
-  standardKeymap,
-} from "@codemirror/commands";
-import { indentUnit } from "@codemirror/language";
-import { Compartment, EditorState, Prec, Text, Transaction, type Extension } from "@codemirror/state";
-import { drawSelection, EditorView, keymap } from "@codemirror/view";
+import { indentLess, insertNewline, insertNewlineKeepIndent } from "@codemirror/commands";
+import { EditorState, Prec, Transaction, type Extension } from "@codemirror/state";
+import { EditorView, type KeyBinding } from "@codemirror/view";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import { insertIndent, insertYamlNewline, lineSeparatorOf } from "@/lib/editor/commands";
+import {
+  baseExtensions,
+  contentAttributesExtension,
+  documentText,
+  editableExtensions,
+  indentUnitOf,
+  indentationExtensions,
+  logicalDocument,
+  stopComposition,
+  surfaceCompartments,
+  surfaceExtensions,
+} from "@/lib/editor/surface";
 import { matchesShortcut } from "@/lib/shortcuts/binding";
 import { formatShortcutDisplay } from "@/lib/shortcuts/display";
 import { resolveBindings } from "@/lib/shortcuts/registry";
@@ -54,7 +57,8 @@ const bindings = computed(() => resolveBindings(preferences.keybindings));
 const width = computed(() => normalizeEditorIndentWidth(preferences.editorIndentWidth));
 const spaces = computed(() => props.yaml || preferences.editorIndentStyle !== "tabs");
 const readOnly = computed(() => props.readonly || props.busy);
-const options = new Compartment();
+const compartments = surfaceCompartments();
+const { editable, indentation, attributes } = compartments;
 let lineSeparator = "\n";
 let view: EditorView | null = null;
 let synchronizing = false;
@@ -79,42 +83,53 @@ const help = computed(() => {
   ].join(" · ");
 });
 
-function configuration(): Extension {
-  return [
-    EditorState.readOnly.of(readOnly.value),
-    EditorView.editable.of(!readOnly.value),
-    EditorState.tabSize.of(width.value),
-    indentUnit.of(spaces.value ? " ".repeat(width.value) : "\t"),
-    keymap.of([
-      ...(!readOnly.value
-        ? [{ key: "Tab", run: insertIndent, shift: indentLess, preventDefault: true, stopPropagation: true }]
-        : []),
-      {
-        key: "Enter",
-        run: (editor) => {
-          if (!editor.state.readOnly) {
-            if (preferences.editorAutoIndent && props.yaml) {
-              return insertYamlNewline(editor);
-            }
-            return (preferences.editorAutoIndent ? insertNewlineKeepIndent : insertNewline)(editor);
+/**
+ * The form's Tab and Enter answers, which differ from a document's because a form is being written.
+ *
+ * Tab is one step at the actual cursor and outdents a block; Enter keeps the line's indentation, and
+ * YAML is written in spaces even when the buffer already contains a pasted Tab. Both are in the
+ * indentation compartment, which the shared assembly emits ahead of the standard map, so they beat
+ * the platform map's own Enter.
+ */
+function indentationConfiguration(): Extension {
+  const keys: KeyBinding[] = [
+    ...(!readOnly.value
+      ? [{ key: "Tab", run: insertIndent, shift: indentLess, preventDefault: true, stopPropagation: true }]
+      : []),
+    {
+      key: "Enter",
+      run: (editor) => {
+        if (!editor.state.readOnly) {
+          if (preferences.editorAutoIndent && props.yaml) {
+            return insertYamlNewline(editor);
           }
-          return true;
-        },
-        shift: (editor) => !editor.state.readOnly && insertNewline(editor),
-        preventDefault: true,
-        stopPropagation: true,
+          return (preferences.editorAutoIndent ? insertNewlineKeepIndent : insertNewline)(editor);
+        }
+        return true;
       },
-    ]),
-    EditorView.contentAttributes.of({
-      id: props.id ?? fieldId,
-      "aria-label": props.label,
-      "aria-describedby": helpId,
-      "aria-readonly": String(readOnly.value),
-      "aria-busy": String(props.busy),
-      tabindex: "0",
-      spellcheck: "false",
-    }),
+      shift: (editor) => !editor.state.readOnly && insertNewline(editor),
+      preventDefault: true,
+      stopPropagation: true,
+    },
   ];
+  return indentationExtensions({
+    unit: indentUnitOf(spaces.value ? "spaces" : "tabs", width.value),
+    width: width.value,
+    keys,
+  });
+}
+
+function editableConfiguration(): Extension {
+  return editableExtensions(readOnly.value);
+}
+
+function attributesConfiguration(): Extension {
+  return contentAttributesExtension({
+    label: props.label,
+    locked: readOnly.value,
+    busy: props.busy,
+    extra: { id: props.id ?? fieldId, "aria-describedby": helpId, tabindex: "0" },
+  });
 }
 
 function toggleTabFocus(): void {
@@ -122,12 +137,9 @@ function toggleTabFocus(): void {
   view?.setTabFocusMode(tabFocusMode.value);
 }
 
-function guardComposition(event: KeyboardEvent): void {
-  // A handled CodeMirror key cancels its native default. Stop composition keys before that
-  // handler instead, so the input method can accept candidates without inserting an editor line.
-  if (event.isComposing || view?.compositionStarted) {
-    event.stopPropagation();
-  }
+/** Composition keys are the input method's, not the editor's. */
+function onComposition(event: KeyboardEvent): void {
+  stopComposition(() => view, event);
 }
 
 function onKey(event: KeyboardEvent): boolean {
@@ -177,22 +189,24 @@ onMounted(() => {
   view = new EditorView({
     parent: host.value,
     state: EditorState.create({
-      doc: Text.of(props.modelValue.split(/\r\n|\r|\n/)),
-      extensions: [
-        options.of(configuration()),
-        history(),
-        drawSelection(),
-        EditorView.lineWrapping,
+      doc: logicalDocument(props.modelValue),
+      extensions: surfaceExtensions({
+        compartments,
+        editable: editableConfiguration(),
+        indentation: indentationConfiguration(),
+        attributes: attributesConfiguration(),
+        base: baseExtensions(),
+        leading: [EditorView.lineWrapping, Prec.highest(EditorView.domEventHandlers({ keydown: onKey }))],
         theme,
-        Prec.highest(EditorView.domEventHandlers({ keydown: onKey })),
-        keymap.of([{ key: "Mod-Shift-z", run: redo, preventDefault: true, stopPropagation: true }]),
-        keymap.of([...historyKeymap, ...standardKeymap].map((binding) => ({ ...binding, stopPropagation: true }))),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged && !synchronizing) {
-            emit("update:modelValue", update.state.doc.sliceString(0, update.state.doc.length, lineSeparator));
-          }
-        }),
-      ],
+        keys: "form",
+        tail: [
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged && !synchronizing) {
+              emit("update:modelValue", documentText(update.state.doc, lineSeparator));
+            }
+          }),
+        ],
+      }),
     }),
   });
   if (props.autofocus) {
@@ -203,14 +217,14 @@ onMounted(() => {
 watch(
   () => props.modelValue,
   (text) => {
-    if (!view || text === view.state.doc.sliceString(0, view.state.doc.length, lineSeparator)) {
+    if (!view || text === documentText(view.state.doc, lineSeparator)) {
       return;
     }
     lineSeparator = lineSeparatorOf(text);
     synchronizing = true;
     try {
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: Text.of(text.split(/\r\n|\r|\n/)) },
+        changes: { from: 0, to: view.state.doc.length, insert: logicalDocument(text) },
         annotations: Transaction.addToHistory.of(false),
       });
     } finally {
@@ -222,7 +236,13 @@ watch(
 watch(
   () => [width.value, spaces.value, readOnly.value, preferences.editorAutoIndent, props.label, props.id] as const,
   async (current, previous) => {
-    view?.dispatch({ effects: options.reconfigure(configuration()) });
+    view?.dispatch({
+      effects: [
+        indentation.reconfigure(indentationConfiguration()),
+        editable.reconfigure(editableConfiguration()),
+        attributes.reconfigure(attributesConfiguration()),
+      ],
+    });
     if (props.autofocus && previous[2] && !current[2]) {
       await nextTick();
       view?.focus();
@@ -239,12 +259,7 @@ defineExpose({ focus: () => view?.focus() });
 </script>
 
 <template>
-  <div
-    v-bind="attrs"
-    class="flex min-h-0 flex-col overflow-hidden"
-    data-text-editor
-    @keydown.capture="guardComposition"
-  >
+  <div v-bind="attrs" class="flex min-h-0 flex-col overflow-hidden" data-text-editor @keydown.capture="onComposition">
     <div ref="host" class="min-h-0 flex-1 overflow-hidden" />
     <div
       class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border bg-muted/20 px-3 py-1 text-[11px] text-muted-foreground"

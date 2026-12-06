@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use sevenshell_error::ShellError;
-use sevenshell_ssh::{ExecOutput, SshSession};
+use sevenshell_ssh::{ChannelHolder, ExecOutput, SshSession};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::mpsc;
 
@@ -371,6 +371,45 @@ impl LineStream {
         self.lines.recv().await
     }
 
+    /// A stream whose lines are this stream's lines as `map` rewrites them. A line `map` declines
+    /// (`None`) reaches nobody: a raw line the reader cannot use is not an error the reader should
+    /// see, it is noise the command printed.
+    ///
+    /// The mapping runs on its own task, and stopping this stream stops the mapped one with it —
+    /// they are the same command, carrying different words. The relay also ends when the reader
+    /// of the mapped lines goes away between lines, which is the shape of a pane that closed
+    /// while the command was quiet: a relay that sat waiting for a line that may never come
+    /// would hold the command's channel for a reader that is gone, which is how the far side
+    /// ends up with a process nobody holds.
+    pub fn mapped(self, map: impl Fn(String) -> Option<String> + Send + 'static) -> Self {
+        let (lines, receiver) = mpsc::channel(crate::local::STREAM_LINE_CAPACITY);
+        let stop = Arc::clone(&self.stop);
+        tokio::spawn(async move {
+            let mut stream = self;
+            loop {
+                tokio::select! {
+                    // The reader of the mapped lines went away. The relay ends, and with it the
+                    // stream it was relaying — which is what lets the channel's own close run.
+                    _ = lines.closed() => {
+                        break;
+                    }
+                    line = stream.next() => {
+                        let Some(line) = line else {
+                            break;
+                        };
+                        let Some(mapped) = map(line) else {
+                            continue;
+                        };
+                        if lines.send(mapped).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Self::new(receiver, move || stop())
+    }
+
     /// A handle that stops the command without ending the stream that is being read here.
     ///
     /// Two things need it: a stop button that arrives on another task, and a registry that has to
@@ -503,10 +542,15 @@ impl Runner {
     }
 
     /// Runs a command whose output keeps arriving after it starts.
-    pub async fn stream(&self, argv: &[String]) -> Result<LineStream, ShellError> {
+    ///
+    /// The `holder` names the feature that will hold the SSH channel for the stream's life —
+    /// a log follow, the engine's events — because the connection's channel budget refuses an
+    /// open in those words, and a merged view that asks how much room is left reads them back.
+    /// A local command holds no channel and the name goes unused.
+    pub async fn stream(&self, holder: ChannelHolder, argv: &[String]) -> Result<LineStream, ShellError> {
         match self {
             Self::Local => local::stream(argv).await,
-            Self::Ssh(session) => remote::stream(session, argv).await,
+            Self::Ssh(session) => remote::stream(session, holder, argv).await,
         }
     }
 

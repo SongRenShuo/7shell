@@ -36,6 +36,9 @@ pub struct Session {
     /// What a remote desktop asks of the system client. Ignored by SSH sessions.
     #[serde(default)]
     pub desktop: DesktopSettings,
+    /// How the desktop workbench draws this machine. Only a `linuxDesk` session reads it.
+    #[serde(default, skip_serializing_if = "WorkbenchSettings::is_empty")]
+    pub workbench: WorkbenchSettings,
     /// What a Telnet console expects on the wire. Ignored by every other protocol.
     #[serde(default)]
     pub telnet: TelnetSettings,
@@ -87,29 +90,41 @@ pub enum ForwardMode {
     /// One local port that speaks SOCKS5, so the destination is chosen per connection: the
     /// `ssh -D` shape. What asks it for an address is a browser or another tool, not this build.
     Dynamic,
+    /// A port on the *far side*, answered from this machine: the `ssh -R` shape. Whoever reaches
+    /// that port on the server sees a service of this machine's, which is why opening one is the
+    /// one forward that always stops for a person.
+    Remote,
 }
 
 /// A local port answered from the far side of a connection.
 ///
 /// The name is the `ssh -L` shape — a listener on this machine, and whatever it should reach on
-/// the remote side — and it is the shape of both kinds this build has: a [`ForwardMode::Local`] one
-/// has a destination of its own, a [`ForwardMode::Dynamic`] one is told the destination by whoever
-/// connects. Remote forwarding, the third kind, is still declared as planned and refused.
+/// the remote side — and it is the shape of all three kinds this build has: a
+/// [`ForwardMode::Local`] one has a destination of its own, a [`ForwardMode::Dynamic`] one is told
+/// the destination by whoever connects, and a [`ForwardMode::Remote`] one turns the fields around:
+/// `bind` is a port on the *server*, and `target` is a service on this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalForward {
+    /// The name a document gives this forward. A request that opens a forward at runtime carries
+    /// none, and the core names that one itself — hence the tolerance here rather than at the
+    /// call site.
+    #[serde(default)]
     pub id: String,
-    /// The address to listen on. `127.0.0.1` unless somebody deliberately says otherwise.
+    /// The address to listen on. `127.0.0.1` unless somebody deliberately says otherwise. For a
+    /// [`ForwardMode::Remote`] forward this is an address on the server, not on this machine.
     pub bind_host: String,
-    /// The port to listen on. Zero asks the system for a free one.
+    /// The port to listen on. Zero asks the system for a free one — the system on the far side,
+    /// for a remote forward, whose answer comes back in the open outcome.
     pub bind_port: u16,
-    /// Local or dynamic. A document written before dynamic forwarding existed carries no mode, and
-    /// a missing one means a local forward — which is what every forward was.
+    /// Local, dynamic or remote. A document written before dynamic forwarding existed carries no
+    /// mode, and a missing one means a local forward — which is what every forward was.
     #[serde(default)]
     pub mode: ForwardMode,
     /// Where a local forward sends what arrives. A dynamic one ignores it, and it stays in the
     /// document rather than being dropped so that switching a forward's kind back and forth does
-    /// not lose the address somebody typed.
+    /// not lose the address somebody typed. A remote forward reads it the other way: this is the
+    /// service on *this* machine the server's port is a window onto.
     #[serde(default)]
     pub target_host: String,
     #[serde(default)]
@@ -551,6 +566,43 @@ impl Default for DesktopSettings {
     }
 }
 
+/// What the desktop workbench draws for this session.
+///
+/// The workbench is the `linuxDesk` protocol's front page, and this carries the personal bits a
+/// person chooses for how *this machine's* workbench looks. They live on the session beside the
+/// rest of what the vault holds rather than in the interface's storage, because a face chosen
+/// for one machine is a setting about that machine, not a habit of the person who chose it — and
+/// it should travel with the session the way every other per-session choice does.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchSettings {
+    /// Which built-in backdrop the workbench draws. `None` is the interface's default, and a
+    /// document written before this field existed has none of it — which is what every older
+    /// document meant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallpaper: Option<String>,
+}
+
+impl WorkbenchSettings {
+    /// Whether nothing has been chosen. An empty setting is left out of the wire document, the
+    /// way the other per-protocol settings that default to nothing are.
+    pub fn is_empty(&self) -> bool {
+        self.wallpaper.is_none()
+    }
+}
+
+/// Whether a power action the workbench asked for reached the machine.
+///
+/// `shutdown` and `reboot` often take the connection down before the command can report an exit
+/// status, so "no status" is the action working rather than failing. An exit status the machine
+/// did report is the machine's own answer, and a non-zero one is this type's only failure path —
+/// which the error envelope carries, not this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchPowerOutcome {
+    pub issued: bool,
+}
+
 /// A folder in the session tree. Groups nest, and are ordered by `order`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -716,6 +768,26 @@ pub struct SftpListing {
     /// The canonical path the server resolved, which is what the breadcrumbs should show.
     pub path: String,
     pub entries: Vec<SftpEntry>,
+}
+
+/// A text file as the editor read it: its content, and the version that content was.
+///
+/// The stamp is what makes a save answerable. `modifiedAt` is the far side's own modification time
+/// in seconds, sent back on the write so a file somebody else changed in between is a question
+/// rather than an overwrite. It is optional because not every transport reports one — a container's
+/// tar header may carry zero, an FTP `MLST` may omit the fact — and a save with no stamp to check
+/// is simply a save, which is the behaviour that existed before the stamp did.
+///
+/// `size` is the length of what was read, for the editor's own large-file preview: a read that
+/// succeeded is by definition within the limit, so this is the size somebody actually has in the
+/// buffer rather than what the metadata claimed before it was streamed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFile {
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<u64>,
+    pub size: u64,
 }
 
 /// One item a paste moved or copied, and what became of it.

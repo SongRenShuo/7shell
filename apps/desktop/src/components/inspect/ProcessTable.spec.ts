@@ -6,6 +6,8 @@
  * same as a page that is frozen unless something asserts that it asks.
  */
 import { createPinia, setActivePinia } from "pinia";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { type App, createApp, h, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +16,15 @@ vi.mock("@/lib/backend/tauri", () => ({
   monitorSample: vi.fn(),
   monitorProcesses: vi.fn(async () => []),
   monitorSockets: vi.fn(async () => []),
+  monitorProcessDetail: vi.fn(async () => ({
+    pid: 1,
+    name: "systemd",
+    executable: "/usr/lib/systemd/systemd",
+    commandLine: "/sbin/init",
+    workingDirectory: "/",
+    environment: [],
+  })),
+  processKill: vi.fn(async () => {}),
   sessionOpen: vi.fn(),
   terminalClose: vi.fn(),
   terminalWrite: vi.fn(),
@@ -39,8 +50,10 @@ vi.mock("@/lib/terminal/bus", async (importOriginal) => {
 
 import ProcessTable from "@/components/inspect/ProcessTable.vue";
 import { useContextMenu } from "@/composables/useContextMenu";
+import { useToast } from "@/composables/useToast";
 import { i18n } from "@/i18n";
-import { monitorProcesses } from "@/lib/backend/tauri";
+import { ShellError } from "@/lib/backend/errors";
+import { monitorProcesses, processKill } from "@/lib/backend/tauri";
 import { PROCESS_POLL_MS, PROCESS_PAGE_LIMIT } from "@/stores/monitor";
 import { useTerminalsStore } from "@/stores/terminals";
 import type { ProcessPage, ProcessSample } from "@/types/monitor";
@@ -181,7 +194,23 @@ describe("the process table", () => {
       "copy-name",
       "copy-command",
       "copy-executable",
+      "sep-kill",
+      "kill",
     ]);
+  });
+
+  it("is its own container, so the detail split stacks by the page's width and not the window's", async () => {
+    // This page is drawn in the workspace's tab beside whatever the sidebar, the monitor panel and
+    // the assistant have taken. That is never the window's width, so `lg:` was asking the wrong
+    // question: the detail's five-rem column beside an environment list needs the page's room, and
+    // the answer is a container query on the page itself.
+    await render();
+    const page = host.querySelector<HTMLElement>("[class*='@container/processes']");
+    expect(page, "the page is a container").not.toBeNull();
+
+    const source = readFileSync(resolve("apps/desktop/src/components/inspect/ProcessTable.vue"), "utf8");
+    expect(source, "the detail splits on the page's own width").toContain("@[56rem]/processes:flex-row");
+    expect(source, "and no longer answers to the window").not.toContain("lg:flex-row");
   });
 });
 
@@ -297,5 +326,221 @@ describe("the columns of the process table", () => {
     // what the table's own scroller is for.
     await dragEdge("executable", 2000);
     expect(columnWidth("executable")).toBe("2295px");
+  });
+});
+
+/**
+ * The table's picks, and the one verb a set of them has.
+ *
+ * The question this exists to answer is the gate's, not the layout's: ending a process is
+ * destructive, so every process in a batch is its own question with its own answer. A batch that
+ * sent one acknowledgement for nine rows would pass every visual check and be wrong in exactly the
+ * way the policy matrix exists to prevent — so what is asserted is the calls the core would see.
+ */
+describe("picking processes out of the table", () => {
+  const SAMPLE = [
+    process({ pid: 1, name: "systemd" }),
+    process({ pid: 712, name: "sshd" }),
+    process({ pid: 900, name: "nginx" }),
+    process({ pid: 1200, name: "postgres" }),
+  ];
+
+  function rows(): HTMLElement[] {
+    return [...host.querySelectorAll<HTMLElement>("tbody tr[data-process-pid]")];
+  }
+
+  function row(pid: number): HTMLElement {
+    const found = rows().find((entry) => entry.dataset.processPid === String(pid));
+    if (!found) {
+      throw new Error(
+        `no row for pid ${pid}: ${rows()
+          .map((entry) => entry.dataset.processPid)
+          .join(",")}`,
+      );
+    }
+    return found;
+  }
+
+  function picked(): number[] {
+    return rows()
+      .filter((entry) => entry.dataset.processPicked === "true")
+      .map((entry) => Number(entry.dataset.processPid));
+  }
+
+  function click(pid: number, modifiers: MouseEventInit = {}): void {
+    row(pid).dispatchEvent(new MouseEvent("click", { bubbles: true, ...modifiers }));
+  }
+
+  function selectionBar(): HTMLElement | null {
+    return host.querySelector<HTMLElement>("[data-process-selection]");
+  }
+
+  function button(marker: string): HTMLButtonElement {
+    const found = host.querySelector<HTMLButtonElement>(`[${marker}]`);
+    if (!found) {
+      throw new Error(`no ${marker} button is drawn`);
+    }
+    return found;
+  }
+
+  function dialogButton(label: string): HTMLButtonElement {
+    const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+    if (!found) {
+      throw new Error(`no dialog button "${label}": ${document.body.textContent}`);
+    }
+    return found;
+  }
+
+  beforeEach(async () => {
+    vi.mocked(monitorProcesses).mockResolvedValue(page(SAMPLE));
+    await render();
+  });
+
+  it("picks a row on a plain click, and opens it: the two are the same act for one row", async () => {
+    click(1);
+    await nextTick();
+
+    expect(picked()).toEqual([1]);
+    expect(selectionBar(), "one pick is a set worth a bar").not.toBeNull();
+    expect(selectionBar()?.textContent).toContain("1 processes picked");
+  });
+
+  it("adds a row with Ctrl and takes it out again, without opening either", async () => {
+    click(1);
+    click(712, { ctrlKey: true });
+    await nextTick();
+    expect(picked()).toEqual([1, 712]);
+
+    click(1, { ctrlKey: true });
+    await nextTick();
+    expect(picked(), "Ctrl on a picked row takes it out").toEqual([712]);
+  });
+
+  it("takes a range with Shift, in the order the table shows its rows", async () => {
+    click(1);
+    click(1200, { shiftKey: true });
+    await nextTick();
+
+    expect(picked()).toEqual([1, 712, 900, 1200]);
+    // The range is a gesture about what is on screen: the rows the sort put between the two ends.
+    expect(selectionBar()?.textContent).toContain("4 processes picked");
+  });
+
+  it("clears the picks, which is the other way out of the set", async () => {
+    click(1);
+    click(712, { ctrlKey: true });
+    await nextTick();
+
+    button("data-process-clear-picks").click();
+    await nextTick();
+
+    expect(picked()).toEqual([]);
+    expect(selectionBar()).toBeNull();
+  });
+
+  it("asks about every picked process, one at a time, and sends one acknowledgement each", async () => {
+    const kill = vi.mocked(processKill);
+    kill.mockClear();
+
+    click(1, { ctrlKey: true });
+    click(712, { ctrlKey: true });
+    click(900, { ctrlKey: true });
+    await nextTick();
+    button("data-process-kill-picked").click();
+    await nextTick();
+
+    // Nothing has run while the first question stands: the answer is what carries each kill.
+    expect(kill).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("End systemd?");
+
+    dialogButton("End process").click();
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(1));
+    expect(kill).toHaveBeenLastCalledWith("session-1", "t1", 1, true);
+
+    // The next question is the next process, and the message says how much of the run is left.
+    await vi.waitFor(() => expect(document.body.textContent).toContain("End sshd?"));
+    expect(document.body.textContent).toContain("This is one of 3 picked; 1 more will be asked about separately");
+
+    dialogButton("End process").click();
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(2));
+    expect(kill).toHaveBeenLastCalledWith("session-1", "t1", 712, true);
+
+    await vi.waitFor(() => expect(document.body.textContent).toContain("End nginx?"));
+    dialogButton("End process").click();
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(3));
+    expect(kill).toHaveBeenLastCalledWith("session-1", "t1", 900, true);
+
+    // Every call carried its own acknowledgement, and there were as many calls as processes.
+    expect(
+      kill.mock.calls.map((call) => call[3]),
+      "one answer per process, never one for the set",
+    ).toEqual([true, true, true]);
+  });
+
+  it("ends the run when the question is answered no, and sends nothing further", async () => {
+    const kill = vi.mocked(processKill);
+    kill.mockClear();
+
+    click(1, { ctrlKey: true });
+    click(712, { ctrlKey: true });
+    click(900, { ctrlKey: true });
+    await nextTick();
+    button("data-process-kill-picked").click();
+    await nextTick();
+
+    dialogButton("End process").click();
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(1));
+
+    // The second question is answered no: the run stops where the person stopped it.
+    await vi.waitFor(() => expect(document.body.textContent).toContain("End sshd?"));
+    dialogButton("Cancel").click();
+    await nextTick();
+    await nextTick();
+
+    expect(kill, "no is not a skip to the next row").toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("End nginx?");
+  });
+
+  it("collects the failures and reports them once, rather than one toast per row", async () => {
+    const kill = vi.mocked(processKill);
+    kill.mockClear();
+    kill.mockImplementation(async (_session, _handle, pid: number) => {
+      if (pid === 712) {
+        throw new ShellError({
+          version: 1,
+          code: "PROCESS-KILL-FAILED",
+          messageKey: "errors.process.killFailed",
+          messageParams: { detail: "Operation not permitted" },
+          origin: { subsystem: "app" },
+          outcome: "unknown",
+        });
+      }
+    });
+
+    click(1, { ctrlKey: true });
+    click(712, { ctrlKey: true });
+    click(900, { ctrlKey: true });
+    await nextTick();
+    button("data-process-kill-picked").click();
+    await nextTick();
+
+    // All three questions are answered yes, including the one that will fail: a failure does not
+    // stop a run the person already agreed to.
+    dialogButton("End process").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("End sshd?"));
+    dialogButton("End process").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("End nginx?"));
+    dialogButton("End process").click();
+
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledTimes(3));
+    // A toast belongs to the window's one slot rather than to this component, so what is read is
+    // the message the slot was handed — which is the batch's single line.
+    const { message, tier } = useToast();
+    await vi.waitFor(() => expect(message.value).toContain("1 of the processes could not be ended"));
+    expect(tier.value, "a partly-failed batch is a failure, not a receipt").toBe("failure");
+    expect(message.value, "the failure names the process it was about").toContain("712 sshd");
+    expect(message.value, "and the reason the host gave").toContain("Operation not permitted");
   });
 });

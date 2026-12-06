@@ -117,6 +117,7 @@ async fn a_real_container_is_listed_written_uploaded_and_downloaded() {
         command: "sleep 600".to_owned(),
         interactive: false,
         tty: false,
+        ..ContainerCreateRequest::default()
     };
     provider
         .create(&request)
@@ -157,7 +158,7 @@ async fn a_real_container_is_listed_written_uploaded_and_downloaded() {
             .map_err(|error| format!("create_dir failed: {error:?}"))?;
         let hello = "/tmp/files lab/hello world.txt";
         files
-            .write_text(hello, "first line\n")
+            .write_text(hello, "first line\n", None)
             .await
             .map_err(|error| format!("write_text failed: {error:?}"))?;
 
@@ -176,7 +177,8 @@ async fn a_real_container_is_listed_written_uploaded_and_downloaded() {
         let text = files
             .read_text(hello)
             .await
-            .map_err(|error| format!("read_text failed: {error:?}"))?;
+            .map_err(|error| format!("read_text failed: {error:?}"))?
+            .content;
         if text != "first line\n" {
             return Err(format!("read_text answered {text:?}"));
         }
@@ -184,13 +186,14 @@ async fn a_real_container_is_listed_written_uploaded_and_downloaded() {
         // A name with a quote is the one that proves the script quoting against a real shell.
         let quoted = "/tmp/files lab/it's a file.txt";
         files
-            .write_text(quoted, "quoted\n")
+            .write_text(quoted, "quoted\n", None)
             .await
             .map_err(|error| format!("writing a quoted name failed: {error:?}"))?;
         let text = files
             .read_text(quoted)
             .await
-            .map_err(|error| format!("reading a quoted name failed: {error:?}"))?;
+            .map_err(|error| format!("reading a quoted name failed: {error:?}"))?
+            .content;
         if text != "quoted\n" {
             return Err(format!("a quoted name answered {text:?}"));
         }
@@ -269,7 +272,8 @@ async fn a_real_container_is_listed_written_uploaded_and_downloaded() {
         let text = files
             .read_text("/tmp/files lab/site/assets/app.css")
             .await
-            .map_err(|error| format!("reading an uploaded file failed: {error:?}"))?;
+            .map_err(|error| format!("reading an uploaded file failed: {error:?}"))?
+            .content;
         if text != "body {}\n" {
             return Err(format!("an uploaded file answered {text:?}"));
         }
@@ -364,6 +368,7 @@ async fn a_tree_past_the_old_transfer_ceiling_round_trips_through_a_container() 
         command: "sleep 600".to_owned(),
         interactive: false,
         tty: false,
+        ..ContainerCreateRequest::default()
     };
     provider
         .create(&request)
@@ -515,6 +520,7 @@ async fn a_streamed_file_crosses_an_ssh_channel_to_a_real_engine() {
         command: "sleep 300".to_owned(),
         interactive: false,
         tty: false,
+        ..ContainerCreateRequest::default()
     };
     provider
         .create(&request)
@@ -565,6 +571,10 @@ async fn a_streamed_file_crosses_an_ssh_channel_to_a_real_engine() {
     }
     .await;
 
+    // A running container does not leave on `rm` alone: the stop comes first, as the interface
+    // offers the two verbs. Left behind, it becomes the next test binary's only container and its
+    // empty log the only one there is to follow.
+    let _ = provider.action(&name, "stop").await;
     let _ = provider.action(&name, "remove").await;
     if let Err(message) = outcome {
         panic!("{message}");

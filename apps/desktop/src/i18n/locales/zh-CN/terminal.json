@@ -10,6 +10,9 @@
       "endedNoReason": "连接已结束，服务器未给出原因。",
       "failedTitle": "该终端无法打开。"
     },
+    "window": {
+      "title": "终端"
+    },
     "broadcast": {
       "title": "广播输入",
       "configure": "选择广播窗格",

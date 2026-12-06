@@ -17,6 +17,8 @@
       "unreachable": "Could not reach {host}:{port}.",
       "timeout": "{host}:{port} did not respond within {seconds} seconds.",
       "channelFailed": "An SSH channel on {host}:{port} could not be opened or used.",
+      "channelRefused": "The server at {host}:{port} refused a channel: this connection's session slots are in use. {detail}",
+      "backoff": "Connections to {host}:{port} are paused after repeated failures; the next attempt is allowed in {seconds} seconds.",
       "keyInvalid": "The key could not be read. If it has a passphrase, check that too.",
       "keyUnsupported": "This build cannot use that kind of key.",
       "configUnsupported": "This OpenSSH configuration uses {directive}, which this build cannot honour. Nothing was sent.",
@@ -27,6 +29,12 @@
     },
     "rdp": {
       "launchFailed": "The Windows Remote Desktop client could not be started."
+    },
+    "workbench": {
+      "powerFailed": "The machine did not accept the power action. {detail}"
+    },
+    "process": {
+      "killFailed": "The machine did not end the process. {detail}"
     },
     "terminal": {
       "unreachable": "Could not reach {host}:{port}. Nothing answered there, or it is not a Telnet service.",
@@ -42,9 +50,14 @@
       "transferFailed": "The transfer of {path} failed.",
       "operationFailed": "The operation on {path} failed."
     },
+    "trash": {
+      "operationFailed": "The trash operation on {path} failed. {detail}",
+      "entryNotFound": "{path} is no longer in the trash. Refresh the list."
+    },
     "file": {
       "notText": "{path} is not a text file, so the editor cannot show it.",
-      "tooLarge": "{path} is above the {limit} MB the text editor can open. Download it and use a local tool."
+      "tooLarge": "{path} is above the {limit} MB the text editor can open. Download it and use a local tool.",
+      "modifiedSinceRead": "{path} changed on the far side after the editor read it. Overwrite it, save a copy beside it, or re-read and merge."
     },
     "scheme": {
       "importUnreadable": "That colour scheme file could not be read: make sure it is a text-format scheme file."
@@ -66,7 +79,8 @@
       "bundleInvalid": "That file is not a session export from this application, or it has been damaged.",
       "bundleIo": "The session file could not be read or written.",
       "bundlePassphrase": "That passphrase did not open this file.",
-      "bundlePassphraseShort": "A passphrase for an export needs at least {minimum} characters."
+      "bundlePassphraseShort": "A passphrase for an export needs at least {minimum} characters.",
+      "closed": "The session is no longer connected."
     },
     "sync": {
       "snapshotInvalid": "That file is not a backup from this application, or it has been damaged.",
@@ -122,7 +136,11 @@
     "container": {
       "unavailable": "The {runtime} command line is not available, or the engine is not running.",
       "commandFailed": "The container runtime rejected {operation}.",
-      "notConnected": "That container connection is no longer open."
+      "notConnected": "That container connection is no longer open.",
+      "networkInUse": "The network {network} still has {containers} containers attached. Disconnect them before removing it."
+    },
+    "image": {
+      "manifestUnavailable": "No registry answered the request for the remote digest of {image}, so whether a newer image exists is unknown."
     },
     "vmrest": {
       "unavailable": "The Workstation REST service is not reachable. Start vmrest, and run `vmrest -C` once if it has never been configured.",
@@ -169,7 +187,14 @@
       "notReady": "The application is still starting up.",
       "noTransport": "{operation} needs the desktop application.",
       "unsupported": "{what} is not implemented in this version yet.",
-      "internal": "Something went wrong inside the application."
+      "internal": "Something went wrong inside the application.",
+      "busy": "It is already in use by another operation. Waiting for that one to finish."
+    },
+    "browser": {
+      "hostUnavailable": "Handing a desktop to the browser needs the desktop application: the embedded host lives there."
+    },
+    "service": {
+      "actionFailed": "The machine did not accept the service action. {detail}"
     }
   }
 }
