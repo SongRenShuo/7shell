@@ -48,6 +48,32 @@ const DEBUG_PORT = Number(process.env.SEVENSHELL_E2E_PORT ?? 9222);
 const CDP_URL = `http://127.0.0.1:${DEBUG_PORT}`;
 
 /**
+ * How long to wait for the webview's debugging endpoint before giving up.
+ *
+ * This budget has to cover the whole chain before WebView2 opens its port: `tauri dev` first runs
+ * `pnpm build:sidecar:dev && pnpm dev`, so on a cold runner the sidecar's `cargo build` and the
+ * application build both have to finish (with an empty rust cache) before the frontend server on
+ * 1420 can answer and a window can appear. That is comfortably more than three minutes on a cold
+ * Windows agent — the old fixed 180s deadline expired while compilation was still making progress,
+ * so no test ever ran and the log only showed "never answered within 180s".
+ *
+ * A real failure (compile error, port already taken, missing sidecar) still ends the command, and
+ * `waitForCdpOrExit` stops waiting the moment that happens; this is only the ceiling for a hung
+ * process. Overridable for a particularly slow or a particularly fast machine.
+ */
+const STARTUP_TIMEOUT_MS = (() => {
+  const raw = process.env.SEVENSHELL_E2E_STARTUP_TIMEOUT_MS;
+  if (raw === undefined) {
+    return 600_000;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`SEVENSHELL_E2E_STARTUP_TIMEOUT_MS must be a positive number of milliseconds, got ${raw}`);
+  }
+  return value;
+})();
+
+/**
  * Clears whatever a previous run left behind out of the way.
  *
  * This is a developer tool being asked to test the application, so the application being open is
@@ -128,10 +154,12 @@ async function waitForCdp(timeoutMs) {
 /**
  * Stops waiting the moment the command behind the window has exited.
  *
- * Three minutes is how long a build and a first paint can legitimately take, and it is far too long
- * to sit in front of a run that is already over: a port the dev server could not take, a compile
- * error, a missing sidecar — each of those ends the command, and the output that says which one is on
- * this terminal already. The wait only exists to stop being a wait when nothing can answer any more.
+ * A cold build (empty rust cache, sidecar plus application) can take several minutes before a first
+ * paint, which is why the ceiling is `STARTUP_TIMEOUT_MS` rather than a fixed three minutes. It is
+ * still far too long to sit in front of a run that is already over: a port the dev server could not
+ * take, a compile error, a missing sidecar — each of those ends the command, and the output that
+ * says which one is on this terminal already. The wait only exists to stop being a wait when
+ * nothing can answer any more.
  */
 async function waitForCdpOrExit(app, timeoutMs) {
   let onExit;
@@ -278,9 +306,10 @@ async function main() {
   });
 
   console.log("e2e: starting the application (a window will appear, pointed at the test data)");
+  console.log(`e2e: waiting up to ${STARTUP_TIMEOUT_MS / 1000}s for the debugging endpoint at ${CDP_URL}`);
   let tests = 1;
   try {
-    const version = await waitForCdpOrExit(app, 180_000);
+    const version = await waitForCdpOrExit(app, STARTUP_TIMEOUT_MS);
     console.log(`attached to ${version.Browser ?? "the webview"} at ${CDP_URL}`);
 
     // A name to run one case by, for the loop of writing a case and watching it: setting it is not
