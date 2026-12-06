@@ -571,6 +571,10 @@ async fn a_streamed_file_crosses_an_ssh_channel_to_a_real_engine() {
     }
     .await;
 
+    // A running container does not leave on `rm` alone: the stop comes first, as the interface
+    // offers the two verbs. Left behind, it becomes the next test binary's only container and its
+    // empty log the only one there is to follow.
+    let _ = provider.action(&name, "stop").await;
     let _ = provider.action(&name, "remove").await;
     if let Err(message) = outcome {
         panic!("{message}");
