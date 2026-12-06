@@ -328,7 +328,12 @@ neither moves it nor grows for it, its yield hook lives on the same ledger its s
 most one events stream rides each carrier — a pool multiplies connections, never events streams.
 And it does not touch terminals: a terminal's connection is the terminal's, opened outside any
 pool, and a carrier shared with an open terminal is chosen by the same rule as before. What a
-caller sees is unchanged — a carrier is a carrier, and the routing is the pool's business.
+caller sees is unchanged — a carrier is a carrier, and the routing is the pool's business. The
+borrowing rule itself is one small gate: a non-terminal borrower (a container command, a generic
+file browser, a tail) may ride an open terminal's connection only while that connection still has
+two free slots; once it has fewer, the borrower goes to the pool instead of queueing behind the
+terminal's monitor on a connection that cannot grow. An explicit `open_files_for_terminal` still
+rides its terminal regardless — the gate is on the generic, pool-eligible path only.
 
 ## Remote files
 
