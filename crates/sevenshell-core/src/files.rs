@@ -25,7 +25,7 @@ use sevenshell_error::{ShellError, Subsystem};
 use sevenshell_ftp::{FtpConnectionOptions, FtpEntry, FtpSession};
 use sevenshell_k8s::{K8sManager, RunOutput, RunSession};
 use sevenshell_sftp::{SftpSession, TransferProgress};
-use sevenshell_ssh::{ExecOutcome, ShellListing, SshSession, TransferOptions};
+use sevenshell_ssh::{ExecOutcome, HeldChannels, ShellListing, SshSession, TransferOptions};
 use sevenshell_sync::{DavEntry, WebDavFiles, normalize_dav_path};
 use sevenshell_types::{
     ContainerRuntime, EntryKind, K8sExecRequest, Protocol, Session, SftpEntry, SftpListing, SftpOutcome, SftpPasteItem,
@@ -351,6 +351,29 @@ const SHELL_TEXT_LIMIT: usize = 16 * 1024 * 1024;
 /// fifth on that connection opens a connection of its own instead.
 const MAX_SHARED_FILE_SESSIONS: usize = 4;
 
+/// Whether a terminal connection has room for one more file channel.
+///
+/// Two gates, both of which must pass. The per-connection browser count keeps browsers spread
+/// across a session's terminals ([`MAX_SHARED_FILE_SESSIONS`]); the overall budget keeps an SFTP
+/// channel off a connection that is already close to its channel ceiling. The second gate uses
+/// the same `free >= 2` rule as the carrier pool's `acquire`: a borrowed terminal connection is
+/// not in the pool, so once it is down to one free slot it cannot grow, and pinning an SFTP
+/// channel there would leave the browser stuck on a connection with no room for anything else.
+fn can_borrow_for_files(budget: &HeldChannels, file_channels: usize) -> bool {
+    file_channels < MAX_SHARED_FILE_SESSIONS && budget.held + 2 <= budget.limit
+}
+
+/// Picks the first terminal connection a generic file browser may borrow.
+///
+/// Kept pure so the routing decision — not a live SSH connection — is what the tests exercise:
+/// the caller supplies each candidate's budget and browser count, and this returns the index of
+/// the first one that still has room, or `None` when the browser needs a carrier of its own.
+fn borrowable_file_candidate(candidates: &[(HeldChannels, usize)]) -> Option<usize> {
+    candidates
+        .iter()
+        .position(|(budget, file_channels)| can_borrow_for_files(budget, *file_channels))
+}
+
 /// The local end of one transfer, for the two things only this side can do with it.
 ///
 /// A named struct rather than a tuple because the second half is not obvious: whether the transfer
@@ -528,6 +551,13 @@ impl Core {
             }
             return self.open_fresh_carrier(session).await;
         }
+        // Collect the same-session terminals first, then let the pure routing decision pick one.
+        // A terminal with the browser count still under the cap but its overall channel budget
+        // close to full is not a safe borrow: that connection is not in the pool and cannot grow,
+        // so the browser would be pinned to it. Such a candidate is skipped in favour of a fresh
+        // carrier. The explicitly-requested terminal above keeps its existing behaviour — a caller
+        // that said "this terminal" still borrows it when the browser count allows.
+        let mut candidates: Vec<(Arc<SshSession>, HeldChannels, usize)> = Vec::new();
         for open in self.registry.open_sessions().await {
             if open.session_id != session.id {
                 continue;
@@ -535,12 +565,20 @@ impl Core {
             let Ok(connection) = self.registry.session_of(&open.handle).await else {
                 continue;
             };
-            if self.file_channels_on(&connection).await < MAX_SHARED_FILE_SESSIONS {
-                return Ok(ConnectionOutcome::Ready(Carrier {
-                    connection,
-                    shared: true,
-                }));
-            }
+            let budget = connection.channel_budget();
+            let file_channels = self.file_channels_on(&connection).await;
+            candidates.push((connection, budget, file_channels));
+        }
+        let observations: Vec<(HeldChannels, usize)> = candidates
+            .iter()
+            .map(|(_, budget, file_channels)| (budget.clone(), *file_channels))
+            .collect();
+        if let Some(index) = borrowable_file_candidate(&observations) {
+            let (connection, _, _) = candidates.swap_remove(index);
+            return Ok(ConnectionOutcome::Ready(Carrier {
+                connection,
+                shared: true,
+            }));
         }
 
         self.open_fresh_carrier(session).await
@@ -3450,6 +3488,107 @@ mod tests {
         assert!(
             core.files.lock().await.is_empty(),
             "nothing was opened, so nothing is kept"
+        );
+    }
+
+    // --- Borrow routing: budget gate on the generic file browser --------------
+
+    fn budget(held: usize, limit: usize) -> HeldChannels {
+        HeldChannels {
+            limit,
+            held,
+            free: limit.saturating_sub(held),
+            holders: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// T1: a connection with room on both counts is still borrowed — the fast path is unchanged.
+    #[test]
+    fn a_terminal_with_file_room_and_budget_room_is_still_borrowed() {
+        let candidates = [(budget(3, 8), MAX_SHARED_FILE_SESSIONS - 1)];
+
+        assert!(can_borrow_for_files(&candidates[0].0, candidates[0].1));
+        assert_eq!(
+            borrowable_file_candidate(&[(candidates[0].0.clone(), candidates[0].1)]),
+            Some(0)
+        );
+    }
+
+    /// T2: a connection whose overall budget is close to full is skipped even when it has file
+    /// room, so the browser takes a fresh carrier instead of being pinned to an unexpandable
+    /// connection. Removing the `held + 2 <= limit` gate makes both assertions fail.
+    #[test]
+    fn a_terminal_close_to_its_channel_ceiling_is_not_borrowed() {
+        let full = budget(7, 8); // free == 1: below the pool's `free >= 2` acquire threshold
+
+        assert!(
+            !can_borrow_for_files(&full, 0),
+            "one free slot cannot take an SFTP channel on a terminal connection"
+        );
+        assert_eq!(
+            borrowable_file_candidate(&[(full, 0)]),
+            None,
+            "no candidate has room, so open_file_carrier falls through to a fresh carrier"
+        );
+    }
+
+    /// T1 companion: the gate is the conjunction of both rules — a full browser count is skipped
+    /// even when the budget has room, and a later candidate with room is the one picked.
+    #[test]
+    fn the_first_candidate_with_room_on_both_counts_is_picked() {
+        let candidates = vec![
+            (budget(2, 8), MAX_SHARED_FILE_SESSIONS), // file count full
+            (budget(6, 8), 0),                        // only two free slots: exactly enough
+            (budget(7, 8), 0),                        // budget gate fails
+        ];
+
+        assert_eq!(borrowable_file_candidate(&candidates), Some(1));
+    }
+
+    /// T3: the explicit "ride this terminal" entry still takes the ownership-guarded branch.
+    /// No terminal is registered, so it refuses the foreign handle before any carrier choice —
+    /// it must not fall through to the generic borrow logic (D3).
+    #[tokio::test]
+    async fn an_explicit_terminal_still_checks_ownership_before_any_borrow() {
+        let (core, _directory) = container_core();
+        let session = sevenshell_types::Session {
+            id: "s1".to_owned(),
+            name: "example".to_owned(),
+            group_id: None,
+            order: None,
+            protocol: Protocol::Ssh,
+            host: "127.0.0.1".to_owned(),
+            port: 2222,
+            user: "someone".to_owned(),
+            auth: sevenshell_types::SessionAuth::with_password(sevenshell_types::AuthMethod::Password),
+            terminal: sevenshell_types::TerminalSettings::default(),
+            desktop: sevenshell_types::DesktopSettings::default(),
+            workbench: sevenshell_types::WorkbenchSettings::default(),
+            telnet: sevenshell_types::TelnetSettings::default(),
+            serial: sevenshell_types::SerialSettings::default(),
+            local: sevenshell_types::LocalSettings::default(),
+            wsl: sevenshell_types::WslSettings::default(),
+            container: sevenshell_types::ContainerSettings::default(),
+            kubernetes: sevenshell_types::KubernetesSettings::default(),
+            webdav: sevenshell_types::WebDavSettings::default(),
+            ftp: sevenshell_types::FtpSettings::default(),
+            vmware: sevenshell_types::VmwareSettings::default(),
+            jump: Vec::new(),
+            forwards: Vec::new(),
+            updated_at: 0,
+        };
+
+        let error = core
+            .open_file_carrier(&session, Some("t-unknown"))
+            .await
+            .err()
+            .expect("the handle belongs to no open terminal of this session");
+
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::AppUnsupported);
+        assert_eq!(
+            error.message_params().get("what").map(String::as_str),
+            Some("the terminal does not belong to this session"),
+            "the explicit branch still runs its ownership guard"
         );
     }
 }
