@@ -101,6 +101,12 @@ impl ForwardedSession {
     }
 }
 
+/// How long a close waits for the forwarder to notice and flush.
+///
+/// Closing the transport drops the sender the forwarder reads, so the forwarder ends by itself and
+/// its last act is to flush a recording. The wait is only there for a transport that never notices.
+const CLOSE_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A terminal that is open, and the task reading it.
 struct OpenSession {
     session_id: String,
@@ -264,7 +270,14 @@ impl SessionRegistry {
             LiveSession::Stream(session) => session.close().await,
             LiveSession::Forwarded(session) => session.close().await,
         };
-        open.forwarder.abort();
+        // The forwarder owns the recording, and flushing it is the last thing it does. Closing the
+        // transport ends its receiver, so it finishes on its own; aborting it here would race that
+        // flush, and a close that returned before the file was written would lose the recording's
+        // last line. The abort is the fallback for a forwarder that never notices.
+        let mut forwarder = open.forwarder;
+        if tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, &mut forwarder).await.is_err() {
+            forwarder.abort();
+        }
         result
     }
 
@@ -475,5 +488,59 @@ mod tests {
         assert!(registry.close("t404").await.is_ok());
         assert!(registry.is_empty().await);
         assert!(registry.open_sessions().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn closing_a_terminal_waits_for_the_recording_to_be_flushed() {
+        let (registry, mut events) = SessionRegistry::start();
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let spec = RecordingSpec {
+            path: directory.path().join("session.cast"),
+            width: 120,
+            height: 40,
+            title: "lab".to_owned(),
+        };
+
+        let (output, output_receiver) = mpsc::channel(8);
+        let (control, mut control_receiver) = mpsc::channel(8);
+        let handle = registry
+            .open_forwarded(
+                "lab",
+                ForwardedSession::new(output_receiver, control),
+                Some(spec.clone()),
+            )
+            .await
+            .expect("the terminal opens");
+
+        output.send(b"shown\n".to_vec()).await.expect("the bytes are queued");
+
+        // The owner holds the output open for a moment after the close, the way a transport that
+        // has to tear a channel down does. The registry must wait for the forwarder rather than
+        // take the recording away while its last lines are still buffered.
+        let owner = tokio::spawn(async move {
+            while let Some(control) = control_receiver.recv().await {
+                if matches!(control, ForwardedControl::Close) {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    break;
+                }
+            }
+            drop(output);
+        });
+
+        while let Some(event) = events.recv().await {
+            if matches!(event.event, TerminalEvent::Data(_)) {
+                break;
+            }
+        }
+
+        registry.close(&handle).await.expect("close");
+        owner.await.expect("the owner ends");
+
+        let text = std::fs::read_to_string(&spec.path).expect("the recording is readable");
+        let mut lines = text.lines();
+        let header: serde_json::Value =
+            serde_json::from_str(lines.next().expect("a header")).expect("the header is JSON");
+        assert_eq!(header["version"], 2, "asciicast v2");
+        assert!(text.contains("shown"), "the recording holds the output: {text}");
     }
 }
