@@ -180,6 +180,10 @@ swatch on the dark card.
   and Close, and a drop without the verb still hands the whole ending to the runtime. The relay
   also ends when its reader goes away between lines, which is how a pane that closed while the
   command was quiet held the channel forever (ccfaf64a).
+- Closing a recorded terminal waits for the recording to be flushed: the task that owns the
+  `.cast` file was aborted the moment the transport closed, so a close could return with the
+  buffered last lines unwritten and leave the file empty. The close now lets that task end and
+  flush, and only aborts it if it has not noticed after five seconds (0940204).
 
 #### Known
 
@@ -252,6 +256,7 @@ swatch on the dark card.
 - 计划在两个方向上对回了代码：十几个复选框仍称开放的项目被勾上并附交付提交，两个代码从没做过的没有勾，验收清单许诺的压缩被如实记为未接线（5077ca7b、0afb4705、12245910、0fc84bce）。
 - 两条已有修复版本的 RustSec 公告改为升级而不是豁免：`url` 2.5.8 → 2.5.9 关闭 RUSTSEC-2026-0592（嵌套 `blob:` URL 上 `Url::origin()` 的栈溢出），`cookie` 0.18.2 → 0.18.3（经 `tauri` 引入）关闭 RUSTSEC-2026-0594（`fork()` 后私有 cookie 的 nonce 重复）。两者都是补丁版本，`deny.toml` 的豁免清单一个条目都没动。
 - 长驻命令流在其读者停下时确定地关掉自己的通道，而不是把结尾交给「丢弃时碰巧发生的事」。这个形态在引擎主机上被活捉过：一只所有读者都已离开的 `docker events`，以 PID 1 的身份活着，直到引擎重启。流现在像终端句柄一直做的那样握住通道的写半边——events 读者、文件 tail 与流中继在每条停下的路径上都以「先 EOF 再 Close」收尾，没走这个动词的丢弃也仍会把完整的结尾交给运行时。中继还在「两行之间读者就走掉」时结束自己——这正是引擎安静时关掉的面板把通道握到永远的那条路（ccfaf64a）。
+- 关闭一个正在录制的终端会等到录制落盘才返回：持有 `.cast` 文件的任务在传输一关的瞬间就被中止，关闭可能带着仍缓冲着的最后几行返回，文件是空的。关闭现在让该任务自行结束并 flush，五秒仍未收尾才兜底中止（0940204）。
 
 #### 已知
 
