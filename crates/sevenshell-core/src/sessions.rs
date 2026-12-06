@@ -8,8 +8,8 @@ use sevenshell_error::ShellError;
 use sevenshell_session::{OpenTerminal, RecordingSpec, SessionRegistry};
 use sevenshell_ssh::openssh::SystemHostKey;
 use sevenshell_ssh::{
-    CarrierPool, ChannelEvent, ConnectFactory, Credential, DEFAULT_POOL_SIZE, LocalForward as HopForward, OpenRequest,
-    Purpose, Route, SshSession, Target, TcpDialer, TerminalSize, TunnelHandle,
+    CarrierPool, ChannelEvent, ConnectFactory, Credential, DEFAULT_POOL_SIZE, HeldChannels, LocalForward as HopForward,
+    OpenRequest, Purpose, Route, SshSession, Target, TcpDialer, TerminalSize, TunnelHandle,
 };
 use sevenshell_term::{LocalSpec, SerialSpec, TcpSpec, TelnetSpec, WslSpec};
 use sevenshell_types::{
@@ -1340,10 +1340,13 @@ impl Core {
 
     /// A connection to this session for something that is not a terminal.
     ///
-    /// Reuses an open terminal's connection when there is one — one authentication is enough, and
-    /// closing that terminal later does not take this connection down, because the caller holds a
-    /// reference of its own. Otherwise it opens a carrier: the same route, the same probe and the
-    /// same verification a terminal gets, without asking the far side for a shell.
+    /// Reuses an open terminal's connection when there is one *and it still has room* — one
+    /// authentication is enough, and closing that terminal later does not take this connection
+    /// down, because the caller holds a reference of its own. A terminal's connection is not in
+    /// the pool and cannot grow, so a borrower that arrives when it is nearly full — for a
+    /// container, a tail, a file browser or a batch read — is handed a pooled carrier instead:
+    /// the same route, probe and verification, but a connection whose group can grow. When no
+    /// terminal is open this opens a carrier as before.
     pub(crate) async fn open_carrier(&self, session: &Session) -> Result<ConnectionOutcome, ShellError> {
         let existing = self
             .registry
@@ -1354,9 +1357,30 @@ impl Core {
             .map(|open| open.handle);
 
         if let Some(handle) = existing {
+            let connection = self.registry.session_of(&handle).await?;
+            // Borrow the terminal's connection only while it can still take the new channel's
+            // watchdog pair. Its budget is a hard ceiling (it is not in the pool), so once the
+            // room is gone the borrower must go to the pool rather than join the queue behind
+            // the terminal's monitor and streams.
+            if should_borrow_terminal(&connection.channel_budget()) {
+                return Ok(ConnectionOutcome::Ready(Carrier {
+                    connection,
+                    shared: true,
+                }));
+            }
+            let prepared = self.prepare_session(session)?;
+            let session = &prepared.session;
+            self.credential(session, prepared.config.as_ref())?;
+            let target = Target {
+                host: session.host.clone(),
+                port: session.port,
+                user: session.user.clone(),
+            };
+            let pool = self.carrier_pool(&prepared, session, &target)?;
+            let connection = pool.carrier().await?;
             return Ok(ConnectionOutcome::Ready(Carrier {
-                connection: self.registry.session_of(&handle).await?,
-                shared: true,
+                connection,
+                shared: false,
             }));
         }
 
@@ -1861,6 +1885,17 @@ fn connection_attempt_failed(error: &ShellError) -> bool {
             | sevenshell_error::ErrorCode::SshTimeout
             | sevenshell_error::ErrorCode::SshAuthFailed
     )
+}
+
+/// Whether a non-terminal feature may borrow an open terminal's connection.
+///
+/// The terminal connection is not in the carrier pool and cannot grow, so one channel's ceiling
+/// is shared by the terminal, its monitor and every borrower. The pool's own `acquire` only takes
+/// a carrier with two free slots (a watchdogged stream needs a data channel and a sentinel); use
+/// the same threshold here, so a borrower is never handed a connection that the pool would have
+/// refused to grow into. Above the threshold the zero-extra-connection fast path is kept.
+fn should_borrow_terminal(budget: &HeldChannels) -> bool {
+    budget.free >= 2
 }
 
 /// The identity of one connection group: everything two connections must share for a channel to
@@ -2677,5 +2712,61 @@ mod tests {
             &presented,
         );
         assert!(matches!(answer, KeyStanding::Accepted));
+    }
+
+    /// A budget snapshot with `held` slots taken out of `limit`, and `free` derived the same way
+    /// the ledger derives it.
+    fn budget(held: usize, limit: usize) -> HeldChannels {
+        HeldChannels {
+            limit,
+            held,
+            free: limit.saturating_sub(held),
+            holders: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// T1: a terminal connection with room still takes the zero-extra-connection fast path.
+    #[test]
+    fn a_terminal_with_room_is_still_borrowed() {
+        assert!(
+            should_borrow_terminal(&budget(3, 8)),
+            "held=3 of limit=8 leaves free=5; the shared fast path must stay"
+        );
+        assert!(should_borrow_terminal(&budget(0, 8)));
+    }
+
+    /// T2: a nearly-full terminal connection is not borrowed; the threshold matches the pool's
+    /// `free >= 2` acquire rule (a watchdogged pair needs two slots).
+    #[test]
+    fn a_terminal_without_two_free_slots_is_not_borrowed() {
+        assert!(
+            !should_borrow_terminal(&budget(7, 8)),
+            "held=7 of limit=8 leaves free=1; a borrower would join the terminal's hard ceiling"
+        );
+        assert!(
+            !should_borrow_terminal(&budget(8, 8)),
+            "a full connection can never take another channel"
+        );
+        // The boundary is exactly two free slots: at free=2 the fast path is kept.
+        assert!(should_borrow_terminal(&budget(6, 8)));
+    }
+
+    /// T3: with no terminal open, `open_carrier` keeps the old fresh-carrier path — proved by the
+    /// credential check that path runs (and the borrow path never would) before any socket.
+    #[tokio::test]
+    async fn with_no_terminal_open_the_carrier_path_is_unchanged() {
+        let (_directory, vault, id) = vault_with_a_session();
+        let (core, _events) = Core::new(vault);
+
+        let outcome = core
+            .open_carrier(&core.session(&id).expect("the session is saved"))
+            .await;
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("no password is stored, so the fresh-carrier path fails on its credential step"),
+        };
+
+        assert_eq!(error.code(), sevenshell_error::ErrorCode::SshAuthFailed);
+        assert_eq!(error.detail(), Some("no password is stored for this session"));
     }
 }
