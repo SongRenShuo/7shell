@@ -395,7 +395,14 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [build, web]
+    needs: [verify, build, web]
+    # One platform's hosted runner can be unavailable — a macOS ARM runner that never got
+    # assigned is what happened to v0.7.2 — and waiting for every matrix leg to be green would
+    # strand the successful builds in artifacts nobody can install from. The steps below take
+    # what the builds produced and tolerate a missing platform; the empty-release guard in
+    # `packaging-manifests.mjs assets` still refuses to publish when there is nothing at all.
+    # Only the tag/version/notes gate is non-negotiable.
+    if: ${{ always() && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       # The release, its assets and the update channel's own release are all written with the token
